@@ -1,0 +1,24 @@
+config_version: 69
+database: {backend: sqlite, sqlite_dir: db}
+run_events: {backend: db}
+sandbox: {use: 'deerflow.sandbox.local:LocalSandboxProvider'}
+models:
+  - name: fixture
+    model: fixture
+    use: bot:OfflineModel
+title: {enabled: false}
+memory: {enabled: true, manager_class: deermem, mode: tool}
+tool_groups:
+  - name: file:read
+  - name: file:write
+tools:
+  - {name: write_file, group: 'file:write', use: 'deerflow.sandbox.tools:write_file_tool'}
+  - {name: read_file, group: 'file:read', use: 'deerflow.sandbox.tools:read_file_tool'}
+plugins:
+  - name: bot-unit
+    use: bot:install
+    required: true
+extensions:
+  middlewares:
+    - class: bot:Persona
+      apply_to: lead

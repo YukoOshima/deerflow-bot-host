@@ -1,0 +1,74 @@
+# A sleeping DeerFlow Bot, with no core patch
+
+Local experiment for [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332). The controller, not the Gateway, stays awake. One managed route is a private conversation with one Bot. The fixture replaces the model provider and IM network only: the native Gateway, `lead_agent`, LangGraph execution, tools, checkpoints, run journal, local auth and DeerMem are real. No model or IM key required. **Use synthetic data on a trusted single-user development machine only.**
+
+## Reproduce
+
+Use a POSIX host with Git, `uv`, Python 3.12 (uv can install it), and optionally a local Docker daemon with bind-mount access to this directory. Run from this repository root. The first install needs network access for Python dependencies and image layers. No running DeerFlow stack or frontend is needed.
+
+```sh
+export DEERFLOW_SRC=/path/to/read-only/deer-flow-worktree
+sh setup.sh docker                    # omit docker for process only
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_control.py
+.venv/bin/python -u demo.py process   # A, B, C and three D samples
+.venv/bin/python -u demo.py docker    # same assertions, Linux container per boot
+.venv/bin/python -u probe.py          # separate negative control for S1/S3
+git -C "$DEERFLOW_SRC" status --porcelain=v1
+```
+
+`setup.sh` uses `git archive` at `41e7a836c246981df7ebd7d0ee2cc9156f782ae9` (must exist locally), not a working-copy install. The unchanged `backend` and `contracts` snapshot, uv environment and all runtime writes stay here, ignored by Git. `Dockerfile` uses the same locked backend dependencies and mounts only this repo's `unit/` read-only and one Bot's writable root. No Docker socket inside the unit. Run without Python `-O`: acceptance checks are assertions.
+
+Each demo prints the fresh `.state-demo-*` directory and leaves it for inspection. Both drills are embedded at deterministic boundaries, not races against arbitrary sleeps. See [local results and proposed host seams](RESULTS.md).
+
+- **A**: send `remember <random value>`, let the idle timer expire, wait for process exit, verify the workspace bytes, then send only `recall`. The answer is built from the new Run's `memory_search` and `read_file` tool returns. Also check `GET /api/memory` after restart.
+- **B**: a barrier holds the host in `draining` with the Gateway still running. Submit an IM event twice with the same ID. Both receipts must say sequence 3, ACK must still be 2. Release the barrier, actually stop and wake, then require one Run and one human/AI pair for sequence 3.
+- **C**: the supervisor sends real `SIGKILL` to the consumer after the Gateway returns a Run ID but **before even the import transaction**. Assert no ID in the envelope and both watermarks still 3. A different PID resubmits the same scoped key. Require the identical ID, a single human/AI pair, and exactly four successful Runs via `GET /api/threads/{thread}/runs`.
+- **D**: three additional, fully stopped boots send the same `ping` with distinct IDs. Time from immediately before ingress to the first committed IM reply. Sample Gateway RSS immediately afterwards. The last check requires exactly seven native Runs matching all seven receipts. Idle stop is process termination, not `SIGSTOP` or `docker pause`.
+
+## Drive the service manually
+
+```sh
+# Terminal 1; use --backend process to avoid Docker. Ctrl-C stops the host.
+.venv/bin/python host.py --backend docker --idle 5 serve
+```
+
+```sh
+# Terminal 2, in the same directory
+bot() { .venv/bin/python host.py "$@"; }
+bot register heron chat-1
+bot send chat-1 msg-1 'remember indigo'
+bot status
+bot receipt heron 1      # repeat until reply is non-null; wait for phase=stopped
+bot send chat-1 msg-2 recall
+bot send chat-1 msg-2 recall  # same receipt; different content would be rejected
+bot receipt heron 2
+bot alarm heron reminder-1 30 recall  # seconds from now; wakes a stopped unit
+bot status
+bot receipt heron 3
+```
+
+`--root .state-other` selects a different instance; put it before every command including `serve`. Use a short path for Unix sockets. Register only once per root; restart with the same backend. `remember` is a first-write demo command: on existing notes the native read-before-write guard can reject replacement. Other plain text is echoed. There is no real chat integration. Stop before removing a disposable state directory, which also contains local access credentials and logs.
+
+## Ownership and recovery
+
+| Files | Responsibility |
+| --- | --- |
+| `control.py` | One controller owns `control.db` via advisory lock, one serialized SQLite connection, WAL + FULL checked on open. Catalog, unique route, earliest pending alarm per Bot, ingress and reply stub. |
+| `host.py`, `consumer.py` | CLI over private Unix socket, alarm tick, one serial pump per Bot, one subprocess per delivery attempt. The consumer gets session data on stdin, not argv. No direct unit DB access. |
+| `runtime.py`, `unit/launch.py` | `BotSandboxRuntime` with `provision`, `attach_volume`, `resume`, `pause`, `destroy`, `status`; process and Docker backends. One-use boot permit, host attachment lock and inherited writer lock before `exec` of single-worker Uvicorn. |
+| `unit/config.yaml`, `unit/extensions.json`, `unit/bot.py` | Required extension router, trusted lead middleware for persona, deterministic LangChain provider for event rules. Native tool-mode DeerMem plus read/write tools, no configured shell, MCP or external models. |
+| `demo.py`, `probe.py`, `test_control.py` | End-to-end acceptance, independent negative probe, and offline control-plane tests. |
+
+```text
+.state*/control.db                         host only; mail and local replies
+.state*/units/<bot>.login                  generated local Gateway login, outside mount
+.state*/units/<bot>/db/deerflow.db         Gateway only, SQLite
+.state*/units/<bot>/home/                  DEER_FLOW_HOME including DeerMem and workspace
+.state*/units/<bot>/gateway.log            native startup, run and shutdown diagnostics
+```
+
+The host returns ingress ACK only **after** `BEGIN IMMEDIATE` commits the new tail and envelope together. `(bot, source, event_id)` deduplicates upstream retries. Expired alarms enter through the same helper in the transaction deleting the due pointer. An alarm is scheduled work, not a turn until it fires. Admission uses `require_agent_runs(request).for_plugin('bot-unit')`, stable thread `bot-<bot>`, and key `<bot>/<seq>`. A normal local user session and CSRF token are used; no auth-disabled mode. Readiness is polled, not guessed from a fixed delay.
+
+The only dispatch candidate is `ack+1`. `imported` means the native Run ID is durably correlated; `ack` means the terminal response and simulated provider receipt are committed. A crash before import replays `start`, after import it polls the original ID. The consumer reads **Run-specific** messages, not the latest mutable thread state. `send_once` accepts only the original route and immutable reply, returns `accepted(provider_id)`, `rejected_before_send` or `unknown`; SQLite is the local provider, so reply and ACK are atomic. No external exactly-once claim. A single consumer kill retries immediately; other failures hold the queue for inspection. A blocked Bot needs operator reconciliation and service restart. Inspect `status`, `receipt` and `gateway.log` first.
+
+Idle means no more managed work. The host closes its own dispatch path, stops the unit gracefully, waits for exit, then rechecks the durable queue. Arrivals during drain are never sent to the closing Gateway. The host cannot assert global quiescence. No untrusted workloads, UI, snapshots, HA, external credentials or autonomous host-loss recovery. Mail and replies are retained locally in plaintext. `destroy` is a runtime volume operation, not a catalog or backup erasure protocol. Do not manually replace an unreachable writer.
