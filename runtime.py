@@ -127,16 +127,32 @@ class ProcessRuntime:
         if self.root.exists():
             self.attach_volume()
             try:
+                self._remove_cells()
                 shutil.rmtree(self.root)
                 self.root.with_suffix('.login').unlink(missing_ok=True)
             finally:
                 self.pause()
+
+    def _remove_cells(self):
+        pass
 
     def rss_mib(self):
         return int(subprocess.check_output(['ps', '-o', 'rss=', '-p', str(self.child.pid)])) / 1024
 
 
 class DockerRuntime(ProcessRuntime):
+    def start_cell(self, owner, thread):
+        from cell import start
+
+        if not self.lease:
+            raise RuntimeError('cell requires an attached unit')
+        return start(self.root, owner, thread)
+
+    def _remove_cells(self):
+        from cell import remove_all
+
+        remove_all(self.root)
+
     def _launch(self, env, port, log):
         self.name = 'bot-unit-' + secrets.token_hex(8)
         return subprocess.Popen([

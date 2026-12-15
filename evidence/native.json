@@ -1,0 +1,465 @@
+{
+  "counts": [
+    {
+      "name": "classic",
+      "requests": 136,
+      "api": 63,
+      "writes": 15
+    },
+    {
+      "name": "unit",
+      "requests": 143,
+      "api": 69,
+      "writes": 14
+    },
+    {
+      "name": "classic",
+      "requests": 135,
+      "api": 63,
+      "writes": 9
+    }
+  ],
+  "overlap": [
+    {
+      "source": "classic",
+      "endpoint": "classic",
+      "method": "POST",
+      "path": "/api/threads/search"
+    },
+    {
+      "source": "classic",
+      "endpoint": "classic",
+      "method": "GET",
+      "path": "/api/threads/same/inputs"
+    },
+    {
+      "source": "classic",
+      "endpoint": "classic",
+      "method": "GET",
+      "path": "/api/threads/same/messages/page"
+    },
+    {
+      "source": "classic",
+      "endpoint": "classic",
+      "method": "GET",
+      "path": "/api/threads/same/token-usage"
+    },
+    {
+      "source": "classic",
+      "endpoint": "classic",
+      "method": "GET",
+      "path": "/api/langgraph/threads/same/runs"
+    },
+    {
+      "source": "classic",
+      "endpoint": "classic",
+      "method": "GET",
+      "path": "/api/langgraph/threads/same"
+    }
+  ],
+  "cross": [],
+  "wrongWrites": [],
+  "storage": [
+    {
+      "name": "classic",
+      "owner": "de56ec52-f194-4190-b474-f30a6b2513d9",
+      "before": {
+        "local": [],
+        "session": [
+          "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame"
+        ],
+        "caches": [],
+        "indexedDB": [],
+        "pointer": null
+      },
+      "run": "2f7f5f96-c93f-4fd4-96a0-f4e8a93babb0",
+      "during": {
+        "local": [
+          "deerflow.preferences.de56ec52-f194-4190-b474-f30a6b2513d9",
+          "deerflow.features.agents_api"
+        ],
+        "session": [
+          "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+          "lg:stream:same",
+          "deerflow.preferences.de56ec52-f194-4190-b474-f30a6b2513d9.pending"
+        ],
+        "caches": [],
+        "indexedDB": [],
+        "pointer": "2f7f5f96-c93f-4fd4-96a0-f4e8a93babb0"
+      },
+      "after": {
+        "local": [
+          "deerflow.preferences.de56ec52-f194-4190-b474-f30a6b2513d9",
+          "deerflow.features.agents_api"
+        ],
+        "session": [
+          "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+          "deerflow.preferences.de56ec52-f194-4190-b474-f30a6b2513d9.pending"
+        ],
+        "caches": [],
+        "indexedDB": [],
+        "pointer": null,
+        "writes": [
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+            "ids": null
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+            "ids": null
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+            "ids": null
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+            "ids": null
+          },
+          {
+            "store": "local",
+            "method": "setItem",
+            "key": "deerflow.preferences.de56ec52-f194-4190-b474-f30a6b2513d9",
+            "ids": [
+              "de56ec52-f194-4190-b474-f30a6b2513d9"
+            ]
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow.preferences.de56ec52-f194-4190-b474-f30a6b2513d9.pending",
+            "ids": [
+              "de56ec52-f194-4190-b474-f30a6b2513d9"
+            ]
+          },
+          {
+            "store": "local",
+            "method": "setItem",
+            "key": "deerflow.preferences.de56ec52-f194-4190-b474-f30a6b2513d9",
+            "ids": [
+              "de56ec52-f194-4190-b474-f30a6b2513d9"
+            ]
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow.preferences.de56ec52-f194-4190-b474-f30a6b2513d9.pending",
+            "ids": [
+              "de56ec52-f194-4190-b474-f30a6b2513d9"
+            ]
+          },
+          {
+            "store": "local",
+            "method": "setItem",
+            "key": "deerflow.features.agents_api",
+            "ids": null
+          },
+          {
+            "store": "session",
+            "method": "removeItem",
+            "key": "deerflow:composer-draft:v1:de56ec52-f194-4190-b474-f30a6b2513d9:lead-agent:same",
+            "ids": [
+              "de56ec52-f194-4190-b474-f30a6b2513d9"
+            ]
+          },
+          {
+            "store": "session",
+            "method": "removeItem",
+            "key": "deerflow:composer-draft:v1:de56ec52-f194-4190-b474-f30a6b2513d9:lead-agent:same",
+            "ids": [
+              "de56ec52-f194-4190-b474-f30a6b2513d9"
+            ]
+          },
+          {
+            "store": "session",
+            "method": "removeItem",
+            "key": "deerflow.project-attachment.same",
+            "ids": null
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "lg:stream:same",
+            "ids": [
+              "2f7f5f96-c93f-4fd4-96a0-f4e8a93babb0"
+            ],
+            "run": "2f7f5f96-c93f-4fd4-96a0-f4e8a93babb0"
+          },
+          {
+            "store": "session",
+            "method": "removeItem",
+            "key": "deerflow:composer-draft:v1:de56ec52-f194-4190-b474-f30a6b2513d9:lead-agent:same",
+            "ids": [
+              "de56ec52-f194-4190-b474-f30a6b2513d9"
+            ]
+          },
+          {
+            "store": "session",
+            "method": "removeItem",
+            "key": "lg:stream:same",
+            "ids": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "unit",
+      "owner": "4b0509b5-da5c-4c3a-b3a5-7690f63d6b02",
+      "before": {
+        "local": [
+          "deerflow.features.agents_api"
+        ],
+        "session": [
+          "bot:bot-heron:197afc06-f529-422e-959a-87926346255b",
+          "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame"
+        ],
+        "caches": [],
+        "indexedDB": [],
+        "pointer": null
+      },
+      "run": "77df33f3-ef62-4643-9f04-2054e6799e24",
+      "during": {
+        "local": [
+          "deerflow.features.agents_api",
+          "deerflow.preferences.4b0509b5-da5c-4c3a-b3a5-7690f63d6b02"
+        ],
+        "session": [
+          "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+          "lg:stream:same",
+          "bot:bot-heron:197afc06-f529-422e-959a-87926346255b",
+          "deerflow.preferences.4b0509b5-da5c-4c3a-b3a5-7690f63d6b02.pending"
+        ],
+        "caches": [],
+        "indexedDB": [],
+        "pointer": "77df33f3-ef62-4643-9f04-2054e6799e24"
+      },
+      "after": {
+        "local": [
+          "deerflow.features.agents_api",
+          "deerflow.preferences.4b0509b5-da5c-4c3a-b3a5-7690f63d6b02"
+        ],
+        "session": [
+          "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+          "bot:bot-heron:197afc06-f529-422e-959a-87926346255b",
+          "deerflow.preferences.4b0509b5-da5c-4c3a-b3a5-7690f63d6b02.pending"
+        ],
+        "caches": [],
+        "indexedDB": [],
+        "pointer": null,
+        "writes": [
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+            "ids": null
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+            "ids": null
+          },
+          {
+            "store": "local",
+            "method": "setItem",
+            "key": "deerflow.features.agents_api",
+            "ids": null
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+            "ids": null
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+            "ids": null
+          },
+          {
+            "store": "local",
+            "method": "setItem",
+            "key": "deerflow.preferences.4b0509b5-da5c-4c3a-b3a5-7690f63d6b02",
+            "ids": [
+              "4b0509b5-da5c-4c3a-b3a5-7690f63d6b02"
+            ]
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow.preferences.4b0509b5-da5c-4c3a-b3a5-7690f63d6b02.pending",
+            "ids": [
+              "4b0509b5-da5c-4c3a-b3a5-7690f63d6b02"
+            ]
+          },
+          {
+            "store": "local",
+            "method": "setItem",
+            "key": "deerflow.preferences.4b0509b5-da5c-4c3a-b3a5-7690f63d6b02",
+            "ids": [
+              "4b0509b5-da5c-4c3a-b3a5-7690f63d6b02"
+            ]
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow.preferences.4b0509b5-da5c-4c3a-b3a5-7690f63d6b02.pending",
+            "ids": [
+              "4b0509b5-da5c-4c3a-b3a5-7690f63d6b02"
+            ]
+          },
+          {
+            "store": "session",
+            "method": "removeItem",
+            "key": "deerflow:composer-draft:v1:4b0509b5-da5c-4c3a-b3a5-7690f63d6b02:lead-agent:same",
+            "ids": [
+              "4b0509b5-da5c-4c3a-b3a5-7690f63d6b02"
+            ]
+          },
+          {
+            "store": "session",
+            "method": "removeItem",
+            "key": "deerflow.project-attachment.same",
+            "ids": null
+          },
+          {
+            "store": "local",
+            "method": "setItem",
+            "key": "deerflow.features.agents_api",
+            "ids": null
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "lg:stream:same",
+            "ids": [
+              "77df33f3-ef62-4643-9f04-2054e6799e24"
+            ],
+            "run": "77df33f3-ef62-4643-9f04-2054e6799e24"
+          },
+          {
+            "store": "session",
+            "method": "removeItem",
+            "key": "lg:stream:same",
+            "ids": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "classic",
+      "owner": "de56ec52-f194-4190-b474-f30a6b2513d9",
+      "before": {
+        "local": [
+          "deerflow.preferences.de56ec52-f194-4190-b474-f30a6b2513d9",
+          "deerflow.features.agents_api"
+        ],
+        "session": [
+          "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+          "deerflow.preferences.de56ec52-f194-4190-b474-f30a6b2513d9.pending"
+        ],
+        "caches": [],
+        "indexedDB": [],
+        "pointer": null
+      },
+      "run": "e3bb2c11-1026-440b-bf73-3ec50267e560",
+      "during": {
+        "local": [
+          "deerflow.preferences.de56ec52-f194-4190-b474-f30a6b2513d9",
+          "deerflow.features.agents_api"
+        ],
+        "session": [
+          "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+          "lg:stream:same",
+          "deerflow.preferences.de56ec52-f194-4190-b474-f30a6b2513d9.pending"
+        ],
+        "caches": [],
+        "indexedDB": [],
+        "pointer": "e3bb2c11-1026-440b-bf73-3ec50267e560"
+      },
+      "after": {
+        "local": [
+          "deerflow.preferences.de56ec52-f194-4190-b474-f30a6b2513d9",
+          "deerflow.features.agents_api"
+        ],
+        "session": [
+          "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+          "deerflow.preferences.de56ec52-f194-4190-b474-f30a6b2513d9.pending"
+        ],
+        "caches": [],
+        "indexedDB": [],
+        "pointer": null,
+        "writes": [
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+            "ids": null
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+            "ids": null
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+            "ids": null
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "deerflow:artifacts:v1:%2Fworkspace%2Fchats%2Fsame",
+            "ids": null
+          },
+          {
+            "store": "session",
+            "method": "removeItem",
+            "key": "deerflow:composer-draft:v1:de56ec52-f194-4190-b474-f30a6b2513d9:lead-agent:same",
+            "ids": [
+              "de56ec52-f194-4190-b474-f30a6b2513d9"
+            ]
+          },
+          {
+            "store": "session",
+            "method": "removeItem",
+            "key": "deerflow.project-attachment.same",
+            "ids": null
+          },
+          {
+            "store": "local",
+            "method": "setItem",
+            "key": "deerflow.features.agents_api",
+            "ids": null
+          },
+          {
+            "store": "session",
+            "method": "setItem",
+            "key": "lg:stream:same",
+            "ids": [
+              "e3bb2c11-1026-440b-bf73-3ec50267e560"
+            ],
+            "run": "e3bb2c11-1026-440b-bf73-3ec50267e560"
+          },
+          {
+            "store": "session",
+            "method": "removeItem",
+            "key": "lg:stream:same",
+            "ids": null
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -15,7 +15,7 @@ def main():
         permit.unlink()
         os.environ.update(
             HOME=str(root), DEER_FLOW_HOME=str(root / 'home'),
-            DEER_FLOW_CONFIG_PATH=str(Path(__file__).with_name('config.yaml')),
+            DEER_FLOW_CONFIG_PATH=os.environ.get('DEER_FLOW_CONFIG_PATH', str(Path(__file__).with_name('config.yaml'))),
             DEER_FLOW_EXTENSIONS_CONFIG_PATH=str(Path(__file__).with_name('extensions.json')),
         )
         lock_fd = lock.fileno()

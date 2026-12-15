@@ -14,6 +14,8 @@ from runtime import checked
 
 
 class DrillPump(Pump):
+    barrier_timeout = 15
+
     def __init__(self, *args):
         super().__init__(*args)
         self.hold = False
@@ -25,7 +27,7 @@ class DrillPump(Pump):
         if self.hold:
             self.hold = False
             self.draining.set()
-            if not self.release.wait(15):
+            if not self.release.wait(self.barrier_timeout):
                 raise TimeoutError('drain barrier')
 
     def after_create(self, child, event, run_id):
