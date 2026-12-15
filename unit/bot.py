@@ -1,0 +1,83 @@
+import json
+import os
+import secrets
+from uuid import uuid4
+
+from deerflow_extension_api import AgentRunError, extension, require_agent_runs
+from fastapi import APIRouter, HTTPException, Request
+from langchain.agents.middleware import AgentMiddleware
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+
+PERSONA = 'You are Heron, a private notebook bot. Reply only to the originating chat.'
+NOTE = '/mnt/user-data/workspace/note.txt'
+
+
+def result_text(message):
+    payload = json.loads(message.text)
+    content = payload.get('content', message.text)
+    if message.name == 'memory_search':
+        facts = json.loads(content).get('results', [])
+        content = ', '.join(fact['content'] for fact in facts) or 'no matches'
+    return f'{message.name}: {content}'
+
+
+class Persona(AgentMiddleware):
+    async def awrap_model_call(self, request, handler):
+        blocks = [*request.system_message.content_blocks, {'type': 'text', 'text': PERSONA}]
+        return await handler(request.override(system_message=SystemMessage(content=blocks)))
+
+
+class OfflineModel(BaseChatModel):
+    """Deterministic provider; tool calls execute in the native agent, not here."""
+
+    @property
+    def _llm_type(self):
+        return 'notebook-fixture'
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        if not any(isinstance(msg, SystemMessage) and PERSONA in msg.text for msg in messages):
+            raise RuntimeError('missing Bot persona')
+        index = max(pos for pos, msg in enumerate(messages) if isinstance(msg, HumanMessage) and 'IM: ' in msg.text)
+        command = messages[index].text.split('IM: ', 1)[1].split('--- END USER INPUT ---')[0].strip()
+        results = [msg for msg in messages[index+1:] if isinstance(msg, ToolMessage)]
+        actions = []
+        if command.startswith('remember '):
+            value = command.removeprefix('remember ')
+            actions = [('memory_add', {'content': f'Notebook preference: {value}'}),
+                       ('write_file', {'path': NOTE, 'content': f'File entry: {value}'})]
+        elif command == 'recall':
+            actions = [('memory_search', {'query': 'Notebook preference'}), ('read_file', {'path': NOTE})]
+        if len(results) < len(actions):
+            name, args = actions[len(results)]
+            answer = AIMessage(content='', tool_calls=[{'name': name, 'args': args, 'id': uuid4().hex}])
+        else:
+            response = ' | '.join(map(result_text, results)) or command
+            answer = AIMessage(content=f'Heron: {response}')
+        return ChatResult(generations=[ChatGeneration(message=answer)])
+
+
+router = APIRouter(prefix='/api/bot-unit')
+
+
+@router.post('/admit')
+async def admit(request: Request, event: dict):
+    if not secrets.compare_digest(request.headers.get('x-boot', ''), os.environ['BOT_SESSION']):
+        raise HTTPException(403, 'not this boot')
+    runs = require_agent_runs(request).for_plugin('bot-unit')
+    try:
+        thread = await runs.create_thread(thread_id=event['thread'])
+        text = 'IM: ' + event['text']
+        return await runs.start(thread_id=thread, input={'messages': [{'role': 'user', 'content': text}]},
+                                idempotency_key=f"{event['bot']}/{event['seq']}")
+    except AgentRunError as error:
+        raise HTTPException(error.status_code, str(error)) from error
+
+
+@extension(api='0.2.14', name='bot-unit')
+def install(registry, config):
+    registry.routers((router,))

@@ -1,0 +1,195 @@
+import argparse
+import json
+import os
+import signal
+import socket
+import socketserver
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+import httpx
+
+from control import Control
+from runtime import ROOT, DockerRuntime, ProcessRuntime
+
+BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime}
+
+
+class Pump(threading.Thread):
+    def __init__(self, store, bot, runtime, idle):
+        super().__init__(name=bot)
+        self.store, self.bot, self.runtime, self.idle = store, bot, runtime, idle
+        self.shutdown = threading.Event()
+        self.phase = 'stopped'
+        self.error = None
+
+    def after_create(self, child, event, run_id):
+        pass
+
+    def before_stop(self):
+        pass
+
+    def attempt(self, event):
+        unit = self.runtime
+        job = {'url': unit.url, 'headers': unit.headers, 'cookies': dict(unit.client.cookies),
+               'event': {'thread': 'bot-' + self.bot, **{key: event[key] for key in ('bot', 'seq', 'text', 'run_id')}}}
+        with subprocess.Popen([sys.executable, ROOT / 'consumer.py'], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True, env={'PATH': os.environ['PATH']}) as child:
+            print(json.dumps(job), file=child.stdin, flush=True)
+            first = child.stdout.readline()
+            if first:
+                run_id = json.loads(first)['run_id']
+                self.after_create(child, event, run_id)
+                if child.poll() is None:
+                    self.store.record_import(self.bot, event['seq'], run_id)
+                    print('imported', file=child.stdin, flush=True)
+            reply = child.stdout.readline()
+            code = child.wait()
+            if code == -signal.SIGKILL:
+                return False
+            if code or not reply:
+                raise RuntimeError(f'consumer failed ({code}); holding sequence {event["seq"]}')
+            result = self.store.send_once(self.bot, event['seq'], event['route'], json.loads(reply)['reply'])
+            if result.status != 'accepted':
+                raise RuntimeError(f'reply needs reconciliation: {result.status}')
+            return True
+
+    def run(self):
+        try:
+            self.loop()
+        except (OSError, ValueError, RuntimeError, KeyError, sqlite3.Error, httpx.HTTPError, subprocess.SubprocessError) as error:
+            self.error = str(error)
+            traceback.print_exc()
+        finally:
+            try:
+                self.runtime.pause()
+            except (OSError, subprocess.SubprocessError) as error:
+                self.error = f'stop not confirmed: {error}'
+            self.phase = 'blocked' if self.error else 'stopped'
+
+    def loop(self):
+        last = time.monotonic()
+        while not self.shutdown.is_set():
+            event = self.store.pending(self.bot)
+            if event:
+                if self.phase == 'stopped':
+                    self.phase = 'starting'
+                    self.runtime.provision()
+                    self.runtime.attach_volume()
+                    self.runtime.resume()
+                self.phase = 'busy'
+                if not self.attempt(event):
+                    retry = self.store.pending(self.bot)
+                    if not self.attempt(retry):
+                        raise RuntimeError('repeated SIGKILL; holding queue')
+                last = time.monotonic()
+                self.phase = 'idle'
+            elif self.phase == 'idle' and time.monotonic()-last >= self.idle:
+                self.phase = 'draining'
+                self.before_stop()
+                self.runtime.pause()
+                self.phase = 'stopped'
+            else:
+                self.shutdown.wait(.025)
+
+
+class Host:
+    def __init__(self, root, backend='process', idle=10, pump=Pump):
+        self.root, self.backend, self.idle, self.pump = root, BACKENDS[backend], idle, pump
+        self.store = Control(root)
+        self.pumps = {}
+        self.tick()
+
+    def tick(self):
+        catalog = self.store.catalog()
+        if any(row['alarm'] is not None and row['alarm'] <= time.time() for row in catalog):
+            self.store.fire_due()
+        for row in catalog:
+            bot = row['bot']
+            if bot not in self.pumps:
+                unit = self.backend(self.root / 'units' / bot)
+                worker = self.pump(self.store, bot, unit, self.idle)
+                self.pumps[bot] = worker
+                worker.start()
+
+    def close(self):
+        for worker in self.pumps.values():
+            worker.shutdown.set()
+        for worker in self.pumps.values():
+            worker.join()
+        self.store.close()
+
+    def execute(self, command, *args):
+        match command, args:
+            case 'register', (bot, route):
+                self.store.register(bot, route)
+                self.tick()
+                return {'bot': bot, 'route': route}
+            case 'send', (route, event_id, text):
+                return self.store.accept(route, event_id, text)
+            case 'alarm', (bot, event_id, seconds, text):
+                self.store.schedule(bot, event_id, time.time()+int(seconds), text)
+                return {'scheduled': event_id}
+            case 'receipt', (bot, seq):
+                return self.store.receipt(bot, int(seq))
+            case 'status', ():
+                return [dict(row, phase=self.pumps[row['bot']].phase, error=self.pumps[row['bot']].error)
+                        for row in self.store.catalog()]
+            case _:
+                raise ValueError('expected register, send, alarm, receipt or status; see README')
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.request.settimeout(3)
+        try:
+            result = self.server.host.execute(*json.loads(self.rfile.readline(65536)))
+        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
+            result = {'error': str(error)}
+        self.wfile.write(json.dumps(result).encode() + b'\n')
+
+
+class Server(socketserver.UnixStreamServer):
+    def service_actions(self):
+        self.host.tick()
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--root', type=Path, default=Path('.state'))
+    parser.add_argument('--backend', choices=BACKENDS, default='process')
+    parser.add_argument('--idle', type=float, default=10)
+    parser.add_argument('command', nargs='+')
+    args = parser.parse_args()
+    path = str(args.root / 'control.sock')
+    if args.command == ['serve']:
+        host = Host(args.root, args.backend, args.idle)
+        try:
+            Path(path).unlink(missing_ok=True)
+            with Server(path, Handler) as server:
+                server.host = host
+                signal.signal(signal.SIGTERM, signal.default_int_handler)
+                server.serve_forever(poll_interval=.1)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            Path(path).unlink(missing_ok=True)
+            host.close()
+    else:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(path)
+            client.sendall(json.dumps(args.command).encode() + b'\n')
+            response = json.loads(client.makefile().readline())
+            print(json.dumps(response, ensure_ascii=False))
+            if isinstance(response, dict) and 'error' in response:
+                sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()
