@@ -6,7 +6,7 @@
 
 ## SIGTERM during a Run
 
-**Defect (2026-12-16).** The claimed order is real. The decisive case is **P4, during flush, not after close**. The six single-turn cuts and idle controls alone would miss it. The Gateway accepts a passive update, commits Run success, then exits with that update still waiting. No timeout or failed model call is required. This warrants a shutdown fix independent of the S3 admission API. It is not evidence that Run success generally promises extraction, or that a fact already written to disk was deleted.
+**Defect (2026-12-16).** The claimed order is real. The decisive case is **P4, during flush, not after close**. The six single-turn cuts and idle controls alone would miss it. The Gateway accepts a passive update, commits Run success, then exits with that update still waiting. No timeout or failed model call is required. DeerFlow's own comment at `app/gateway/app.py:1109–1115` already describes this window as best-effort, so this is a known limitation made reproducible with a tested fix, not a previously unknown bug. The accompanying warning says the flush “did not finish within 30.0s” although it returned in well under a second with a new item pending. This warrants a shutdown fix independent of the S3 admission API. It is not evidence that Run success generally promises extraction, or that a fact already written to disk was deleted.
 
 ```sh
 .venv/bin/python -u shutdown.py process P4   # minimum; asserts loss on the pin
