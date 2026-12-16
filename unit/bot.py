@@ -1,6 +1,8 @@
+import asyncio
 import json
 import os
 import secrets
+from pathlib import Path
 from uuid import uuid4
 
 from deerflow_extension_api import AgentRunError, extension, require_agent_runs
@@ -12,6 +14,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 
 PERSONA = 'You are Heron, a private notebook bot. Reply only to the originating chat.'
 NOTE = '/mnt/user-data/workspace/note.txt'
+GATE = Path('crash-gate').read_text() if Path('crash-gate').exists() else None
 
 
 def result_text(message):
@@ -45,6 +48,9 @@ class OfflineModel(BaseChatModel):
         index = max(pos for pos, msg in enumerate(messages) if isinstance(msg, HumanMessage) and 'IM: ' in msg.text)
         command = messages[index].text.split('IM: ', 1)[1].split('--- END USER INPUT ---')[0].strip()
         results = [msg for msg in messages[index+1:] if isinstance(msg, ToolMessage)]
+        if GATE and len(results) == int(GATE == 'K2'):
+            from fixture import wait_for_release
+            wait_for_release()
         actions = []
         if command.startswith('remember '):
             value = command.removeprefix('remember ')
@@ -72,8 +78,14 @@ async def admit(request: Request, event: dict):
     try:
         thread = await runs.create_thread(thread_id=event['thread'])
         text = 'IM: ' + event['text']
-        return await runs.start(thread_id=thread, input={'messages': [{'role': 'user', 'content': text}]},
-                                idempotency_key=f"{event['bot']}/{event['seq']}")
+        key = f"{event['bot']}/{event['seq']}"
+        if event.get('attempt'):
+            key += f"/{event['attempt']}"
+        run = await runs.start(thread_id=thread, input={'messages': [{'role': 'user', 'content': text}]},
+                               idempotency_key=key)
+        if GATE == 'K0':
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=45)
+        return run
     except AgentRunError as error:
         raise HTTPException(error.status_code, str(error)) from error
 

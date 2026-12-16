@@ -1,5 +1,6 @@
 """One delivery attempt. No control.db or unit filesystem access required."""
 import json
+import os
 import time
 
 import httpx
@@ -20,19 +21,25 @@ def deliver(job):
         path = f"/api/threads/{event['thread']}/runs/{run_id}"
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
-            status = checked(client.get(path))['status']
+            run = checked(client.get(path))
+            if run['run_id'] != run_id:
+                raise RuntimeError('unexpected Run')
+            status = run['status']
             if status == 'success':
                 messages = checked(client.get(path + '/messages'))['data']
                 for row in reversed(messages):
                     message = row['content']
                     if message['type'] == 'ai' and message['content']:
-                        return message['content']
+                        return {'status': status, 'reply': message['content']}
                 raise RuntimeError('missing Run-scoped response')
             if status not in ('pending', 'running'):
-                raise RuntimeError(f'Run {run_id} stopped: {status}')
+                return {'status': status, 'stop_reason': run.get('stop_reason')}
             time.sleep(.05)
         raise TimeoutError(run_id)
 
 
 if __name__ == '__main__':
-    print(json.dumps({'reply': deliver(json.loads(input()))}), flush=True)
+    try:
+        print(json.dumps(deliver(json.loads(input()))), flush=True)
+    except httpx.TransportError:
+        raise SystemExit(os.EX_TEMPFAIL)

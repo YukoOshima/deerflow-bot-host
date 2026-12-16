@@ -12,6 +12,8 @@ sh setup.sh docker                    # omit docker for process only
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_control.py
 .venv/bin/python -u demo.py process   # A, B, C and three D samples
 .venv/bin/python -u demo.py docker    # same assertions, Linux container per boot
+.venv/bin/python -u crash.py process  # K0–K3: Gateway SIGKILL and ordered replay
+.venv/bin/python -u crash.py docker   # kill container PID 1, not the Docker client
 .venv/bin/python -u probe.py          # separate negative control for S1/S3
 .venv/bin/python -u passive.py        # S3: pending extraction at TERM vs KILL
 sh setup-browser.sh                  # S4 only: Node >=22, pnpm 10.26.2, Chromium
@@ -22,7 +24,7 @@ git -C "$DEERFLOW_SRC" status --porcelain=v1
 
 `setup.sh` uses `git archive` at `41e7a836c246981df7ebd7d0ee2cc9156f782ae9` (must exist locally), not a working-copy install. The unchanged `backend` and `contracts` snapshot, uv environment and all runtime writes stay here, ignored by Git. `Dockerfile` uses the same locked backend dependencies and mounts only this repo's `unit/` read-only and one Bot's writable root. No Docker socket inside the unit. Run without Python `-O`: acceptance checks are assertions.
 
-Each demo prints the fresh `.state-demo-*` directory and leaves it for inspection. Both drills are embedded at deterministic boundaries, not races against arbitrary sleeps. See [local results and proposed host seams](RESULTS.md).
+Each demo prints the fresh `.state-demo-*` or `.state-crash-*` directory and leaves it for inspection. The drills use deterministic barriers, not races against arbitrary sleeps. See [local results, pre-fix reproduction and proposed host seams](RESULTS.md).
 
 The extra probes are independent of A–D. For S4 run `setup.sh` first, leave `NEXT_PUBLIC_BACKEND_BASE_URL` and `NEXT_PUBLIC_LANGGRAPH_BASE_URL` unset and allow loopback on `127.0.0.1` and `localhost`. The build uses the pinned frontend lockfile (including Playwright, SDK and esbuild) and archived examples needed for type checking. Browser logs contain synthetic IDs and paths, not cookies, query strings, credentials or response bodies. Keep `.state-*` private. S5 needs non-root Docker access, `bot-gateway:41e7a83` from `sh setup.sh docker`, and `python:3.12-slim-bookworm`. Only run the supplied isolation sample; this is not a production sandbox.
 
@@ -30,6 +32,7 @@ The extra probes are independent of A–D. For S4 run `setup.sh` first, leave `N
 - **B**: a barrier holds the host in `draining` with the Gateway still running. Submit an IM event twice with the same ID. Both receipts must say sequence 3, ACK must still be 2. Release the barrier, actually stop and wake, then require one Run and one human/AI pair for sequence 3.
 - **C**: the supervisor sends real `SIGKILL` to the consumer after the Gateway returns a Run ID but **before even the import transaction**. Assert no ID in the envelope and both watermarks still 3. A different PID resubmits the same scoped key. Require the identical ID, a single human/AI pair, and exactly four successful Runs via `GET /api/threads/{thread}/runs`.
 - **D**: three additional, fully stopped boots send the same `ping` with distinct IDs. Time from immediately before ingress to the first committed IM reply. Sample Gateway RSS immediately afterwards. The last check requires exactly seven native Runs matching all seven receipts. Idle stop is process termination, not `SIGSTOP` or `docker pause`.
+- **K0–K3**: queue `next` behind `remember cedar`. Kill the Gateway before import, during the imported model call, after `memory_add`, or after Run success before reply. Assert the original key still names the original Run, exactly one local reply per sequence, order, Run counts, memory and file bytes. At K2 the replacement calls `memory_add` again; duplicate content is rejected, not a general exactly-once guarantee.
 
 ## Drive the service manually
 
@@ -63,7 +66,8 @@ bot receipt heron 3
 | `host.py`, `consumer.py` | CLI over private Unix socket, alarm tick, one serial pump per Bot, one subprocess per delivery attempt. The consumer gets session data on stdin, not argv. No direct unit DB access. |
 | `runtime.py`, `unit/launch.py` | `BotSandboxRuntime` with `provision`, `attach_volume`, `resume`, `pause`, `destroy`, `status`; process and Docker backends. One-use boot permit, host attachment lock and inherited writer lock before `exec` of single-worker Uvicorn. |
 | `unit/config.yaml`, `unit/extensions.json`, `unit/bot.py` | Required extension router, trusted lead middleware for persona, deterministic LangChain provider for event rules. Native tool-mode DeerMem plus read/write tools, no configured shell, MCP or external models. |
-| `demo.py`, `probe.py`, `passive.py`, `fixtures.py`, `unit/fixture.py`, `test_control.py` | Acceptance, admission probes, gated model and passive extraction fixture, offline controller tests. |
+| `demo.py`, `crash.py`, `test_control.py` | A–D, Gateway SIGKILL/replay matrix and offline controller tests including attempt exhaustion. |
+| `probe.py`, `passive.py`, `fixtures.py`, `unit/fixture.py` | Admission probes, gated model and passive extraction fixture. |
 | `browser.py`, `browser.mjs`, `hosted.html`, `hosted.js` | Production UI on two loopback origins, HTTP ingress, Playwright and a local SDK receipt viewer. |
 | `cell.py`, `test_cell.py` | Separate Docker execution with a single workspace bind and lifecycle tests. |
 
@@ -75,8 +79,10 @@ bot receipt heron 3
 .state*/units/<bot>/gateway.log            native startup, run and shutdown diagnostics
 ```
 
-The host returns ingress ACK only **after** `BEGIN IMMEDIATE` commits the new tail and envelope together. `(bot, source, event_id)` deduplicates upstream retries. Expired alarms enter through the same helper in the transaction deleting the due pointer. An alarm is scheduled work, not a turn until it fires. Admission uses `require_agent_runs(request).for_plugin('bot-unit')`, stable thread `bot-<bot>`, and key `<bot>/<seq>`. A normal local user session and CSRF token are used; no auth-disabled mode. Readiness is polled, not guessed from a fixed delay.
+The host returns ingress ACK only **after** `BEGIN IMMEDIATE` commits the new tail and envelope together. `(bot, source, event_id)` deduplicates upstream retries. Expired alarms enter through the same helper in the transaction deleting the due pointer. An alarm is scheduled work, not a turn until it fires. Admission uses `require_agent_runs(request).for_plugin('bot-unit')`, stable thread `bot-<bot>`, and key `<bot>/<seq>/<attempt>` starting at 1. Upgraded rows use attempt 0 for the legacy `<bot>/<seq>` key, even if import never committed; it counts as the first attempt. A normal local user session and CSRF token are used; no auth-disabled mode. Readiness is polled, not guessed from a fixed delay.
 
-The only dispatch candidate is `ack+1`. `imported` means the native Run ID is durably correlated; `ack` means the terminal response and simulated provider receipt are committed. A crash before import replays `start`, after import it polls the original ID. The consumer reads **Run-specific** messages, not the latest mutable thread state. `send_once` accepts only the original route and immutable reply, returns `accepted(provider_id)`, `rejected_before_send` or `unknown`; SQLite is the local provider, so reply and ACK are atomic. No external exactly-once claim. A single consumer kill retries immediately; other failures hold the queue for inspection. A blocked Bot needs operator reconciliation and service restart. Inspect `status`, `receipt` and `gateway.log` first.
+The only dispatch candidate is `ack+1`. `imported` means at least one Run ID was durably correlated; `ack` means a successful response and simulated provider receipt committed. A crash before import replays `start`, after import it polls the stored ID. The consumer reads **Run-specific** messages, not the latest mutable thread state. `send_once` checks success, current Run, original route and immutable reply; it returns `accepted(provider_id)`, `rejected_before_send` or `unknown`. SQLite is the local provider, so reply and ACK are atomic. No external exactly-once claim.
+
+One consumer SIGKILL or transport failure with confirmed Gateway exit gets one replay of the **same** attempt. Only `error/orphan_recovered` permits a fresh attempt: `control.db` archives the old ID in `orphans`, increments `mail.attempt` and clears its current ID atomically. Three attempts total. Exhaustion, ambiguous failures and other terminal errors hold the queue in `blocked`; restarting does not reset the budget. Inspect `status`, `receipt` and `gateway.log` before operator reconciliation and service restart. Never infer failure from a timeout alone.
 
 Idle means no more managed work. The host closes its own dispatch path, stops the unit gracefully, waits for exit, then rechecks the durable queue. Arrivals during drain are never sent to the closing Gateway. The host cannot assert global quiescence. The CLI does not expose the browser or cell probes. No snapshots, HA, external credentials or autonomous host-loss recovery. Mail and replies are retained locally in plaintext. `destroy` is a runtime volume operation, not a catalog or backup erasure protocol. Do not manually replace an unreachable writer.
