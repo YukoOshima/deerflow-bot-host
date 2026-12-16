@@ -113,6 +113,32 @@ Sample UTC receipt times: `01:25:31.933` batch 1, `01:25:32.002` target enqueued
 
 **Regression rerun:** `demo.py process` and `demo.py docker` each passed seven Runs; `crash.py process` and `crash.py docker` passed K0–K3. `probe.py` passed (21 Runs, tail 1); `passive.py` passed (TERM 1, KILL 0). `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -qs test_cell.py test_control.py` → 17 passed. `.venv/bin/ruff check --isolated *.py unit` passed. No `browser.py` rerun: nothing it uses changed; only the new drill selects `shutdown_model`. No `bot-*` containers running. DeerFlow checkout porcelain line count 1 before and after.
 
+### Proposed Gateway order: drain first, flush once
+
+The proposed upstream change drains Runs before the only memory flush. Unlike the two-pass DeerMem proof above, this also accommodates OpenViking, which stops accepting writes when the first flush starts. These process tests use DeerMem, not a live OpenViking service. The five-second Run drain is still bounded; late writes beyond it remain best-effort.
+
+After README setup, point `DEERFLOW_SRC` at the proposed change (`89e9ec9f1`, one commit on `e01ac22`). Apply only its Gateway diff to a copy of the pinned `41e7a83` runtime. Do not use the two-pass patch or `--fixed` here.
+
+```sh
+set -e
+copy=$(mktemp -d "$PWD/.state-patch-XXXXXXXX")
+cp -R shutdown.py runtime.py fixtures.py host.py control.py unit "$copy/"
+mkdir "$copy/snapshot"
+cp -R .runtime/backend .runtime/contracts "$copy/snapshot/"
+git -C "$DEERFLOW_SRC" diff HEAD^ HEAD -- backend/app/gateway > "$copy/gateway.patch"
+(cd "$copy/snapshot" && export GIT_CEILING_DIRECTORIES="$(cd .. && pwd -P)" && git apply --verbose --no-index ../gateway.patch)
+for f in app.py deps.py; do
+  git -C "$DEERFLOW_SRC" show "HEAD:backend/app/gateway/$f" | cmp - "$copy/snapshot/backend/app/gateway/$f"
+done
+ln -s snapshot "$copy/.runtime"
+.venv/bin/python -u "$copy/shutdown.py" process --drain-first
+.venv/bin/python -u shutdown.py process  # unmodified pin, original expectations
+```
+
+Three process rounds passed all 27 checks. Every first boot stopped the heartbeat before flush completion; no tracebacks. All 12 successful Runs retained their fact (T1/CT: `memory_add` returned `added`; P1/CP: extracted cedar). T2/P2 were interrupted, T3/P3 recovered as `error` / `orphan_recovered`, all without facts.
+
+In P4 the model gate now opens on heartbeat stop, not during extraction. Cancellation settles before the seed batch starts. In 3/3 trials the target restarted as `interrupted`, maple survived, cedar was absent and the single flush completed (0.292–0.349 s to exit). The default unpatched process control passed all nine original checks, including P4 `success` with maple only. An initial control wrapper failed on an empty Bash array before Python started; the control ran separately with corrected argument handling.
+
 ## K0–K3: Gateway SIGKILL and replay (2026-12-16)
 
 After README setup, run from this repo. The baseline uses the actual controller, consumer and ledger from `8588ff8`, with the same instrumented fixture and runtime as the new drill. No attempt in its request means the original `<bot>/<seq>` key. The expected transport and terminal-error tracebacks in `--before` are from that old code. No checkout switch or DeerFlow patch.
