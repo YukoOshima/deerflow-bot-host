@@ -4,7 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from control import Control, Delivery
+from control import MAX_ATTEMPTS, Control, Delivery
+from host import Pump
 from runtime import ProcessRuntime, exclusive
 
 
@@ -57,13 +58,13 @@ def test_import_and_ack_recovery(tmp_path):
     second.record_import('heron', 1, 'run-a')
     with pytest.raises(ValueError):
         second.record_import('heron', 1, 'changed')
-    assert second.send_once('heron', 1, 'room', 'OK') == Delivery('accepted', 'local:heron:1')
+    assert second.send_once('heron', 1, 'room', 'OK', run_id='run-a', status='success') == Delivery('accepted', 'local:heron:1')
     second.close()
     third = Control(tmp_path)
     assert third.pending('heron')['seq'] == 2
     assert third.catalog()[0] == {'bot': 'heron', 'route': 'room', 'tail': 2, 'imported': 1, 'ack': 1, 'alarm': None}
     third.record_import('heron', 2, 'run-b')
-    third.send_once('heron', 2, 'room', 'done')
+    third.send_once('heron', 2, 'room', 'done', run_id='run-b', status='success')
     assert third.pending('heron') is None
     third.close()
 
@@ -86,15 +87,95 @@ def test_earliest_alarm_atomic_and_namespaced(store):
 def test_original_route_only_and_unknown(store):
     store.accept('room', 'a', 'msg')
     store.record_import('heron', 1, 'run-a')
-    assert store.send_once('heron', 1, 'wrong', 'OK').status == 'rejected_before_send'
+    outcome = {'run_id': 'run-a', 'status': 'success'}
+    assert store.send_once('heron', 1, 'wrong', 'OK', **outcome).status == 'rejected_before_send'
     store.db.execute('PRAGMA query_only=ON')
-    assert store.send_once('heron', 1, 'room', 'OK').status == 'unknown'
+    assert store.send_once('heron', 1, 'room', 'OK', **outcome).status == 'unknown'
     store.db.execute('PRAGMA query_only=OFF')
     assert store.catalog()[0]['ack'] == 0
-    first = store.send_once('heron', 1, 'room', 'OK')
-    assert first == store.send_once('heron', 1, 'room', 'OK')
-    assert store.send_once('heron', 1, 'room', 'changed').status == 'rejected_before_send'
+    first = store.send_once('heron', 1, 'room', 'OK', **outcome)
+    assert first == store.send_once('heron', 1, 'room', 'OK', **outcome)
+    assert store.send_once('heron', 1, 'room', 'changed', **outcome).status == 'rejected_before_send'
     assert store.receipt('heron', 1)['reply'] == 'OK'
+
+
+@pytest.mark.parametrize('status,reason', [('pending', None), ('running', 'orphan_recovered'), ('unknown', None),
+                                           ('interrupted', None), ('error', 'model'), ('success', None)])
+def test_no_speculative_retry(store, status, reason):
+    store.accept('room', 'a', 'msg')
+    store.record_import('heron', 1, 'run-a')
+    with pytest.raises(RuntimeError, match='holding'):
+        store.retry_orphan('heron', 1, 1, 'run-a', status, reason)
+    if status != 'success':
+        assert store.send_once('heron', 1, 'room', 'OK', run_id='run-a', status=status).status == 'rejected_before_send'
+    assert store.pending('heron')['attempt'] == 1 and store.catalog()[0]['ack'] == 0
+
+
+def test_orphan_rotation_and_stale_results(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    store.accept('room', 'a', 'msg')
+    store.accept('room', 'b', 'next')
+    store.record_import('heron', 1, 'original')
+    with pytest.raises(ValueError):
+        store.retry_orphan('heron', 1, 1, 'other', 'error', 'orphan_recovered')
+    store.retry_orphan('heron', 1, 1, 'original', 'error', 'orphan_recovered')
+    store.close()
+    store = Control(tmp_path)
+    assert store.accept('room', 'a', 'msg')['seq'] == 1
+    event = store.pending('heron')
+    assert (event['seq'], event['attempt'], event['run_id']) == (1, 2, None)
+    with pytest.raises(ValueError):
+        store.record_import('heron', 1, 'stale', 1)
+    with pytest.raises(ValueError):
+        store.record_import('heron', 1, 'original', 2)
+    store.record_import('heron', 1, 'replacement', 2)
+    with pytest.raises(ValueError):
+        store.retry_orphan('heron', 1, 1, 'original', 'error', 'orphan_recovered')
+    assert store.send_once('heron', 1, 'room', 'OK', run_id='original', status='success').status == 'rejected_before_send'
+    assert store.send_once('heron', 1, 'room', 'OK', run_id='replacement', status='success').status == 'accepted'
+    assert store.pending('heron')['seq'] == 2
+    store.close()
+
+
+def test_budget_blocks_pump_and_survives_restart(tmp_path):
+    class Orphans(Pump):
+        def attempt(self, event):
+            number = event['attempt']
+            self.store.record_import(self.bot, event['seq'], str(number), number)
+            self.store.retry_orphan(self.bot, event['seq'], number, str(number), 'error', 'orphan_recovered')
+            return True
+
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    store.accept('room', 'a', 'msg')
+    store.accept('room', 'b', 'next')
+    for _ in range(2):
+        worker = Orphans(store, 'heron', ProcessRuntime(tmp_path), 1)
+        worker.phase = 'busy'
+        worker.start()
+        worker.join(2)
+        assert worker.phase == 'blocked' and 'exhausted' in worker.error
+        assert store.pending('heron')['attempt'] == MAX_ATTEMPTS and store.catalog()[0]['ack'] == 0
+        assert store.receipt('heron', 2)['run_id'] is None
+        store.close()
+        store = Control(tmp_path)
+    store.close()
+
+
+def test_legacy_pre_import_preserves_key(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    store.accept('room', 'a', 'msg')
+    store.db.execute('ALTER TABLE mail DROP COLUMN attempt')
+    store.close()
+    store = Control(tmp_path)
+    store.accept('room', 'b', 'next')
+    assert store.pending('heron')['attempt'] == 0 and store.receipt('heron', 2)['attempt'] == 1
+    store.record_import('heron', 1, 'legacy', 0)
+    store.retry_orphan('heron', 1, 0, 'legacy', 'error', 'orphan_recovered')
+    assert store.pending('heron')['attempt'] == 2
+    store.close()
 
 
 def test_volume_fence_and_destroy(tmp_path):

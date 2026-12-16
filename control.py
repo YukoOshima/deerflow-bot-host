@@ -8,6 +8,8 @@ from typing import Literal
 
 from runtime import exclusive
 
+MAX_ATTEMPTS = 3
+
 
 @dataclass(frozen=True)
 class Delivery:
@@ -33,11 +35,17 @@ class Control:
                 CHECK(ack <= imported AND imported <= tail AND imported <= ack+1));
             CREATE TABLE IF NOT EXISTS mail(
                 bot TEXT, seq INTEGER, source TEXT, event_id TEXT, text TEXT, run_id TEXT UNIQUE,
-                reply TEXT, PRIMARY KEY(bot, seq), UNIQUE(bot, source, event_id));
+                reply TEXT, attempt INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY(bot, seq), UNIQUE(bot, source, event_id));
+            CREATE TABLE IF NOT EXISTS orphans(
+                bot TEXT, seq INTEGER, attempt INTEGER, run_id TEXT UNIQUE NOT NULL,
+                PRIMARY KEY(bot, seq, attempt));
             CREATE TABLE IF NOT EXISTS alarms(
                 bot TEXT, event_id TEXT, due REAL, text TEXT, PRIMARY KEY(bot, event_id));
             CREATE INDEX IF NOT EXISTS by_due ON alarms(due);
         ''')
+        if not any(row['name'] == 'attempt' for row in self.db.execute('PRAGMA table_info(mail)')):
+            self.db.execute('ALTER TABLE mail ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0')
 
     def close(self):
         self.db.close()
@@ -71,7 +79,7 @@ class Control:
                 raise ValueError('event id reused with different content')
             return existing['seq']
         seq = db.execute('UPDATE bots SET tail=tail+1 WHERE bot=? RETURNING tail', (bot,)).fetchone()[0]
-        db.execute('INSERT INTO mail(bot,seq,source,event_id,text) VALUES(?,?,?,?,?)',
+        db.execute('INSERT INTO mail(bot,seq,source,event_id,text,attempt) VALUES(?,?,?,?,?,1)',
                    (bot, seq, source, event_id, text))
         return seq
 
@@ -112,21 +120,37 @@ class Control:
                 raise ValueError('unknown receipt')
             return dict(row)
 
-    def record_import(self, bot, seq, run_id):
+    def record_import(self, bot, seq, run_id, attempt=1):
         with self.transaction() as db:
             updated = db.execute('UPDATE bots SET imported=? WHERE bot=? AND ack=? AND tail>=?',
                                  (seq, bot, seq-1, seq))
-            match = db.execute('UPDATE mail SET run_id=? WHERE bot=? AND seq=? AND (run_id IS NULL OR run_id=?)',
-                               (run_id, bot, seq, run_id))
+            match = db.execute('''UPDATE mail SET run_id=? WHERE bot=? AND seq=? AND attempt=?
+                AND (run_id IS NULL OR run_id=?) AND NOT EXISTS(SELECT 1 FROM orphans WHERE run_id=?)''',
+                               (run_id, bot, seq, attempt, run_id, run_id))
             if not run_id or updated.rowcount != 1 or match.rowcount != 1:
                 raise ValueError('out-of-order import or changed Run')
 
-    def send_once(self, bot, seq, route, reply):
+    def retry_orphan(self, bot, seq, attempt, run_id, status, stop_reason):
+        if (status, stop_reason) != ('error', 'orphan_recovered'):
+            raise RuntimeError(f'Run {run_id} stopped: {status}/{stop_reason}; holding sequence {seq}')
+        with self.transaction() as db:
+            if attempt >= MAX_ATTEMPTS:
+                raise RuntimeError(f'sequence {seq} exhausted {attempt} attempts; last Run {run_id}')
+            changed = db.execute('''UPDATE mail SET attempt=?,run_id=NULL WHERE bot=? AND seq=?
+                AND attempt=? AND run_id=? AND reply IS NULL
+                AND seq=(SELECT ack+1 FROM bots WHERE bot=?)''', (max(1, attempt)+1, bot, seq, attempt, run_id, bot))
+            if changed.rowcount != 1:
+                raise ValueError('stale Run or attempt')
+            db.execute('INSERT INTO orphans VALUES(?,?,?,?)', (bot, seq, attempt, run_id))
+
+    def send_once(self, bot, seq, route, reply, *, run_id, status):
         """The local outbound provider is the receipt row itself; no network retries."""
+        if status != 'success':
+            return Delivery('rejected_before_send')
         try:
             with self.transaction() as db:
                 row = db.execute('''SELECT reply,ack FROM bots JOIN mail USING(bot)
-                    WHERE bot=? AND seq=? AND route=? AND run_id IS NOT NULL''', (bot, seq, route)).fetchone()
+                    WHERE bot=? AND seq=? AND route=? AND run_id=?''', (bot, seq, route, run_id)).fetchone()
                 if not row or not reply or row['reply'] not in (None, reply):
                     return Delivery('rejected_before_send')
                 if row['reply'] is None:

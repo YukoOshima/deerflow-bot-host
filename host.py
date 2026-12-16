@@ -37,7 +37,7 @@ class Pump(threading.Thread):
     def attempt(self, event):
         unit = self.runtime
         job = {'url': unit.url, 'headers': unit.headers, 'cookies': dict(unit.client.cookies),
-               'event': {'thread': 'bot-' + self.bot, **{key: event[key] for key in ('bot', 'seq', 'text', 'run_id')}}}
+               'event': {'thread': 'bot-' + self.bot, **{key: event[key] for key in ('bot', 'seq', 'text', 'run_id', 'attempt')}}}
         with subprocess.Popen([sys.executable, ROOT / 'consumer.py'], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True, env={'PATH': os.environ['PATH']}) as child:
             print(json.dumps(job), file=child.stdin, flush=True)
@@ -46,15 +46,24 @@ class Pump(threading.Thread):
                 run_id = json.loads(first)['run_id']
                 self.after_create(child, event, run_id)
                 if child.poll() is None:
-                    self.store.record_import(self.bot, event['seq'], run_id)
+                    self.store.record_import(self.bot, event['seq'], run_id, event['attempt'])
                     print('imported', file=child.stdin, flush=True)
             reply = child.stdout.readline()
             code = child.wait()
             if code == -signal.SIGKILL:
                 return False
-            if code or not reply:
+            if code == os.EX_TEMPFAIL:
+                unit.confirm_exit()
+                unit.pause()
+                self.phase = 'stopped'
+                return False
+            if code or not first or not reply:
                 raise RuntimeError(f'consumer failed ({code}); holding sequence {event["seq"]}')
-            result = self.store.send_once(self.bot, event['seq'], event['route'], json.loads(reply)['reply'])
+            outcome = json.loads(reply)
+            if outcome['status'] != 'success':
+                self.store.retry_orphan(self.bot, event['seq'], event['attempt'], run_id, **outcome)
+                return True
+            result = self.store.send_once(self.bot, event['seq'], event['route'], run_id=run_id, **outcome)
             if result.status != 'accepted':
                 raise RuntimeError(f'reply needs reconciliation: {result.status}')
             return True
@@ -77,16 +86,18 @@ class Pump(threading.Thread):
         while not self.shutdown.is_set():
             event = self.store.pending(self.bot)
             if event:
-                if self.phase == 'stopped':
-                    self.phase = 'starting'
-                    self.runtime.provision()
-                    self.runtime.attach_volume()
-                    self.runtime.resume()
-                self.phase = 'busy'
-                if not self.attempt(event):
-                    retry = self.store.pending(self.bot)
-                    if not self.attempt(retry):
-                        raise RuntimeError('repeated SIGKILL; holding queue')
+                for _ in range(2):
+                    if self.phase == 'stopped':
+                        self.phase = 'starting'
+                        self.runtime.provision()
+                        self.runtime.attach_volume()
+                        self.runtime.resume()
+                    self.phase = 'busy'
+                    if self.attempt(event):
+                        break
+                    event = self.store.pending(self.bot)
+                else:
+                    raise RuntimeError('repeated delivery crash; holding queue')
                 last = time.monotonic()
                 self.phase = 'idle'
             elif self.phase == 'idle' and time.monotonic()-last >= self.idle:

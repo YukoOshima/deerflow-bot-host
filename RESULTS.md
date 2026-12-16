@@ -2,7 +2,61 @@
 
 2026-12-15, Apple M4 Pro, Darwin 27 arm64, Python 3.12.16 host, Docker Engine 28.3.0 linux/arm64. Unmodified DeerFlow `41e7a836c246981df7ebd7d0ee2cc9156f782ae9`, `deerflow-extension-api` 0.2.14. Commands and layout in [README](README.md). Local synthetic input only.
 
-**Result:** A–C pass on both backends. The existing scoped Agent Runs key suffices for this consumer crash. It does not make a Gateway crash mid-tool, storage rollback or arbitrary external effect exactly-once. The host can drain its managed queue, **not all native writers**. The negative control below admitted a second Run during host drain.
+**Result:** A–D and K0–K3 pass on both backends. One key suffices for a **consumer** crash. After **Gateway** SIGKILL, reusing that key returned the orphan as an error: the old pump stalled, not silently ACKed. A new persisted attempt only for a proven orphan recovered all six interrupted turns; both already-successful turns reused their original Run. One local reply each, not exactly-once tool execution. The host can drain its managed queue, **not all native writers**. The negative control below admitted a second Run during host drain.
+
+## K0–K3: Gateway SIGKILL and replay (2026-12-16)
+
+After README setup, run from this repo. The baseline uses the actual controller, consumer and ledger from `8588ff8`, with the same instrumented fixture and runtime as the new drill. No attempt in its request means the original `<bot>/<seq>` key. The expected transport and terminal-error tracebacks in `--before` are from that old code. No checkout switch or DeerFlow patch.
+
+```sh
+old=$(mktemp -d "$PWD/.state-before-XXXXXXXX")
+git archive 8588ff8 host.py consumer.py control.py | tar -xf - -C "$old"
+cp -R crash.py fixtures.py runtime.py unit "$old"
+ln -s "$PWD/.runtime" "$old/.runtime"
+.venv/bin/python -u "$old/crash.py" process --before
+.venv/bin/python -u "$old/crash.py" docker --before
+.venv/bin/python -u crash.py process
+.venv/bin/python -u crash.py docker
+```
+
+Each row starts empty. Sequence 1 is `remember cedar`; queue sequence 2 (`next`) **before** killing the Gateway. K0 holds the HTTP response *inside* `/admit` after `AgentRuns.start` and gates the first model call; the observer knows the ID from the native list but the consumer never receives it. K1 waits for committed import and the first model call. K2 gates the next model call after one tool result and verifies one fact and no file. K3 holds the import confirmation to the consumer until the Run is `success`, with fact and file present but no reply. Process exit −9; Docker `docker kill --signal=KILL` of the Gateway container, attached client exit 137. No timer decides when to kill.
+
+The old pump first blocked on disconnect (tail/imported/ack `2/0/0` at K0, `2/1/0` elsewhere). Start a fresh pump on that ledger for baseline replay. The fixed pump confirms exit and reboots itself. On **both** paths the observer checks the original Run and effects after login, then explicitly calls the plugin with the same first key and input before normal replay. This extra probe covers even imported messages, where the consumer normally just polls. Every probe returned the **same ID, status and stop reason**, still one Run, **reused, no new worker**. The original ID logged `streaming with modes` exactly once across both boots. The public return does not expose creation flags; see the source path below.
+
+`E` = `error/orphan_recovered`, `S` = `success/null`. Marks are `tail/imported/ack` after replay. Run lists count only sequence 1. Every completed row also has one later successful Run for sequence 2, accepted in order `[1, 2]`; stalled rows have zero replies and no second turn. Effects are fact count / file text after the fix.
+
+| Backend | Cut | Restart & same key | Before: phase, marks, Runs | After: phase, marks, Runs | Effects |
+| --- | --- | --- | --- | --- | --- |
+| process | K0 | E, reused | blocked 2/1/0 E | idle 2/2/2 E→S | 1 / File entry: cedar |
+| process | K1 | E, reused | blocked 2/1/0 E | idle 2/2/2 E→S | 1 / File entry: cedar |
+| process | K2 | E, reused | blocked 2/1/0 E | idle 2/2/2 E→S | 1 / File entry: cedar |
+| process | K3 | S, reused | idle 2/2/2 S | idle 2/2/2 S | 1 / File entry: cedar |
+| docker | K0 | E, reused | blocked 2/1/0 E | idle 2/2/2 E→S | 1 / File entry: cedar |
+| docker | K1 | E, reused | blocked 2/1/0 E | idle 2/2/2 E→S | 1 / File entry: cedar |
+| docker | K2 | E, reused | blocked 2/1/0 E | idle 2/2/2 E→S | 1 / File entry: cedar |
+| docker | K3 | S, reused | idle 2/2/2 S | idle 2/2/2 S | 1 / File entry: cedar |
+
+Raw excerpts (baseline first, then fixed):
+
+```text
+RuntimeError: Run 443a6781-b2d4-42b4-92bf-863eff18d9ac stopped: error
+process K0 restart=error/orphan_recovered same_key=reused phase=blocked marks=(2, 1, 0) stalled
+docker K1 restart=error/orphan_recovered same_key=reused phase=blocked marks=(2, 1, 0) stalled
+process K3 restart=success/None same_key=reused phase=idle marks=(2, 2, 2) ack_order= [1, 2] runs= ['success'] facts= 1 file= File entry: cedar reply= Heron: memory_add: {"fact_id": "fact_46168886", "status": "added"} | write_file: OK
+process K2 restart=error/orphan_recovered same_key=reused phase=idle marks=(2, 2, 2) ack_order= [1, 2] runs= ['error', 'success'] facts= 1 file= File entry: cedar reply= Heron: memory_add: {"error": "Duplicate fact"} | write_file: OK
+docker K2 restart=error/orphan_recovered same_key=reused phase=idle marks=(2, 2, 2) ack_order= [1, 2] runs= ['error', 'success'] facts= 1 file= File entry: cedar reply= Heron: memory_add: {"error": "Duplicate fact"} | write_file: OK
+docker K3 restart=success/None same_key=reused phase=idle marks=(2, 2, 2) ack_order= [1, 2] runs= ['success'] facts= 1 file= File entry: cedar reply= Heron: memory_add: {"fact_id": "fact_0589df86", "status": "added"} | write_file: OK
+```
+
+**What reproduced from #9332:** kevinisbest's Gateway behavior, yes. A silent drop **only if** the caller ACKs that error, not what this prototype did. At `8588ff8`, `consumer.py:32` raised on the terminal error, `host.py:56` held the sequence and `host.py:73` set `blocked`. No lost or duplicate local reply. Pinned source references below are relative to `.runtime/backend/`:
+
+1. `app/gateway/deps.py:1197` calls startup reconciliation. `packages/harness/deerflow/runtime/runs/manager.py:46` names the reason, `:2959` claims the orphan and `:2975` sets error. `packages/harness/deerflow/persistence/run/sql.py:1082` updates active expired/null-lease rows without clearing the key; `persistence/run/model.py:88` makes it unique. Same-key conflict at `persistence/run/sql.py:1262` maps back to that record at `runtime/runs/manager.py:2596` (short paths under `packages/harness/deerflow/`).
+2. `app/gateway/extension_agent_runs.py:387` scopes the plugin key, `routers/thread_runs.py:1378` calls `start_run`, `services.py:2641` calls `start_run_reporting_reuse`. For this ordinary input `services.py:3436` checks reuse, `:3475` returns `RunStart(record, created=False, reused=True)` before worker construction `:3483` and task attachment `:3514` (not `:3441` / `:3240`). Compare `app/gateway/coordination_workers.py:610` for orphan detection and `extension_agent_runs.py:652` for attempt-keyed wakeups, not `coordination_workers.py:313`. Worker log marker: `packages/harness/deerflow/runtime/runs/worker.py:1799`.
+3. **Host seam:** `packages/extension-api/deerflow_extension_api/agent_runs.py:54` and `app/gateway/extension_agent_runs.py:47` already expose `stop_reason`; the HTTP response includes it at `app/gateway/routers/thread_runs.py:567`. No need to guess from error text. But `services.py:2653` returns only the record. Reproduce with either `crash.py` command: the same-key probe has to compare IDs. Optional API: expose `AgentRuns.start_reporting_reuse(...) -> {run, created, reused}` forwarding the per-request result, not the shared flag (`services.py:2608`). Keep failed keys immutable; no implicit retry. The host can already recover here without that change.
+
+**Limits:** Only `error/orphan_recovered` rotates a key. The controller stores the old ID and next attempt in one transaction; after three attempts the queue stays blocked across restart. Non-orphan errors, interruptions, a live but unreachable writer and ambiguous results do not authorize a new Run. This is single-worker SQLite with retained storage, not host loss or rollback. K2 performed `memory_add` twice: one persisted `Notebook preference: cedar`, then `Duplicate fact` from normalized-content checking (`packages/harness/deerflow/agents/memory/tools.py:158`). Only the replacement wrote the file. Tool execution is **at least once**, not exactly once. Arbitrary effects need stable logical effect IDs across attempts and atomic sink-side deduplication with the write (or a transactional outbox plus an idempotent receiver). One local ACK does not deduplicate thread history or external providers.
+
+**Regression rerun:** `demo.py process` and `demo.py docker` each passed with 7 successful Runs, including C's identical ID across consumer PIDs. `probe.py` passed (21 Runs, tail 1) on rerun; the first concurrent run got HTTP 409 “already has an active run” on the queued retry immediately after cancellation. `passive.py` retained one fact for TERM and none for KILL. `test_control.py` 15 passed offline; with `test_cell.py` 17 passed. `ruff check --isolated *.py unit` passed. Reran `browser.py` because the ledger, runtime and model fixture changed; isolated copy of the existing build, 422 requests, no crossed endpoints or foreign writes, one hosted Run. Earlier S4 evidence below is unchanged.
 
 ## Acceptance output
 

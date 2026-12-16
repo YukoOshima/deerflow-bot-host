@@ -1,4 +1,4 @@
-"""Only used by the process probes, not the normal Bot."""
+"""Barriers and model fixtures for the probes."""
 import json
 import time
 from pathlib import Path
@@ -6,6 +6,15 @@ from pathlib import Path
 from bot import PERSONA, OfflineModel
 from langchain_core.messages import AIMessage, AIMessageChunk, SystemMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+
+
+def wait_for_release():
+    Path('waiting').touch()
+    deadline = time.monotonic() + 45
+    while not Path('release').exists():
+        if time.monotonic() > deadline:
+            raise TimeoutError('fixture gate')
+        time.sleep(.025)
 
 
 class ProbeModel(OfflineModel):
@@ -25,10 +34,5 @@ class ProbeModel(OfflineModel):
         prefix, _, suffix = answer.text.partition(' ')
         yield ChatGenerationChunk(message=AIMessageChunk(content=prefix + ' '))
         if suffix.startswith('hold-'):
-            Path('waiting').touch()
-            deadline = time.monotonic() + 45
-            while not Path('release').exists():
-                if time.monotonic() > deadline:
-                    raise TimeoutError('fixture gate')
-                time.sleep(.025)
+            wait_for_release()
         yield ChatGenerationChunk(message=AIMessageChunk(content=suffix))

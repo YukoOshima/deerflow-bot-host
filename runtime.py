@@ -20,6 +20,7 @@ class BotSandboxRuntime(Protocol):
     def provision(self) -> None: ...
     def attach_volume(self) -> None: ...
     def resume(self) -> None: ...
+    def confirm_exit(self) -> None: ...
     def pause(self) -> None: ...
     def destroy(self) -> None: ...
     def status(self) -> str: ...
@@ -63,7 +64,7 @@ class ProcessRuntime:
             raise
 
     def _launch(self, env, port, log):
-        env.update(PYTHONPATH=os.pathsep.join(
+        env.update(PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=os.pathsep.join(
             [str(ROOT / '.runtime/backend'), str(PLUGIN)]))
         return subprocess.Popen([sys.executable, PLUGIN / 'launch.py', '127.0.0.1', str(port)],
                                 env=env, cwd=self.root, stdout=log, stderr=log, start_new_session=True)
@@ -111,6 +112,9 @@ class ProcessRuntime:
     def _stop(self):
         self.child.terminate()
 
+    def confirm_exit(self):
+        self.child.wait(timeout=10)
+
     def pause(self):
         if self.child:
             if self.status() == 'running':
@@ -141,6 +145,11 @@ class ProcessRuntime:
 
 
 class DockerRuntime(ProcessRuntime):
+    def confirm_exit(self):
+        super().confirm_exit()
+        if subprocess.check_output(['docker', 'ps', '-q', '--filter', f'name=^/{self.name}$']):
+            raise RuntimeError('Gateway container still running')
+
     def start_cell(self, owner, thread):
         from cell import start
 
