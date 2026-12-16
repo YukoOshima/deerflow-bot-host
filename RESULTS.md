@@ -2,7 +2,116 @@
 
 2026-12-15, Apple M4 Pro, Darwin 27 arm64, Python 3.12.16 host, Docker Engine 28.3.0 linux/arm64. Unmodified DeerFlow `41e7a836c246981df7ebd7d0ee2cc9156f782ae9`, `deerflow-extension-api` 0.2.14. Commands and layout in [README](README.md). Local synthetic input only.
 
-**Result:** A–D and K0–K3 pass on both backends. One key suffices for a **consumer** crash. After **Gateway** SIGKILL, reusing that key returned the orphan as an error: the old pump stalled, not silently ACKed. A new persisted attempt only for a proven orphan recovered all six interrupted turns; both already-successful turns reused their original Run. One local reply each, not exactly-once tool execution. The host can drain its managed queue, **not all native writers**. The negative control below admitted a second Run during host drain.
+**Result:** A–D and K0–K3 pass on both backends. One key suffices for a **consumer** crash. After **Gateway** SIGKILL, reusing that key returned the orphan as an error: the old pump stalled, not silently ACKed. A new persisted attempt only for a proven orphan recovered all six interrupted turns; both already-successful turns reused their original Run. One local reply each, not exactly-once tool execution. The host can drain its managed queue, **not all native writers**. The negative control below admitted a second Run during host drain. **Graceful SIGTERM can also lose a successful native Run's queued extraction** during another extraction's flush. No successful `memory_add` disappeared.
+
+## SIGTERM during a Run
+
+**Defect (2026-12-16).** The claimed order is real. The decisive case is **P4, during flush, not after close**. The six single-turn cuts and idle controls alone would miss it. The Gateway accepts a passive update, commits Run success, then exits with that update still waiting. No timeout or failed model call is required. This warrants a shutdown fix independent of the S3 admission API. It is not evidence that Run success generally promises extraction, or that a fact already written to disk was deleted.
+
+```sh
+.venv/bin/python -u shutdown.py process P4   # minimum; asserts loss on the pin
+for trial in 1 2 3 4 5; do
+  .venv/bin/python -u shutdown.py process &&
+  .venv/bin/python -u shutdown.py docker &&
+  .venv/bin/python -u shutdown.py docker T3 P3 CT CP || exit 1
+done
+```
+
+**Final series:** five consecutive isolated invocations of each command, 45 process and 45 Docker cases. Separate runs of the commands could overlap; no volume, plugin copy or Gateway shared. Each cell below was consistent **5/5**. Times are min–max seconds from stop request to reap, not a performance comparison. All clients saw HTTP 200, no client error. `end` = clean SSE, `pending` = detached JSON, `wait` = completed JSON; no stream on the latter two. `S` = `success/null`, `I` = `interrupted/null`, `E` = `error/orphan_recovered` (status/stop_reason after restart). Process return −15; Docker 0, no forced kill in these trials. Uvicorn re-raises captured signals after lifespan (`server.py:322–339`); the PID 1 log can continue beyond `Finished server process`.
+
+| Cut | Client | Restart process / Docker | `memory_add` recorded / model result | Facts after restart | Process s | Docker s |
+| --- | --- | --- | --- | --- | --- | --- |
+| T1 | end | S / S | success / added + ID | Notebook preference: cedar | 0.477–0.526 | 1.364–1.458 |
+| T2 | pending | I / I | none / no result | none | 0.195–0.384 | 1.112–1.288 |
+| T3 | pending | E / I | none / no result | none | 5.157–5.276 | 6.184–6.328 |
+| P1 | end | S / S | none | User prefers cedar notebooks | 0.396–0.508 | 1.239–1.458 |
+| P2 | pending | I / I | none | none | 0.246–0.378 | 1.107–1.657 |
+| P3 | pending | E / I | none | none | 5.172–5.243 | 6.192–6.271 |
+| CT | wait | S / S | success / added + ID | Notebook preference: cedar | 0.142–0.287 | 0.979–1.417 |
+| CP | wait | S / S | none | User prefers cedar notebooks | 0.235–0.346 | 1.023–7.870 |
+| P4 | pending | S / S | none | **maple only; cedar missing** | 0.325–0.410 | 1.186–1.313 |
+| P4 patched | pending | S / — | none | maple and cedar | 0.329–0.496 | — |
+
+**Exceptions:** none in the final series except Docker T3/P3, where the five-second Run budget expired. All 10 logged zero settled and the interruption persistence warning, then cancellation **after** `Finished server process`. Each has three traceback headers: `asyncio.exceptions.CancelledError` chained to `ValueError: no active connection` identifying the final checkpoint, another `ValueError: no active connection` in the completion hook (`H/runtime/runs/worker.py:3014,2583`), and two pending-task errors (`MemoryStreamBridge.cleanup`, `RunManager.cleanup`). This was checkpointer teardown, not a DeerMem write. The first exploratory Docker T3 tripped the original blanket no-traceback assertion; restart already showed I. Final checks require those failures only on that late Docker path. Process T3/P3 warned but exited before the late cancellation tail. No other case exceeded the Run budget. P4's warning is not a traceback or a 30-second wait.
+
+**Boundaries.** New volume, user and single-worker Gateway per row per trial. The observer uses normal native HTTP, not the controller or a queue API. `waiting` inside the provider plus `running` and empty `/api/memory` precede the runtime's real `_stop` (`runtime.py:112,174`). The fixture drains the in-progress synchronous model call on cancellation, then propagates cancellation (`unit/shutdown_model.py:13`, harness `utils/file_io.py:82`). Otherwise a cancelled async await can leave only a detached thread, not a Run outliving the five seconds. The ordinary reply is still generated by the existing offline model. No provider catch-and-continue, Gateway instrumentation or queue manipulation.
+
+- **1:** keep POST `/api/threads/target/runs/stream` open; release on Uvicorn `Waiting for connections to close`. Uvicorn 0.46.0 `server.py:271–315` waits for responses **before** lifespan. The stream ends normally (`event: end`, no error). Holding SSE through lifespan would prevent the very shutdown under test. Other cuts use detached POST `/runs`, not a broken or abandoned SSE. Its 200/pending is admission, not completion (`app/gateway/routers/thread_runs.py:1371,1389`).
+- **2:** release on `Run lease heartbeat stopped`, inside the drain, after close but **also after task cancellation**. Assert no `Drained` yet. **3:** don't release until `Finished server process` after the actual five-second timeout. **C:** `/wait` completed before TERM; CT has a fact, CP only `queue size: 1`. No artificial delay decides a cut.
+- **P4:** first finish a separate `seed` thread with a maple preference, leaving one queued item. Start the cedar `target` and hold its model. Send TERM. Wait for `Processing 1 queued memory updates` **and** `extracting` in the seed's extraction model. Release target, require its enqueue and `Run <target> -> success`, then allow the seed extraction to return. The threads have distinct queue keys. Only maple is extracted before exit. Target is still successful after reboot and the reply is intact. The lost item is a conversation awaiting extraction, not the turn, a lost tool result or necessarily unrecoverable from later history.
+
+**Reading the evidence.** [Per-boot records](evidence/shutdown.jsonl) include the target client outcome, exit, restart, tool JSON and facts. Same Run ID checked on reboot, no second turn: list Runs, GET `/<run_id>/messages` and GET `/api/memory` (`routers/thread_runs.py:2027`, `routers/memory.py:316`). `start` is the stop request, `seconds` monotonic to child wait, `exit` observed reap (attached `docker run` for Docker). `timeline` is ordered stdout/stderr, timestamped on receipt in UTC milliseconds, not inferred from second-resolution logger clocks. `finished` is Uvicorn's last line, **not** necessarily exit. `success` can appear twice for one ID. The logger has no flush-entry, successful close, drain-entry or empty-drain-end line. `channels` bounds flush from below, `batch` shows active extraction, `flush`/`tail` is its return. Successful close and drain entry lie between that return and `heartbeat`; `drained` reports the task wait when nonempty, `db` bounds runtime drain from above. No retrieval warm timeout or close error. Do not read `Persistence engine closed` as memory close.
+
+### Pinned order and mechanism
+
+Paths under `.runtime/backend/`, `G` = `app/gateway`, `H` = `packages/harness/deerflow`, `M` = `H/agents/memory/backends/deermem`, `Q` = `M/deermem/core/queue.py`.
+
+1. `G/app.py:690,810,637–638,1017` nests the serving yield **inside** `langgraph_runtime`. Shutdown resumes inside that context, stops channels and scheduler (`:1056,1072`), waits briefly for retrieval (`:1134`), suspends system observations (`:1155`), then awaits the shielded shutdown (`:1163–1167`). `:313–329` calls `shutdown_flush(30)` then `close()` when retrieval warm-up finished. `:1109–1115` explicitly recognizes the best-effort race. `M/deer_mem.py:579–593` exposes the manager drain, not an external host barrier. Close releases the derived retrieval adapter (`M/deermem/core/storage.py:680`, `retrieval.py:832,684`), not a permanent write fence on canonical files.
+2. **Only then** `G/deps.py:1229–1241` closes the extension Run host and calls the shielded drain (`:54,545–560`). `H/runtime/runs/manager.py:3701–3703,3755–3785` classifies tasks, sets abort and cancels active tasks **before** stopping heartbeat (`:3314`) and waiting. Already-finalizing tasks are awaited, not cancelled. This is not five seconds for a blocked Run to execute its next tool. `worker.py:2214–2215,1341–1350` records ordinary cancellation as `interrupted/null`. `manager.py:3810–3825,3845–3847` can run out of time before persisting it; `G/deps.py:1197` → `manager.py:2959,2975–2978` reclaims the still-active SQLite record on startup as `error/orphan_recovered`.
+3. Tool path: `H/agents/memory/tools.py:151–184` calls `create_fact` (`M/deer_mem.py:651–669`), then returns `{"fact_id":"fact_…","status":"added"}`. T1 and CT require the successful ToolMessage, exact returned JSON in the model's reply and the same fact ID/content after restart. T2/T3 never got a `memory_add` result. No tool ran on a closed backend in these cuts.
+4. Passive path: `H/agents/middlewares/memory_middleware.py:257–270` → `H/agents/memory/manager.py:583` → `M/deer_mem.py:228–246` → `Q:132–144,181,207,270` enqueues and arms a daemon timer (default 30 s, `M/deermem/config.py:142`). `Q:435–460,390,304–312` drains **one** snapshot; `:367` rearms for new arrivals. `:460` returns false for a nonempty tail even with ample time left. `G/app.py:319` warns as if the budget expired; it does not retry. `H/runtime/runs/worker.py:2192–2199` commits Run outcome independently of deferred extraction. No failure reaches the client.
+
+Selected first-boot lines (UTC receipt prefix, then unmodified log; worker suffix omitted):
+
+```text
+2026-12-16T01:13:02.250+00:00 INFO:     Waiting for connections to close. (CTRL+C to force quit)
+2026-12-16T01:13:02.289+00:00 2026-12-16 09:13:02 - shutdown_model - INFO - Model gate released
+2026-12-16T01:13:02.473+00:00 2026-12-16 09:13:02 - deerflow.runtime.runs.manager - INFO - Run 4fdaa38e-3085-406e-a723-eb99a6a7e1a2 -> success
+2026-12-16T01:13:02.553+00:00 2026-12-16 09:13:02 - app.gateway.app - INFO - Memory queue flush completed within 30.0s
+
+2026-12-16T01:13:18.101+00:00 2026-12-16 09:13:18 - app.gateway.app - INFO - Memory queue flush completed within 30.0s
+2026-12-16T01:13:18.107+00:00 2026-12-16 09:13:18 - deerflow.runtime.runs.manager - INFO - Run lease heartbeat stopped for worker …
+2026-12-16T01:13:18.163+00:00 2026-12-16 09:13:18 - shutdown_model - INFO - Model gate released
+2026-12-16T01:13:18.179+00:00 2026-12-16 09:13:18 - deerflow.runtime.runs.worker - INFO - Run a5d98628-bcf7-4e63-9280-7c2deeade038 was cancelled
+2026-12-16T01:13:18.225+00:00 2026-12-16 09:13:18 - deerflow.runtime.runs.manager - INFO - Drained 1 in-flight run(s) on shutdown (1 settled within 5.0s)
+2026-12-16T01:13:18.233+00:00 INFO:     Finished server process [95849]
+
+2026-12-16T01:13:38.945+00:00 2026-12-16 09:13:38 - deerflow.runtime.runs.manager - WARNING - Run drain budget exhausted before persisting 1 interrupted run(s) on shutdown
+2026-12-16T01:13:38.945+00:00 2026-12-16 09:13:38 - deerflow.runtime.runs.manager - INFO - Drained 1 in-flight run(s) on shutdown (0 settled within 5.0s)
+
+2026-12-16T01:15:25.640+00:00 2026-12-16 09:15:25 - deerflow.agents.memory.backends.deermem.deermem.core.queue - INFO - Processing 1 queued memory updates
+2026-12-16T01:15:25.705+00:00 2026-12-16 09:15:25 - shutdown_model - INFO - Model gate released
+2026-12-16T01:15:25.729+00:00 2026-12-16 09:15:25 - deerflow.agents.memory.backends.deermem.deermem.core.queue - INFO - Memory update queued for thread target, queue size: 1
+2026-12-16T01:15:25.746+00:00 2026-12-16 09:15:25 - deerflow.runtime.runs.manager - INFO - Run 93028d05-2da8-4178-a9d3-ceab7406f11b -> success
+2026-12-16T01:15:25.898+00:00 2026-12-16 09:15:25 - deerflow.agents.memory.backends.deermem.deermem.core.queue - INFO - Memory update batch done: 1 succeeded, 0 failed
+2026-12-16T01:15:25.899+00:00 2026-12-16 09:15:25 - app.gateway.app - WARNING - Memory queue flush did not finish within 30.0s; remaining updates may be lost
+2026-12-16T01:15:25.906+00:00 INFO:     Finished server process [96326]
+```
+
+### Docker and limits
+
+`docker stop -t 55` sends TERM to PID 1, then can force KILL. The grace covers **everything**, including HTTP shutdown, not just 5 s Run drain + 30 s memory flush. Seven other sequential hooks at 5 s and a 1 s retrieval wait give a modeled **71 s** worst case before unbounded work (`G/app.py:92–99`, `G/deps.py:54`, `H/config/memory_config.py:129`, `tests/_gateway_shutdown_budget.py:22–31,63–72`). Backend close has no host timeout. The server here has no explicit HTTP graceful timeout (`unit/launch.py:23`). Do not deploy using 55 s as a guarantee.
+
+**Intermittent with the image's default tokenizer.** Three preliminary Docker P4 trials: **2 lost cedar, 1 kept it**, all target Runs successful. The third failed the drill's no-exception assertion. Uvicorn logged finish at 01:15:19.318 UTC but Docker reported `die` at 01:16:01.739, code 0. The timer actually fired before exit, not another shutdown flush. Manual reboot and GETs on that same volume confirmed both facts. The exception hit **derived indexing**, not the canonical write (`storage.py:1078–1083`, `retrieval.py:749,298`). There was also a post-finish GC exception (`worker.py:205`). This is not proof of a particular cause of the long process lifetime. Startup logged a tokenizer timeout; the final container series explicitly selects the offline `backend_config.token_counting: char` (`M/deermem/config.py:204`, `M/deer_mem.py:608`), not a change to debounce, Run or flush timeouts. The process series uses defaults.
+
+```text
+2026-12-16T01:15:19.302+00:00 2026-12-16 01:15:19 - app.gateway.app - WARNING - Memory queue flush did not finish within 30.0s; remaining updates may be lost
+2026-12-16T01:15:19.318+00:00 INFO:     Finished server process [1]
+2026-12-16T01:15:28.458+00:00 RuntimeError: Executor shutdown has been called
+2026-12-16T01:15:49.198+00:00 2026-12-16 01:15:49 - deerflow.agents.memory.backends.deermem.deermem.core.queue - INFO - Processing 1 queued memory updates
+2026-12-16T01:15:49.263+00:00 sqlite3.ProgrammingError: Cannot operate on a closed database.
+2026-12-16T01:15:49.269+00:00 2026-12-16 01:15:49 - deerflow.agents.memory.backends.deermem.deermem.core.queue - INFO - Memory update batch done: 1 succeeded, 0 failed
+```
+
+**Host impact.** Normal idle stop (`host.py:85–107`) waits for managed work to finish (`consumer.py:21–32`, `host.py:62–69`). CT is normal; CP is its passive equivalent. No managed turn is dispatched during drain. The active cuts need an independent native writer as in S3, an external stop, or another stop outside that idle rule. P4 also needs a pending extraction, so not the stock tool-only host. This is not global quiescence. A public admission/drain API would still help operators, but callers should not have to repair this ordering themselves.
+
+### Proof of fix
+
+[Tested diff](evidence/shutdown.patch), throwaway process Gateway only. A straight move of the only flush after cancellation would remove P4's release point and might merely cancel the turn. Instead retain the first flush, expose the existing bounded Run drain as a once-only callback (runtime `finally` still falls back to it), then **flush the tail with only the remaining memory budget before closing**. No extra five-second Run drain. Same P4, same gates, same successful Run, both facts after restart. The early fixture matched `maple` anywhere, including prior memory on pass two; it initially produced a duplicate despite two successful batches. The final fixture matches the seed's specific comparison and asserts both distinct contents. This is a proof for DeerMem, not a guarantee for other managers' repeated-flush semantics, failed extraction or timed-out workers.
+
+```sh
+copy=$(mktemp -d "$PWD/.state-patch-XXXXXXXX")
+cp -R shutdown.py runtime.py fixtures.py host.py control.py unit "$copy/"
+mkdir "$copy/snapshot"
+cp -R .runtime/backend .runtime/contracts "$copy/snapshot/"
+(cd "$copy/snapshot" && git apply --no-index ../../evidence/shutdown.patch)
+ln -s snapshot "$copy/.runtime"
+.venv/bin/python -u "$copy/shutdown.py" process P4 --fixed
+```
+
+Sample UTC receipt times: `01:25:31.933` batch 1, `01:25:32.002` target enqueued, `.014` success, `.087` seed saved and heartbeat stopped, `.088` batch 2, `.117` target saved, `.118` flush complete, `.150` reap −15. In DeerFlow add a lifespan test to `backend/tests/test_gateway_lifespan_shutdown.py` with the real runtime drain and an event-gated DeerMem updater. Let a Run enqueue during extraction of the prior snapshot. Require one Run drain, final successful flush **after** producers settle and **before** close, no work after close, both facts on fresh storage, and no reset of the shared memory budget. Keep cancellation shielding and the over-budget failure tests. No patched files in the prototype runtime or DeerFlow checkout.
+
+**Regression rerun:** `demo.py process` and `demo.py docker` each passed seven Runs; `crash.py process` and `crash.py docker` passed K0–K3. `probe.py` passed (21 Runs, tail 1); `passive.py` passed (TERM 1, KILL 0). `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -qs test_cell.py test_control.py` → 17 passed. `.venv/bin/ruff check --isolated *.py unit` passed. No `browser.py` rerun: nothing it uses changed; only the new drill selects `shutdown_model`. No `bot-*` containers running. DeerFlow checkout porcelain line count 1 before and after.
 
 ## K0–K3: Gateway SIGKILL and replay (2026-12-16)
 
