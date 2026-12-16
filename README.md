@@ -16,6 +16,11 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_control.py
 .venv/bin/python -u crash.py docker   # kill container PID 1, not the Docker client
 .venv/bin/python -u probe.py          # separate negative control for S1/S3
 .venv/bin/python -u passive.py        # S3: pending extraction at TERM vs KILL
+.venv/bin/python -u shutdown.py process P4  # smallest successful-Run memory loss
+.venv/bin/python -u shutdown.py process     # T1–3, P1–3, CT, CP, P4
+.venv/bin/python -u shutdown.py docker      # T1, T2, P1, P2, P4
+.venv/bin/python -u shutdown.py docker T3 P3 CT CP  # timeout and idle controls
+.venv/bin/ruff check --isolated *.py unit
 sh setup-browser.sh                  # S4 only: Node >=22, pnpm 10.26.2, Chromium
 .venv/bin/python -u browser.py        # real Next UI + receipt viewer; regenerates evidence/
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -qs test_cell.py test_control.py  # S5, Docker required
@@ -33,6 +38,7 @@ The extra probes are independent of A–D. For S4 run `setup.sh` first, leave `N
 - **C**: the supervisor sends real `SIGKILL` to the consumer after the Gateway returns a Run ID but **before even the import transaction**. Assert no ID in the envelope and both watermarks still 3. A different PID resubmits the same scoped key. Require the identical ID, a single human/AI pair, and exactly four successful Runs via `GET /api/threads/{thread}/runs`.
 - **D**: three additional, fully stopped boots send the same `ping` with distinct IDs. Time from immediately before ingress to the first committed IM reply. Sample Gateway RSS immediately afterwards. The last check requires exactly seven native Runs matching all seven receipts. Idle stop is process termination, not `SIGSTOP` or `docker pause`.
 - **K0–K3**: queue `next` behind `remember cedar`. Kill the Gateway before import, during the imported model call, after `memory_add`, or after Run success before reply. Assert the original key still names the original Run, exactly one local reply per sequence, order, Run counts, memory and file bytes. At K2 the replacement calls `memory_add` again; duplicate content is rejected, not a general exactly-once guarantee.
+- **SIGTERM**: stop during a native Run, then read its journal and memory without sending another turn. P4 asserts the **bug** on the pinned build: a second extraction enqueued during flush disappears despite Run success. The other cases separate cancellation and timeout from acknowledged writes. See [shutdown results](RESULTS.md#sigterm-during-a-run) for the isolated patch check and timeline format.
 
 ## Drive the service manually
 
@@ -68,6 +74,8 @@ bot receipt heron 3
 | `unit/config.yaml`, `unit/extensions.json`, `unit/bot.py` | Required extension router, trusted lead middleware for persona, deterministic LangChain provider for event rules. Native tool-mode DeerMem plus read/write tools, no configured shell, MCP or external models. |
 | `demo.py`, `crash.py`, `test_control.py` | A–D, Gateway SIGKILL/replay matrix and offline controller tests including attempt exhaustion. |
 | `probe.py`, `passive.py`, `fixtures.py`, `unit/fixture.py` | Admission probes, gated model and passive extraction fixture. |
+| `shutdown.py`, `unit/shutdown_model.py` | Native graceful stop and reboot matrix, including overlapping extractions. Each case uses a private plugin copy under `.state-shutdown-*`. |
+| `evidence/shutdown.jsonl`, `evidence/shutdown.patch` | Per-trial events and outcomes; proof-of-fix diff, not applied to the live snapshot. |
 | `browser.py`, `browser.mjs`, `hosted.html`, `hosted.js` | Production UI on two loopback origins, HTTP ingress, Playwright and a local SDK receipt viewer. |
 | `cell.py`, `test_cell.py` | Separate Docker execution with a single workspace bind and lifecycle tests. |
 

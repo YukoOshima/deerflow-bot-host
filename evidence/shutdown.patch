@@ -1,0 +1,113 @@
+--- a/backend/app/gateway/app.py
++++ b/backend/app/gateway/app.py
+@@ -1,5 +1,5 @@
+ import asyncio
+ import logging
+-from collections.abc import AsyncGenerator
++from collections.abc import AsyncGenerator, Awaitable, Callable
+ from contextlib import ExitStack, asynccontextmanager, suppress
+ from typing import Any
+@@ -299,5 +299,5 @@
+
+
+-async def _shutdown_memory_backend(*, retrieval_warm_finished: bool) -> None:
++async def _shutdown_memory_backend(*, retrieval_warm_finished: bool, drain_runs: Callable[[], Awaitable[None]] | None = None) -> None:
+     """Resolve, drain, and close memory within the caller's cancellation shield.
+
+@@ -313,5 +313,14 @@
+             manager = await asyncio.to_thread(get_memory_manager)
+             flush_timeout = app_cfg.memory.shutdown_flush_timeout_seconds
+-            completed = await asyncio.to_thread(manager.shutdown_flush, flush_timeout)
++            loop = asyncio.get_running_loop()
++            started = loop.time()
++            try:
++                completed = await asyncio.to_thread(manager.shutdown_flush, flush_timeout)
++            finally:
++                remaining = flush_timeout - (loop.time() - started)
++                if drain_runs is not None:
++                    await drain_runs()
++            if drain_runs is not None:
++                completed = remaining > 0 and await asyncio.to_thread(manager.shutdown_flush, remaining)
+             if completed:
+                 logger.info("Memory queue flush completed within %.1fs", flush_timeout)
+@@ -626,5 +635,5 @@
+
+ @asynccontextmanager
+-async def _runtime_with_mcp_pool_shutdown(app: FastAPI, startup_config: AppConfig) -> AsyncGenerator[None, None]:
++async def _runtime_with_mcp_pool_shutdown(app: FastAPI, startup_config: AppConfig) -> AsyncGenerator[Callable[[], Awaitable[None]], None]:
+     """Close MCP transports and initialized sandboxes after runtime shutdown."""
+     signal_handlers = ExitStack()
+@@ -635,6 +644,6 @@
+             provider = await await_drained(asyncio.to_thread(get_sandbox_provider))
+             signal_handlers.enter_context(provider.gateway_signal_handlers())
+-        async with langgraph_runtime(app, startup_config):
+-            yield
++        async with langgraph_runtime(app, startup_config) as drain_runs:
++            yield drain_runs
+     finally:
+         try:
+@@ -808,5 +817,5 @@
+     from app.gateway.personal_mcp_access import personal_mcp_authority
+
+-    async with personal_mcp_authority(), mcp_oauth_token_persistence(startup_config), _runtime_with_mcp_pool_shutdown(app, startup_config):
++    async with personal_mcp_authority(), mcp_oauth_token_persistence(startup_config), _runtime_with_mcp_pool_shutdown(app, startup_config) as drain_runs:
+         logger.info("LangGraph runtime initialised")
+
+@@ -1110,8 +1119,5 @@
+         # exits (best-effort, bounded). IM channels and the scheduler are
+         # already stopped above, so no new IM/scheduler updates arrive during
+-        # the drain; the LangGraph runtime / in-flight HTTP requests can still
+-        # complete memory enqueues in a narrow window, but anything added after
+-        # the drain copies the buffer only resets the debounce Timer
+-        # (best-effort, same as today).
++        # the drain.
+         #
+         # No host-level pending/processing guard: ``shutdown_flush``
+@@ -1164,4 +1170,5 @@
+             _shutdown_memory_backend(
+                 retrieval_warm_finished=retrieval_warm_finished,
++                drain_runs=drain_runs,
+             )
+         )
+--- a/backend/app/gateway/deps.py
++++ b/backend/app/gateway/deps.py
+@@ -22,5 +22,5 @@
+ import os
+ import tempfile
+-from collections.abc import AsyncGenerator, Callable
++from collections.abc import AsyncGenerator, Awaitable, Callable
+ from contextlib import AsyncExitStack, asynccontextmanager
+ from pathlib import Path
+@@ -861,5 +861,5 @@
+
+ @asynccontextmanager
+-async def langgraph_runtime(app: FastAPI, startup_config: AppConfig) -> AsyncGenerator[None, None]:
++async def langgraph_runtime(app: FastAPI, startup_config: AppConfig) -> AsyncGenerator[Callable[[], Awaitable[None]], None]:
+     """Bootstrap and tear down all LangGraph runtime singletons.
+
+@@ -1226,7 +1226,11 @@
+         await app.state.run_manager.start_heartbeat()
+
+-        try:
+-            yield
+-        finally:
++        drained = False
++
++        async def drain_runs() -> None:
++            nonlocal drained
++            if drained:
++                return
++            drained = True
+             app.state.agent_runs_host.close()
+             # Drain in-flight run tasks BEFORE the AsyncExitStack tears down the
+@@ -1253,5 +1257,10 @@
+                     )
+
++        try:
++            yield drain_runs
++        finally:
++            await drain_runs()
+
++
+ # ---------------------------------------------------------------------------
+ # Getters – called by routers per-request
