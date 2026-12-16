@@ -27,7 +27,19 @@ def admissions(worker):
     def runs():
         return {row['run_id']: row['status'] for row in checked(client.get(path))}
 
-    def one(url, body):
+    def when_free(url, body):
+        """A cancelled Run reads `interrupted` before its thread slot is released. 409 there creates nothing."""
+        def send():
+            assert worker.phase == 'draining'
+            response = client.post(url, json=body, headers=headers)
+            print('POST', url, response.status_code)
+            if response.status_code == 409 and 'already has an active run' in response.text:
+                return None
+            assert response.status_code == 200, response.text[:500]
+            return response
+        return until(send)
+
+    def one(url, body, post=post):
         before = runs()
         response = post(url, body)
         run_id, = runs().keys() - before.keys()
@@ -94,7 +106,7 @@ def admissions(worker):
     finally:
         (unit.root / 'release').touch()
     until(lambda: runs()[target] == 'interrupted')
-    resumed = one(inputs + '/' + item['id'] + '/retry', {})
+    resumed = one(inputs + '/' + item['id'] + '/retry', {}, when_free)
     assert post(inputs + '/' + item['id'] + '/retry', {}).json()['run_id'] == resumed
     post(path + '/' + resumed + '/stream', {})
     assert len(runs()) == 21
