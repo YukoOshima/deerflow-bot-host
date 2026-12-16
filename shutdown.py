@@ -41,12 +41,13 @@ def monitor(pipe, log):
             print(stamp(), line, end='', file=output, flush=True)
 
 
-def exercise(base, backend, case, fixed):
+def exercise(base, backend, case, fixed, drain_first=False):
     root = base / case
     passive = 'P' in case
     control = case.startswith('C')
     stream = case.endswith('1')
     overlap = case == 'P4'
+    cancel_before_flush = overlap and drain_first
     late = case.endswith('2')
     timeout = case.endswith('3')
     log = root / 'gateway.log'
@@ -122,6 +123,15 @@ def exercise(base, backend, case, fixed):
             assert response.headers['content-location'] == RUNS + '/' + original
             events = [line for line in response.text.splitlines() if line.startswith('event:')]
             assert events[-1] == 'event: end' and 'event: error' not in events
+        elif cancel_before_flush:
+            # Cancellation drains the gated model before seed extraction can start.
+            logged(HEARTBEAT)
+            release.touch()
+            logged('Drained 1 in-flight')
+            until((root / 'extracting').exists)
+            extracted.touch()
+            logged(FLUSH)
+            assert time.monotonic() - start < 30
         elif overlap:
             logged('Processing 1 queued memory updates')
             until((root / 'extracting').exists)
@@ -162,23 +172,29 @@ def exercise(base, backend, case, fixed):
             assert 'Traceback' not in after and 'ERROR' not in after
         assert 'Application shutdown complete' in first
         assert ('Run drain exceeded' in first) == timeout
-        if not fixed:
+        if drain_first:
+            expected = ['stop', 'lifespan', 'channels', 'heartbeat', 'flush', 'db', 'finished']
+            assert [name for name in order if name in expected] == expected, timeline
+        elif not fixed:
             expected = ['stop', 'lifespan', 'channels', 'tail' if overlap else 'flush', 'heartbeat', 'db', 'finished']
             assert [name for name in order if name in expected] == expected, timeline
         if stream:
             assert order.index('http') < order.index('release') < order.index('success') < order.index('lifespan')
-        if late:
+        if late or cancel_before_flush:
             assert order.index('heartbeat') < order.index('release') < order.index('cancelled') < order.index('drained')
             assert '1 settled within 5.0s' in first
         if timeout:
             assert '0 settled within 5.0s' in first and 'budget exhausted before persisting' in first
-        if overlap:
+        if cancel_before_flush:
+            assert order.index('drained') < order.index('batch') < order.index('saved') < order.index('flush')
+            assert INCOMPLETE not in first and 'success' not in order
+        elif overlap:
             assert order.index('batch') < order.index('release') < order.index('queued') < order.index('success') < order.index('saved')
             assert (INCOMPLETE in first) != fixed
             if fixed:
                 assert order.index('saved') < order.index('heartbeat') < order.index('batch', order.index('saved')) < order.index('flush')
                 assert 'Memory updated successfully for thread target' in first
-        assert (QUEUED in first) == (passive and not (late or timeout))
+        assert (QUEUED in first) == (passive and not (late or timeout or cancel_before_flush))
         assert first.count(BATCH) == int(passive and not (late or timeout)) + int(fixed)
         unit.attach_volume()
         unit.resume()
@@ -186,7 +202,7 @@ def exercise(base, backend, case, fixed):
         assert run['run_id'] == original
         messages = [row['content'] for row in checked(unit.client.get(RUNS + '/' + original + '/messages'))['data']]
         status = run['status'], run['stop_reason']
-        expected = ('interrupted' if late or timeout else 'success', None)
+        expected = ('interrupted' if late or timeout or cancel_before_flush else 'success', None)
         if timeout and not docker_timeout:
             expected = ('error', 'orphan_recovered')
         assert status == expected, status
@@ -208,7 +224,7 @@ def exercise(base, backend, case, fixed):
             assert stored == expected, stored
         if passive and status[0] == 'success':
             assert messages[-1]['content'] == 'Heron: I prefer cedar notebooks'
-        print(json.dumps({'backend': backend, 'case': case, 'fixed': fixed, 'start': sent, 'timeline': timeline,
+        print(json.dumps({'backend': backend, 'case': case, 'fixed': fixed, 'drain_first': drain_first, 'start': sent, 'timeline': timeline,
                           'exit': exited, 'code': code, 'seconds': round(elapsed, 3), 'http': response.status_code,
                           'client': 'end' if stream else 'wait' if control else response.json()['status'],
                           'restart': status, 'memory_add': result, 'facts': stored, 'tracebacks': first.count('Traceback'),
@@ -227,11 +243,14 @@ if __name__ == '__main__':
     parser.add_argument('backend', choices=BACKENDS)
     parser.add_argument('cases', nargs='*')
     parser.add_argument('--fixed', action='store_true', help='P4 only: expect both facts on a patched copy')
+    parser.add_argument('--drain-first', action='store_true', help='process only: expect Run drain before a single memory flush')
     args = parser.parse_args()
+    if args.drain_first and (args.backend != 'process' or args.fixed):
+        parser.error('--drain-first requires process without --fixed')
     base = Path(tempfile.mkdtemp(prefix='.state-shutdown-', dir='.'))
     print(args.backend, base)
     if args.fixed:
         assert args.cases == ['P4'] and args.backend == 'process'
     for case in args.cases or (DOCKER if args.backend == 'docker' else CASES):
         assert case in CASES
-        exercise(base, args.backend, case, args.fixed)
+        exercise(base, args.backend, case, args.fixed, args.drain_first)

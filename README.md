@@ -18,6 +18,7 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_control.py
 .venv/bin/python -u passive.py        # S3: pending extraction at TERM vs KILL
 .venv/bin/python -u shutdown.py process P4  # smallest successful-Run memory loss
 .venv/bin/python -u shutdown.py process     # T1–3, P1–3, CT, CP, P4
+# Patched copy only (prepare as in RESULTS.md): .venv/bin/python -u "$copy/shutdown.py" process --drain-first
 .venv/bin/python -u shutdown.py docker      # T1, T2, P1, P2, P4
 .venv/bin/python -u shutdown.py docker T3 P3 CT CP  # timeout and idle controls
 .venv/bin/ruff check --isolated *.py unit
