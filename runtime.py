@@ -14,6 +14,8 @@ import httpx
 
 ROOT = Path(__file__).resolve().parent
 PLUGIN = ROOT / 'unit'
+SOURCE = ROOT / os.environ.get('DEERFLOW_RUNTIME', '.runtime') / 'backend'
+IMAGE = 'bot-gateway:64c63b1'
 
 
 class BotSandboxRuntime(Protocol):
@@ -65,7 +67,7 @@ class ProcessRuntime:
 
     def _launch(self, env, port, log):
         env.update(PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=os.pathsep.join(
-            [str(ROOT / '.runtime/backend'), str(PLUGIN)]))
+            [str(SOURCE), str(SOURCE / 'packages/harness'), str(SOURCE / 'packages/extension-api'), str(PLUGIN)]))
         return subprocess.Popen([sys.executable, PLUGIN / 'launch.py', '127.0.0.1', str(port)],
                                 env=env, cwd=self.root, stdout=log, stderr=log, start_new_session=True)
 
@@ -75,7 +77,8 @@ class ProcessRuntime:
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
-        env = {'PATH': os.environ['PATH'], 'BOOT_PERMIT': secrets.token_hex(), 'BOT_SESSION': secrets.token_hex()}
+        env = {'PATH': os.environ['PATH'], 'BOOT_PERMIT': secrets.token_hex(), 'BOT_SESSION': secrets.token_hex(),
+               'DEER_FLOW_INTERNAL_AUTH_TOKEN': secrets.token_hex()}
         (self.root / '.permit').write_text(env['BOOT_PERMIT'])
         with (self.root / 'gateway.log').open('a') as log:
             self.child = self._launch(env, port, log)
@@ -103,6 +106,19 @@ class ProcessRuntime:
             response = self.client.post('/api/v1/auth/register', json=credentials)
         checked(response)
         self.headers = {'x-boot': env['BOT_SESSION'], 'x-csrf-token': self.client.cookies['csrf_token']}
+        self.control = {'x-csrf-token': self.client.cookies['csrf_token'],
+                        'x-deerflow-internal-token': env['DEER_FLOW_INTERNAL_AUTH_TOKEN']}
+
+    def drain(self, timeout=40):
+        """Stop native admission, then wait for Runs and memory. None: this DeerFlow has no drain API."""
+        response = self.client.post('/api/lifecycle/drain', headers=self.control)
+        if response.status_code == 404:
+            return None
+        checked(response)
+        response = self.client.post('/api/lifecycle/wait-drained', headers=self.control, json={'timeout': timeout})
+        if response.status_code not in (200, 503, 504):
+            checked(response)
+        return response.json()['outcome']
 
     def status(self):
         if not self.child:
@@ -131,36 +147,22 @@ class ProcessRuntime:
         if self.root.exists():
             self.attach_volume()
             try:
-                self._remove_cells()
                 shutil.rmtree(self.root)
                 self.root.with_suffix('.login').unlink(missing_ok=True)
             finally:
                 self.pause()
-
-    def _remove_cells(self):
-        pass
 
     def rss_mib(self):
         return int(subprocess.check_output(['ps', '-o', 'rss=', '-p', str(self.child.pid)])) / 1024
 
 
 class DockerRuntime(ProcessRuntime):
+    extra = ()
+
     def confirm_exit(self):
         super().confirm_exit()
         if subprocess.check_output(['docker', 'ps', '-q', '--filter', f'name=^/{self.name}$']):
             raise RuntimeError('Gateway container still running')
-
-    def start_cell(self, owner, thread):
-        from cell import start
-
-        if not self.lease:
-            raise RuntimeError('cell requires an attached unit')
-        return start(self.root, owner, thread)
-
-    def _remove_cells(self):
-        from cell import remove_all
-
-        remove_all(self.root)
 
     def _launch(self, env, port, log):
         self.name = 'bot-unit-' + secrets.token_hex(8)
@@ -168,7 +170,7 @@ class DockerRuntime(ProcessRuntime):
             'docker', 'run', '--rm', '--name', self.name, '--read-only', '--tmpfs', '/tmp',
             '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user', f'{os.getuid()}:{os.getgid()}',
             '-p', f'127.0.0.1:{port}:8001', '-v', f'{self.root}:/unit', '-v', f'{PLUGIN}:/plugin:ro',
-            '-e', 'BOOT_PERMIT', '-e', 'BOT_SESSION', 'bot-gateway:41e7a83', '0.0.0.0', '8001',
+            '-e', 'BOOT_PERMIT', '-e', 'BOT_SESSION', '-e', 'DEER_FLOW_INTERNAL_AUTH_TOKEN', *self.extra, IMAGE, 'container', '8001',
         ], env={**os.environ, **env}, stdout=log, stderr=log, start_new_session=True)
 
     def _stop(self):
@@ -177,3 +179,44 @@ class DockerRuntime(ProcessRuntime):
     def rss_mib(self):
         status = subprocess.check_output(['docker', 'exec', self.name, 'cat', '/proc/1/status'], text=True)
         return int(status.split('VmRSS:')[1].split()[0]) / 1024
+
+
+class CellRuntime(DockerRuntime):
+    """A Docker unit whose native tools run in per-thread AIO sandbox containers outside it."""
+
+    broker = None
+
+    def resume(self):
+        from cells import Broker, network
+
+        cls = type(self)
+        cls.broker = cls.broker or Broker()
+        config = (PLUGIN / 'config.yaml').read_text()
+        for old, new in CELL_CONFIG:
+            if old not in config:
+                raise RuntimeError('unexpected unit config')
+            config = config.replace(old, new)
+        (self.root / 'cells.yaml').write_text(config)
+        os.environ['CELL_KEY'] = self.broker.admit(self.root)
+        self.extra = ('-e', 'CELL_KEY', '-e', 'CELL_URL=' + self.broker.url, '-e', 'DEER_FLOW_CONFIG_PATH=/unit/cells.yaml')
+        try:
+            super().resume()
+        finally:
+            del os.environ['CELL_KEY']
+        # Joined after start: the Gateway already listens on its first interface only.
+        subprocess.run(['docker', 'network', 'connect', network(self.root), self.name], check=True)
+
+    def pause(self):
+        super().pause()
+        if self.broker:
+            self.broker.revoke(self.root)
+
+
+CELL_CONFIG = (
+    ("sandbox: {use: 'deerflow.sandbox.local:LocalSandboxProvider'}", """sandbox:
+  use: deerflow.community.aio_sandbox:AioSandboxProvider
+  provisioner_url: $CELL_URL
+  provisioner_api_key: $CELL_KEY
+  thread_data_mounts: true"""),
+    ("tools:\n", "tools:\n  - {name: bash, group: 'file:write', use: 'deerflow.sandbox.tools:bash_tool'}\n"),
+)

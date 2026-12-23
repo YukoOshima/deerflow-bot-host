@@ -307,19 +307,43 @@ Reproduce after setup: `sh setup-browser.sh && .venv/bin/python -u browser.py`. 
 
 **Hosted:** [viewer](hosted.js) and [request log](evidence/hosted.json). The host records an ingress and native create ID in `Control`, projects only thread and Run from the receipt mapping, and serves it at `/receipt`. Creation explicitly requests `messages-tuple` and `on_disconnect=continue`; ordinary plugin `AgentRuns.start` defaults to `values`, so this is a separate native HTTP admission, not a claim of token chunks from the existing IM route. The browser only joins. With the provider blocked after `Heron: `, reload destroys the first connection. The page restores partial text and cursor from session storage and calls SDK `runs.joinStream` again. Two GETs, both 200, same Run `197afc06-f529-422e-959a-87926346255b`, `Last-Event-ID: -1` then `1797341164422-2`. Release only after the second request. Final text exactly `Heron: hold-hosted`; one successful Run, no duplicated prefix. This tests live bridge replay across browser disconnect, not Gateway restart or expired replay recovery.
 
-### S5 — independent Docker exec cells
+### S5 — native tools in AIO sandbox cells (2026-12-24)
 
-`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -qs test_cell.py test_control.py` (local non-root Docker host):
+DeerFlow `64c63b17d`, unmodified. AIO sandbox image 1.11.0. This replaces the separate execution API of the first iteration, as agreed on the issue: the unit sets `sandbox.use: deerflow.community.aio_sandbox:AioSandboxProvider` and the native `bash`, `read_file` and `write_file` tools run in a container outside the unit.
 
-```text
-Gateway PID 1: /unit/db/deerflow.db open, BOT_SESSION set
-own=rw db=ENOENT secrets=absent outbound=ENETUNREACH sibling=ENOENT other_unit=ENOENT
-cleanup: removed 2+1 cells and workspaces, other unit survived first deletion
-8 passed in 70.90s (0:01:10)
+```sh
+CELL_TESTS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_cells.py
+.venv/bin/python -u demo.py cells
 ```
 
-Negative control: the normal Docker Gateway mounts writable `/unit`. After a real Bot `remember cedar` turn, `/proc/1/fd` resolves to the readable SQLite file; a process in that container also has `BOT_SESSION`. No credentials or DB contents logged. Dropping capabilities on the Gateway alone does not separate tools from that data.
+`AioSandboxProvider` starts containers itself when it has a Docker socket. A socket inside the unit would give the unit control of the host, so [cells.py](cells.py) implements the provisioner HTTP API on the host instead. The unit gets `provisioner_url` and a key that is new for every boot. The broker selects the unit by the key, derives the three thread mounts from that unit's own root, and ignores host paths in the request.
 
-`DockerRuntime.start_cell` delegates to [cell.py](cell.py) under the attachment lease. Three distinct cell IDs for two threads in one unit and the same thread in another. Each has exactly one bind: `home/users/<owner>/threads/<thread>/user-data/workspace` → `/workspace` (no recursive submounts). `python:3.12-slim-bookworm`, `501:20` here, read-only root, zero effective capabilities, no new privileges, `network=none`, PID/CPU/memory limits. No Docker socket, Gateway environment or unit root passed. [pytest](test_cell.py) runs the Python sample inside the cell: own marker readable, output persisted, foreign paths absent, secrets absent from both child and PID 1 environments, IPv4 route table empty and numeric TCP connect to TEST-NET refused locally. Peer markers are positively readable in their own cells. Destruction removes and rechecks unit-labelled containers before deleting bind sources, even from a fresh runtime object; a different unit remains usable. No `bot-cell-*` or `bot-unit-*` container remained.
+| Checked | Result |
+| --- | --- |
+| Native `bash` turn | `hostname` is the cell's container ID; the file appears in the unit's workspace |
+| Unit files, database, Docker socket and secrets seen from a cell | absent |
+| Connect from a cell to an outside address and to the unit's default bridge address | `ENETUNREACH` |
+| Connect from a cell to the Gateway port over the shared cell network | `ECONNREFUSED` |
+| Another unit's key: list, read and delete a foreign cell | not visible, not deleted |
+| Traversal, unknown user, missing thread, extra host mount in the request | rejected or ignored |
+| Stop, wake, destroy | cells and network removed on stop; workspace kept until destroy |
 
-Boundary: local serialized, trusted provisioning of real, non-symlink directories. Not proof against hostile host-side mount races, a compromised Gateway, kernel escapes, or workspace content relayed by another actor. The prototype is an explicit host execution API, not a replacement for all native tools; do not fall back to Gateway-local code execution. No core changes.
+A-D pass on this backend. Median of three, first reply after a cold start: 9.2 s and 308 MiB, against 9.0 s and 309 MiB for the plain Docker backend in the same session. Those turns use no tool, so they start no cell. The figures are not comparable with the 2026-12-15 table, which used another revision and machine load.
+
+Boundary: the cell runs with the capabilities and the `seccomp=unconfined` option that DeerFlow uses for this image, which its browser needs. The Gateway shares a network with its cells and could be attacked through the sandbox API responses. Host-side mount races and kernel escapes are not covered. Skill mounts are not provided. Measured on Docker Desktop, where `host.docker.internal` reaches a loopback listener; a Linux host needs another address for the broker.
+
+### S3 — the drain API in the idle path (2026-12-24)
+
+DeerFlow `7ea1e916d`, the head of [#9463](https://github.com/bytedance/deer-flow/pull/9463). `drain.py` uses middleware memory with a 300-second debounce, so a finished Run leaves an extraction pending.
+
+```text
+wait_drained: Runs finished, the debounced extraction is stored, the Gateway still runs
+13 admission requests during drain: all 503, no new Run
+SIGKILL after drain, then wake: 2 Runs for 2 envelopes, memory kept
+```
+
+The 13 requests are six on the thread routes (three routes, plain input and `command.resume`), six on the stateless routes (two routes, each with a new thread, a reused thread and a resume), and the extension's `AgentRuns.start`. The last line kills the Gateway after `wait_drained` returned `drained`, so no shutdown hook ran. On `64c63b17d` the same drill stops at its first assertion, because that revision has no drain API, and `probe.py` still creates 21 Runs for one envelope.
+
+### SIGTERM order after #9364 (2026-12-24)
+
+All nine cases of `shutdown.py process --drain-first` pass once each on unmodified `64c63b17d`. The Run drain now comes before the memory flush, and no successful Run lost its memory. Without `--drain-first` the script asserts the old order and applies to `41e7a836c` only. The Docker backend was not rerun.

@@ -1,4 +1,4 @@
-config_version: 69
+config_version: 70
 database: {backend: sqlite, sqlite_dir: db}
 run_events: {backend: db}
 sandbox: {use: 'deerflow.sandbox.local:LocalSandboxProvider'}
