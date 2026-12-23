@@ -363,3 +363,21 @@ After each delete, no file under the state directory contains the Bot's random m
 The container drills first failed with `removal of container ... is already in progress`. Docker reports that as an error, so the host now removes by label until none is listed and ignores the exit code.
 
 Boundary: file deletion does not erase blocks on the disk, and a snapshot or backup of the host volume keeps its copy. The orphan check relies on the unit's lock file or container label on the same machine. Host loss with remote storage is not covered.
+
+### Model key outside the unit (2026-12-24)
+
+`test_model_proxy.py`, and `model.py` on `process`, `docker` and `cells`, with DeerFlow `64c63b17d`. The unit uses the native `langchain_openai:ChatOpenAI` client with `base_url` set to a proxy on the host. The provider is a local fake; no real provider has been tested yet.
+
+| Checked | Result |
+| --- | --- |
+| Turn with a `write_file` tool call | two provider calls, both with the host's key |
+| Provider key in the unit's environment, container metadata and all state files | absent |
+| Unit key after the stop, or after the next boot replaced it | 401 |
+| Another model name or route, including `/files` and a query string | 403 or 404, not forwarded |
+| Provider error that quotes the key | status passed on, body replaced |
+| Stream | forwarded as it arrives; a stream that the provider cuts is an error for the client, not a short reply |
+| Connect from a sandbox cell to the host's broker address | `ENETUNREACH` |
+
+The key stays valid until the Gateway has exited, because the memory flush during shutdown can call the model.
+
+Boundary: a compromised unit can still spend the provider quota while it runs, because there is no budget per Bot. Prompts and replies pass through the host. On the `process` backend the Gateway runs as the same user as the host, so that backend does not protect the key from hostile code. Search and other provider keys are not brokered.

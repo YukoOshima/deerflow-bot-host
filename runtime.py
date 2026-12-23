@@ -14,6 +14,8 @@ from typing import Protocol
 
 import httpx
 
+import model_proxy
+
 ROOT = Path(__file__).resolve().parent
 PLUGIN = ROOT / 'unit'
 SOURCE = ROOT / os.environ.get('DEERFLOW_RUNTIME', '.runtime') / 'backend'
@@ -57,6 +59,8 @@ def remove_containers(label, timeout=30):
 
 
 class ProcessRuntime:
+    host_address = '127.0.0.1'
+
     def __init__(self, root: Path):
         self.root = root.resolve()
         self.lease = self.child = self.client = None
@@ -83,6 +87,17 @@ class ProcessRuntime:
         return subprocess.Popen([sys.executable, PLUGIN / 'launch.py', '127.0.0.1', str(port)],
                                 env=env, cwd=self.root, stdout=log, stderr=log, start_new_session=True)
 
+    def _config_path(self):
+        return str(self.root / 'unit.yaml')
+
+    def _brokered(self, env):
+        """Settings of the services that the host brokers: unit config edits, and the env they refer to."""
+        if not (proxy := model_proxy.shared()):
+            return ()
+        env.update(MODEL_KEY=proxy.admit(self.root), MODEL_NAME=proxy.model,
+                   MODEL_URL=f'http://{self.host_address}:{proxy.port}/v1')
+        return MODEL_CONFIG
+
     def resume(self):
         if self.child or not self.lease:
             raise RuntimeError('resume requires an attached stopped unit')
@@ -92,6 +107,14 @@ class ProcessRuntime:
         env = {'PATH': os.environ['PATH'], 'BOOT_PERMIT': secrets.token_hex(), 'BOT_SESSION': secrets.token_hex(),
                'DEER_FLOW_INTERNAL_AUTH_TOKEN': secrets.token_hex()}
         (self.root / '.permit').write_text(env['BOOT_PERMIT'])
+        if edits := self._brokered(env):
+            config = (PLUGIN / 'config.yaml').read_text()
+            for old, new in edits:
+                if config.count(old) != 1:
+                    raise RuntimeError('unexpected unit config')
+                config = config.replace(old, new)
+            (self.root / 'unit.yaml').write_text(config)
+            env['DEER_FLOW_CONFIG_PATH'] = self._config_path()
         with (self.root / 'gateway.log').open('a') as log:
             self.child = self._launch(env, port, log)
         self.boots += 1
@@ -150,6 +173,8 @@ class ProcessRuntime:
             self.child.wait(timeout=60)
             self.child = None
             self.client.close()
+        if proxy := model_proxy.shared():
+            proxy.revoke(self.root)  # after the exit: the shutdown flush can still call the model
         if self.lease:
             self.lease.close()
             self.lease = None
@@ -194,7 +219,10 @@ class ProcessRuntime:
 
 
 class DockerRuntime(ProcessRuntime):
-    extra = ()
+    host_address = 'host.docker.internal'
+
+    def _config_path(self):
+        return '/unit/unit.yaml'
 
     @property
     def label(self):
@@ -222,7 +250,7 @@ class DockerRuntime(ProcessRuntime):
             '--label', self.label, '--read-only', '--tmpfs', '/tmp',
             '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user', f'{os.getuid()}:{os.getgid()}',
             '-p', f'127.0.0.1:{port}:8001', '-v', f'{self.root}:/unit', '-v', f'{PLUGIN}:/plugin:ro',
-            '-e', 'BOOT_PERMIT', '-e', 'BOT_SESSION', '-e', 'DEER_FLOW_INTERNAL_AUTH_TOKEN', *self.extra, IMAGE, 'container', '8001',
+            *(part for name in env if name != 'PATH' for part in ('-e', name)), IMAGE, 'container', '8001',
         ], env={**os.environ, **env}, stdout=log, stderr=log, start_new_session=True)
 
     def _stop(self):
@@ -238,23 +266,18 @@ class CellRuntime(DockerRuntime):
 
     broker = None
 
-    def resume(self):
-        from cells import Broker, network
+    def _brokered(self, env):
+        from cells import Broker
 
         cls = type(self)
         cls.broker = cls.broker or Broker()
-        config = (PLUGIN / 'config.yaml').read_text()
-        for old, new in CELL_CONFIG:
-            if old not in config:
-                raise RuntimeError('unexpected unit config')
-            config = config.replace(old, new)
-        (self.root / 'cells.yaml').write_text(config)
-        os.environ['CELL_KEY'] = self.broker.admit(self.root)
-        self.extra = ('-e', 'CELL_KEY', '-e', 'CELL_URL=' + self.broker.url, '-e', 'DEER_FLOW_CONFIG_PATH=/unit/cells.yaml')
-        try:
-            super().resume()
-        finally:
-            del os.environ['CELL_KEY']
+        env.update(CELL_KEY=self.broker.admit(self.root), CELL_URL=self.broker.url)
+        return (*super()._brokered(env), *CELL_CONFIG)
+
+    def resume(self):
+        from cells import network
+
+        super().resume()
         # Joined after start: the Gateway already listens on its first interface only.
         subprocess.run(['docker', 'network', 'connect', network(self.root), self.name], check=True)
 
@@ -270,6 +293,15 @@ class CellRuntime(DockerRuntime):
         close_unit(self.root)  # raises when a cell or its network remains
 
 
+MODEL_CONFIG = (
+    ("  - name: fixture\n    model: fixture\n    use: bot:OfflineModel\n", """  - name: default
+    use: langchain_openai:ChatOpenAI
+    model: $MODEL_NAME
+    base_url: $MODEL_URL
+    api_key: $MODEL_KEY
+    max_retries: 2
+"""),
+)
 CELL_CONFIG = (
     ("sandbox: {use: 'deerflow.sandbox.local:LocalSandboxProvider'}", """sandbox:
   use: deerflow.community.aio_sandbox:AioSandboxProvider
