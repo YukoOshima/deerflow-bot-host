@@ -1,0 +1,109 @@
+import os
+from pathlib import Path
+
+import httpx
+import pytest
+
+import model_proxy
+from fake_provider import FakeProvider
+from model_proxy import ModelProxy
+
+SECRET = 'provider-key-for-tests'
+UNIT = Path('/units/heron')
+
+
+@pytest.fixture
+def provider():
+    fake = FakeProvider()
+    yield fake
+    fake.close()
+
+
+@pytest.fixture
+def proxy(provider):
+    server = ModelProxy(provider.url, 'model-a', SECRET)
+    yield server
+    server.close()
+
+
+def ask(proxy, key, path='/v1/chat/completions', **body):
+    request = {'model': 'model-a', 'messages': [{'role': 'user', 'content': 'hi'}], **body}
+    return httpx.post(f'http://127.0.0.1:{proxy.port}{path}', json=request, trust_env=False,
+                      headers={'Authorization': f'Bearer {key}', 'X-Unit': 'private'})
+
+
+def test_swaps_the_key_and_forwards_no_other_unit_header(proxy, provider):
+    key = proxy.admit(UNIT)
+    response = ask(proxy, key)
+    assert response.json()['choices'][0]['message']['content'] == 'provider reply []'
+    (path, headers, _), = provider.seen
+    assert path == '/v1/chat/completions' and headers['Authorization'] == 'Bearer ' + SECRET
+    assert 'X-Unit' not in headers and key not in str(headers)
+
+
+def test_only_live_unit_keys_reach_the_provider(proxy, provider):
+    first = proxy.admit(UNIT)
+    second = proxy.admit(UNIT)  # the next boot replaces the key
+    other = proxy.admit(Path('/units/crane'))
+    for key in ('wrong', SECRET, first):
+        assert ask(proxy, key).status_code == 401
+    assert httpx.post(f'http://127.0.0.1:{proxy.port}/v1/chat/completions', json={}, trust_env=False).status_code == 401
+    proxy.revoke(UNIT)
+    assert ask(proxy, second).status_code == 401 and not provider.seen
+    assert ask(proxy, other).status_code == 200
+
+
+def test_rejects_other_models_routes_and_bodies(proxy, provider):
+    key = proxy.admit(UNIT)
+    assert ask(proxy, key, model='model-b').status_code == 403
+    for path in ('/v1/models', '/v1/files', '/v1/chat/completions/../files', '/v1/chat/completions?x=1'):
+        response = httpx.Client(trust_env=False).send(httpx.Request(
+            'POST', f'http://127.0.0.1:{proxy.port}', headers={'Authorization': f'Bearer {key}'}, json={'model': 'model-a'},
+            extensions={'target': path.encode()}))
+        assert response.status_code == 404, path
+    for content in (b'[]', b'{', b'{}'):
+        response = httpx.post(f'http://127.0.0.1:{proxy.port}/v1/chat/completions', content=content, trust_env=False,
+                              headers={'Authorization': f'Bearer {key}'})
+        assert response.status_code == 400
+    assert not provider.seen
+
+
+@pytest.mark.parametrize('status', [401, 429, 500])
+def test_provider_errors_keep_the_status_but_not_the_body(proxy, provider, status):
+    provider.fail = status
+    response = ask(proxy, proxy.admit(UNIT))
+    assert response.status_code == status and SECRET not in response.text
+
+
+def test_streams_as_it_arrives(proxy, provider):
+    provider.gate.clear()
+    url = f'http://127.0.0.1:{proxy.port}/v1/chat/completions'
+    body = {'model': 'model-a', 'stream': True, 'messages': [{'role': 'user', 'content': 'hi'}]}
+    with httpx.stream('POST', url, json=body, headers={'Authorization': f'Bearer {proxy.admit(UNIT)}'}, trust_env=False) as response:
+        lines = (line for line in response.iter_lines() if line)
+        assert 'provider reply' in next(lines)  # the provider still holds the rest
+        provider.gate.set()
+        assert list(lines)[-1] == 'data: [DONE]'
+
+
+def test_a_cut_provider_stream_is_not_a_complete_reply(proxy, provider):
+    provider.cut = True
+    with pytest.raises(httpx.RemoteProtocolError):
+        ask(proxy, proxy.admit(UNIT), stream=True)
+
+
+def test_configuration(monkeypatch, provider):
+    with pytest.raises(ValueError, match='https'):
+        ModelProxy('http://provider.example/v1', 'model-a', SECRET)
+    monkeypatch.setattr(model_proxy, '_shared', None)
+    monkeypatch.delenv('BOT_MODEL_API_KEY', raising=False)
+    assert model_proxy.shared() is None
+    for name, value in (('BASE_URL', provider.url), ('API_KEY', SECRET + '\n')):
+        monkeypatch.setenv('BOT_MODEL_' + name, value)
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    server = model_proxy.shared()
+    try:
+        assert server is model_proxy.shared() and SECRET not in str(dict(os.environ))
+        assert ask(server, server.admit(UNIT)).status_code == 200
+    finally:
+        server.close()

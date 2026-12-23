@@ -28,6 +28,7 @@ print(json.dumps({
     "threads": sorted(os.listdir("/mnt/user-data")),
     "internet": dial("192.0.2.1", 443),
     "gateway": dial(sys.argv[1], 8001),
+    "host": dial(sys.argv[2], int(sys.argv[3])),
 }))
 '''
 
@@ -72,13 +73,16 @@ def test_native_bash_runs_outside_the_unit_and_survives_a_stop(unit):
 
     (note.parent / 'probe.py').write_text(PROBE)
     address = json.loads(docker('inspect', unit.name))[0]['NetworkSettings']['Networks']['bridge']['IPAddress']
-    reply = turn(unit, 2, f'shell python3 /mnt/user-data/workspace/probe.py {address}')['reply']
+    # The host's brokers listen where the unit reaches them, and a cell must not.
+    host = docker('exec', unit.name, 'python', '-c', "import socket; print(socket.gethostbyname('host.docker.internal'))")
+    broker = f'{host} {unit.broker.server.server_port}'
+    reply = turn(unit, 2, f'shell python3 /mnt/user-data/workspace/probe.py {address} {broker}')['reply']
     found = json.loads(reply[reply.index('{'):reply.rindex('}') + 1])
     assert found == {'unit_files': [], 'docker_socket': False, 'secrets': [], 'internet': 'ENETUNREACH',
-                     'gateway': 'ENETUNREACH', 'threads': ['outputs', 'uploads', 'workspace']}
+                     'gateway': 'ENETUNREACH', 'host': 'ENETUNREACH', 'threads': ['outputs', 'uploads', 'workspace']}
     # The unit shares the cell network to reach the sandbox API, but does not listen there.
     peer = json.loads(docker('inspect', unit.name))[0]['NetworkSettings']['Networks'][network(unit.root)]['IPAddress']
-    reply = turn(unit, 3, f'shell python3 /mnt/user-data/workspace/probe.py {peer}')['reply']
+    reply = turn(unit, 3, f'shell python3 /mnt/user-data/workspace/probe.py {peer} {broker}')['reply']
     assert json.loads(reply[reply.index('{'):reply.rindex('}') + 1])['gateway'] == 'ECONNREFUSED'
 
     unit.pause()
