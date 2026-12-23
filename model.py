@@ -1,0 +1,67 @@
+"""A real chat-completions client in the Gateway, a provider key that never enters the unit."""
+import argparse
+import json
+import os
+import secrets
+import subprocess
+import tempfile
+from pathlib import Path
+
+import httpx
+
+import model_proxy
+from fake_provider import FakeProvider
+from fixtures import until
+from host import BACKENDS, Host
+
+
+def drill(backend):
+    root = Path(tempfile.mkdtemp(prefix='.state-model-', dir='.')).resolve()
+    provider, secret, value = FakeProvider(), 'provider-' + secrets.token_hex(16), secrets.token_hex(6)
+    os.environ.update(BOT_MODEL_API_KEY=secret, BOT_MODEL_BASE_URL=provider.url, BOT_MODEL='model-a')
+    host = Host(root, backend, idle=1)
+    try:
+        host.execute('register', 'heron', 'chat')
+        worker = host.pumps['heron']
+        host.execute('send', 'chat', '1', 'note ' + value)
+        until(lambda: worker.error or host.store.receipt('heron', 1)['reply'], timeout=90)
+        assert worker.error is None and 'provider reply' in host.store.receipt('heron', 1)['reply'], host.execute('status')
+        proxy, unit = model_proxy.shared(), worker.runtime
+        key, = proxy.units
+        note, = root.glob('units/heron/home/users/*/threads/bot-heron/user-data/workspace/note.txt')
+        assert note.read_text() == value
+        assert len(provider.seen) == 2 and all(headers['Authorization'] == 'Bearer ' + secret for _, headers, _ in provider.seen)
+        tools = {tool['function']['name'] for tool in provider.seen[0][2]['tools']}
+        assert {'write_file', 'read_file'} <= tools
+        print('turn: 2 provider calls with the host key, streamed =', provider.seen[0][2].get('stream', False), '| native write_file ran')
+
+        if backend == 'process':
+            environment = subprocess.check_output(['ps', 'eww', '-o', 'command=', '-p', str(unit.child.pid)], text=True)
+        else:
+            environment = subprocess.check_output(['docker', 'inspect', unit.name], text=True)
+            environment += subprocess.check_output(['docker', 'exec', unit.name, 'cat', '/proc/1/environ'], text=True)
+        assert key in environment and secret not in environment
+        until(lambda: worker.phase == 'stopped', timeout=60)
+        assert not [path for path in root.rglob('*') if path.is_file() and secret.encode() in path.read_bytes()]
+        print('provider key: absent from the unit environment and from every state file')
+
+        body = {'model': 'model-a', 'messages': [{'role': 'user', 'content': 'hi'}]}
+        late = httpx.post(f'http://127.0.0.1:{proxy.port}/v1/chat/completions', json=body, trust_env=False,
+                          headers={'Authorization': 'Bearer ' + key})
+        assert late.status_code == 401 and len(provider.seen) == 2
+        print('unit key: refused after the stop')
+        host.execute('send', 'chat', '2', 'again')
+        until(lambda: worker.error or host.store.receipt('heron', 2)['reply'], timeout=90)
+        assert worker.error is None and key not in proxy.units and len(provider.seen) == 3
+        assert value in json.dumps(provider.seen[2][2]['messages'])
+        print('PASS', backend, 'woke with a new key and its history')
+    finally:
+        host.close()
+        provider.close()
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument('backend', choices=BACKENDS)
+    drill(parser.parse_args().backend)
