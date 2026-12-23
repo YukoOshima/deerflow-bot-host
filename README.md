@@ -26,6 +26,7 @@ sh setup-browser.sh                  # S4 only: Node >=22, pnpm 10.26.2, Chromiu
 docker pull enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:1.11.0  # S5, 12 GB
 CELL_TESTS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_cells.py  # S5
 .venv/bin/python -u demo.py cells     # A-D with the S5 backend
+.venv/bin/python -u model.py process  # also docker, cells: a real model client, no provider key in the unit
 .venv/bin/python -u delete.py process # also docker, cells: delete a running, stopped and orphaned Bot
 git -C "$DEERFLOW_SRC" status --porcelain=v1
 ```
@@ -75,6 +76,16 @@ bot receipt heron 3
 bot delete heron          # irreversible; repeat until status no longer lists it
 ```
 
+To use a real model, set three variables for `serve`. The provider needs an OpenAI-compatible `/chat/completions` endpoint with tool calls. Without `BOT_MODEL_API_KEY` the unit uses the offline fixture model.
+
+```sh
+export BOT_MODEL_BASE_URL=https://provider.example/v1 BOT_MODEL=model-name
+export BOT_MODEL_API_KEY="$(cat /path/to/key-file)"   # keep the key out of this repository
+.venv/bin/python host.py --backend cells serve
+```
+
+The host removes the key from its own environment at the first start of a unit. `remember` and `recall` are commands of the fixture model only.
+
 `--root .state-other` selects a different instance; put it before every command including `serve`. Use a short path for Unix sockets. Register only once per root; restart with the same backend. `remember` is a first-write demo command: on existing notes the native read-before-write guard can reject replacement. Other plain text is echoed. There is no real chat integration. Stop before removing a disposable state directory, which also contains local access credentials and logs.
 
 ## Ownership and recovery
@@ -91,6 +102,8 @@ bot delete heron          # irreversible; repeat until status no longer lists it
 | `evidence/shutdown.jsonl`, `evidence/shutdown.patch` | Per-trial events and outcomes; proof-of-fix diff, not applied to the live snapshot. |
 | `browser.py`, `browser.mjs`, `hosted.html`, `hosted.js` | Production UI on two loopback origins, HTTP ingress, Playwright and a local SDK receipt viewer. |
 | `cells.py`, `test_cells.py` | Cell broker: DeerFlow's provisioner API over one AIO sandbox container per (unit, thread), with isolation and lifecycle tests. |
+| `model_proxy.py`, `test_model_proxy.py` | Host-side proxy that holds the model provider key. |
+| `model.py`, `fake_provider.py` | A full turn through that proxy against a local OpenAI-compatible provider. |
 | `delete.py` | Deletion of a running, stopped and orphaned Bot next to one that must survive. |
 | `drain.py` | The S3 drain API in the idle path, against a DeerFlow revision that has it. |
 
