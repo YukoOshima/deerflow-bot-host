@@ -62,7 +62,7 @@ def test_import_and_ack_recovery(tmp_path):
     second.close()
     third = Control(tmp_path)
     assert third.pending('heron')['seq'] == 2
-    assert third.catalog()[0] == {'bot': 'heron', 'route': 'room', 'tail': 2, 'imported': 1, 'ack': 1, 'alarm': None}
+    assert third.catalog()[0] == {'bot': 'heron', 'route': 'room', 'tail': 2, 'imported': 1, 'ack': 1, 'deleting': 0, 'alarm': None}
     third.record_import('heron', 2, 'run-b')
     third.send_once('heron', 2, 'room', 'done', run_id='run-b', status='success')
     assert third.pending('heron') is None
@@ -175,6 +175,58 @@ def test_legacy_pre_import_preserves_key(tmp_path):
     store.record_import('heron', 1, 'legacy', 0)
     store.retry_orphan('heron', 1, 0, 'legacy', 'error', 'orphan_recovered')
     assert store.pending('heron')['attempt'] == 2
+    store.close()
+
+
+def test_delete_fences_then_forgets(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    store.register('crane', 'other')
+    secret = 'sycamore-' + 'x' * 5000
+    store.accept('room', 'a', secret)
+    store.accept('other', 'a', 'kept')
+    store.record_import('heron', 1, 'run-a')
+    store.schedule('heron', 'later', 0, secret)
+    with pytest.raises(ValueError, match='not deleting'):
+        store.finish_delete('heron')
+    store.begin_delete('heron')
+    store.begin_delete('heron')  # an operator retry
+    store.fire_due()
+    assert store.pending('heron') is None and store.catalog()[0]['tail'] == 1
+    with pytest.raises(ValueError, match='unknown route'):
+        store.accept('room', 'b', 'late')
+    with pytest.raises(ValueError, match='bad alarm'):
+        store.schedule('heron', 'late', 0, 'tick')
+    assert store.send_once('heron', 1, 'room', 'OK', run_id='run-a', status='success').status == 'rejected_before_send'
+    store.close()
+    store = Control(tmp_path)  # a restart in the middle keeps the fence
+    assert store.deleting('heron') and not store.deleting('crane')
+    store.finish_delete('heron')
+    assert [row['bot'] for row in store.catalog()] == ['crane'] and store.receipt('crane', 1)['text'] == 'kept'
+    assert not any(b'sycamore' in path.read_bytes() for path in tmp_path.iterdir())
+    store.register('heron', 'room')
+    assert store.accept('room', 'a', 'new')['seq'] == 1
+    store.close()
+
+
+def test_failed_delete_stays_fenced_and_resumes(tmp_path):
+    class Stuck(ProcessRuntime):
+        stuck = True
+
+        def residue(self):
+            return ['volume'] if self.stuck else super().residue()
+
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    store.begin_delete('heron')
+    runtime = Stuck(tmp_path / 'units/heron')
+    for phase in ('blocked', 'deleted'):
+        worker = Pump(store, 'heron', runtime, 1)
+        worker.start()
+        worker.join(5)
+        assert worker.phase == phase
+        assert store.deleting('heron') == (phase == 'blocked')
+        runtime.stuck = False
     store.close()
 
 

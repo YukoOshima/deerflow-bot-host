@@ -1,8 +1,10 @@
 import fcntl
+import hashlib
 import json
 import os
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -42,6 +44,16 @@ def checked(response):
     if not response.is_success:
         raise RuntimeError(f'{response.request.url}: {response.status_code} {response.text[:500]}')
     return response.json()
+
+
+def remove_containers(label, timeout=30):
+    """Remove by label until none is listed. Docker reports an error for a removal that already runs."""
+    deadline = time.monotonic() + timeout
+    while ids := subprocess.check_output(['docker', 'ps', '-aq', '--filter', 'label=' + label], text=True).split():
+        done = subprocess.run(['docker', 'rm', '-f', *ids], text=True, capture_output=True, check=False)
+        if time.monotonic() > deadline:
+            raise RuntimeError(f'containers remain for {label}: {done.stderr.strip()[:200]}')
+        time.sleep(.1)
 
 
 class ProcessRuntime:
@@ -142,15 +154,40 @@ class ProcessRuntime:
             self.lease.close()
             self.lease = None
 
+    def kill(self):
+        """End the Gateway now. The pump thread reaps it."""
+        if child := self.child:
+            child.kill()
+
+    def _evict(self):
+        """End a Gateway that an earlier host process left behind."""
+        writer = self.root / '.writer'
+        deadline = time.monotonic() + 10
+        while writer.exists():
+            try:
+                exclusive(writer).close()
+                return
+            except BlockingIOError:
+                pid = writer.read_text().strip()  # written by the process that holds the lock
+                if time.monotonic() > deadline or not pid.isdigit() or int(pid) <= 1:
+                    raise
+                os.kill(int(pid), signal.SIGKILL)
+                time.sleep(.1)
+
     def destroy(self):
+        """Remove the unit without starting it, whether it runs, is stopped or lost its host."""
         self.pause()
+        self._evict()
         if self.root.exists():
             self.attach_volume()
             try:
                 shutil.rmtree(self.root)
-                self.root.with_suffix('.login').unlink(missing_ok=True)
             finally:
                 self.pause()
+        self.root.with_suffix('.login').unlink(missing_ok=True)
+
+    def residue(self):
+        return [str(path) for path in (self.root, self.root.with_suffix('.login')) if path.exists()]
 
     def rss_mib(self):
         return int(subprocess.check_output(['ps', '-o', 'rss=', '-p', str(self.child.pid)])) / 1024
@@ -158,6 +195,20 @@ class ProcessRuntime:
 
 class DockerRuntime(ProcessRuntime):
     extra = ()
+
+    @property
+    def label(self):
+        return 'bot.gateway=' + hashlib.sha256(os.fsencode(self.root)).hexdigest()
+
+    def _evict(self):
+        remove_containers(self.label)
+
+    def kill(self):
+        self._evict()
+
+    def residue(self):
+        return super().residue() + subprocess.check_output(
+            ['docker', 'ps', '-aq', '--filter', 'label=' + self.label], text=True).split()
 
     def confirm_exit(self):
         super().confirm_exit()
@@ -167,7 +218,8 @@ class DockerRuntime(ProcessRuntime):
     def _launch(self, env, port, log):
         self.name = 'bot-unit-' + secrets.token_hex(8)
         return subprocess.Popen([
-            'docker', 'run', '--rm', '--name', self.name, '--read-only', '--tmpfs', '/tmp',
+            'docker', 'run', '--rm', '--name', self.name,
+            '--label', self.label, '--read-only', '--tmpfs', '/tmp',
             '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user', f'{os.getuid()}:{os.getgid()}',
             '-p', f'127.0.0.1:{port}:8001', '-v', f'{self.root}:/unit', '-v', f'{PLUGIN}:/plugin:ro',
             '-e', 'BOOT_PERMIT', '-e', 'BOT_SESSION', '-e', 'DEER_FLOW_INTERNAL_AUTH_TOKEN', *self.extra, IMAGE, 'container', '8001',
@@ -210,6 +262,12 @@ class CellRuntime(DockerRuntime):
         super().pause()
         if self.broker:
             self.broker.revoke(self.root)
+
+    def _evict(self):
+        from cells import close_unit
+
+        super()._evict()
+        close_unit(self.root)  # raises when a cell or its network remains
 
 
 CELL_CONFIG = (
