@@ -28,6 +28,7 @@ class Control:
         self.db.execute('PRAGMA synchronous=FULL')
         if self.db.execute('PRAGMA journal_mode').fetchone()[0] != 'wal' or self.db.execute('PRAGMA synchronous').fetchone()[0] != 2:
             raise RuntimeError('control.db requires WAL and FULL')
+        self.db.execute('PRAGMA secure_delete=ON')  # deleted mail must not stay in free pages
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS bots(
                 bot TEXT PRIMARY KEY, route TEXT NOT NULL UNIQUE, tail INTEGER DEFAULT 0,
@@ -46,6 +47,8 @@ class Control:
         ''')
         if not any(row['name'] == 'attempt' for row in self.db.execute('PRAGMA table_info(mail)')):
             self.db.execute('ALTER TABLE mail ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0')
+        if not any(row['name'] == 'deleting' for row in self.db.execute('PRAGMA table_info(bots)')):
+            self.db.execute('ALTER TABLE bots ADD COLUMN deleting INTEGER NOT NULL DEFAULT 0')
 
     def close(self):
         self.db.close()
@@ -62,6 +65,29 @@ class Control:
             raise ValueError('bad bot or route')
         with self.transaction() as db:
             db.execute('INSERT INTO bots(bot,route) VALUES(?,?)', (bot, route))
+
+    def begin_delete(self, bot):
+        """Fence the Bot in one transaction: no ingress, alarm, dispatch or reply after this commit."""
+        with self.transaction() as db:
+            if db.execute('UPDATE bots SET deleting=1 WHERE bot=?', (bot,)).rowcount != 1:
+                raise ValueError('unknown bot')
+            db.execute('DELETE FROM alarms WHERE bot=?', (bot,))
+
+    def deleting(self, bot):
+        with self.lock:
+            row = self.db.execute('SELECT deleting FROM bots WHERE bot=?', (bot,)).fetchone()
+            return bool(row and row['deleting'])
+
+    def finish_delete(self, bot):
+        """Forget the Bot. The catalog row goes last, so an interrupted delete resumes."""
+        with self.transaction() as db:
+            if not db.execute('SELECT 1 FROM bots WHERE bot=? AND deleting', (bot,)).fetchone():
+                raise ValueError('not deleting')
+            for table in ('mail', 'orphans', 'alarms', 'bots'):
+                db.execute(f'DELETE FROM {table} WHERE bot=?', (bot,))
+        with self.lock:
+            if self.db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
+                raise RuntimeError('control.db WAL still holds deleted rows')
 
     def catalog(self):
         with self.lock:
@@ -85,7 +111,7 @@ class Control:
 
     def accept(self, route, event_id, text):
         with self.transaction() as db:
-            row = db.execute('SELECT bot FROM bots WHERE route=?', (route,)).fetchone()
+            row = db.execute('SELECT bot FROM bots WHERE route=? AND NOT deleting', (route,)).fetchone()
             if not row:
                 raise ValueError('unknown route')
             bot = row['bot']
@@ -94,7 +120,7 @@ class Control:
 
     def schedule(self, bot, event_id, due, text):
         with self.transaction() as db:
-            if not db.execute('SELECT 1 FROM bots WHERE bot=?', (bot,)).fetchone() or not event_id or not text.strip():
+            if not db.execute('SELECT 1 FROM bots WHERE bot=? AND NOT deleting', (bot,)).fetchone() or not event_id or not text.strip():
                 raise ValueError('bad alarm')
             if db.execute("SELECT 1 FROM mail WHERE bot=? AND source='alarm' AND event_id=?", (bot, event_id)).fetchone():
                 raise ValueError('alarm already fired')
@@ -110,7 +136,7 @@ class Control:
     def pending(self, bot):
         with self.lock:
             row = self.db.execute('''SELECT mail.*,route FROM bots JOIN mail USING(bot)
-                WHERE bot=? AND seq=ack+1''', (bot,)).fetchone()
+                WHERE bot=? AND seq=ack+1 AND NOT deleting''', (bot,)).fetchone()
             return dict(row) if row else None
 
     def receipt(self, bot, seq):
@@ -150,7 +176,7 @@ class Control:
         try:
             with self.transaction() as db:
                 row = db.execute('''SELECT reply,ack FROM bots JOIN mail USING(bot)
-                    WHERE bot=? AND seq=? AND route=? AND run_id=?''', (bot, seq, route, run_id)).fetchone()
+                    WHERE bot=? AND seq=? AND route=? AND run_id=? AND NOT deleting''', (bot, seq, route, run_id)).fetchone()
                 if not row or not reply or row['reply'] not in (None, reply):
                     return Delivery('rejected_before_send')
                 if row['reply'] is None:
