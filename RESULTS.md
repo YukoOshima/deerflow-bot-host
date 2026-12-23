@@ -347,3 +347,19 @@ The 13 requests are six on the thread routes (three routes, plain input and `com
 ### SIGTERM order after #9364 (2026-12-24)
 
 All nine cases of `shutdown.py process --drain-first` pass once each on unmodified `64c63b17d`. The Run drain now comes before the memory flush, and no successful Run lost its memory. Without `--drain-first` the script asserts the old order and applies to `41e7a836c` only. The Docker backend was not rerun.
+
+### Verifiable delete (2026-12-24)
+
+`.venv/bin/python -u delete.py process`, `docker` and `cells`, on DeerFlow `64c63b17d`. Each run has a second Bot that must keep its memory and workspace.
+
+| State at delete | Checked |
+| --- | --- |
+| Stopped | Deleted without a new boot |
+| Running a turn (model call or `sleep` in a cell) | Gateway killed, turn not awaited, no reply sent |
+| Host killed with `SIGKILL`, Gateway left running | A new host ends the orphan, then deletes |
+
+After each delete, no file under the state directory contains the Bot's random marker, including `control.db` and its WAL. No labelled container or network remains. A late message gets `unknown route`, and the name and route can be registered again. `test_control.py` covers a restart in the middle and a delete that fails and resumes.
+
+The container drills first failed with `removal of container ... is already in progress`. Docker reports that as an error, so the host now removes by label until none is listed and ignores the exit code.
+
+Boundary: file deletion does not erase blocks on the disk, and a snapshot or backup of the host volume keeps its copy. The orphan check relies on the unit's lock file or container label on the same machine. Host loss with remote storage is not covered.
