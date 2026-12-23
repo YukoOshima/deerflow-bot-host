@@ -56,6 +56,8 @@ class OfflineModel(BaseChatModel):
             value = command.removeprefix('remember ')
             actions = [('memory_add', {'content': f'Notebook preference: {value}'}),
                        ('write_file', {'path': NOTE, 'content': f'File entry: {value}'})]
+        elif command.startswith('shell '):
+            actions = [('bash', {'command': command.removeprefix('shell ')})]
         elif command == 'recall':
             actions = [('memory_search', {'query': 'Notebook preference'}), ('read_file', {'path': NOTE})]
         if len(results) < len(actions):
