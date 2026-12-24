@@ -109,7 +109,7 @@ def exercise(base, backend, boundary, before):
         row = store.catalog()[0]
         marks = row['tail'], row['imported'], row['ack']
         assert replay == [original] and unit.boots == 2, worker.error
-        log = (unit.root / 'gateway.log').read_text()
+        log = unit.log.read_text()
         assert log.count(f'Run {original}: streaming with modes') == 1
         prefix = f'{backend} {boundary} restart={expected[0]}/{expected[1]} same_key=reused phase={worker.phase} marks={marks}'
         if before and not completed:
