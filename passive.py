@@ -13,7 +13,7 @@ def exercise(root, kill):
     unit = ProbeRuntime(root)
     unit.passive = True
     unit.provision()
-    log = root / 'gateway.log'
+    log = unit.log
     path = '/api/threads/passive/runs'
     try:
         unit.attach_volume()

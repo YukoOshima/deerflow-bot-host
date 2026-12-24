@@ -101,7 +101,7 @@ Selected first-boot lines (UTC receipt prefix, then unmodified log; worker suffi
 
 ```sh
 copy=$(mktemp -d "$PWD/.state-patch-XXXXXXXX")
-cp -R shutdown.py runtime.py fixtures.py host.py control.py unit "$copy/"
+cp -R shutdown.py runtime.py fixtures.py host.py control.py cells.py model_proxy.py unit "$copy/"
 mkdir "$copy/snapshot"
 cp -R .runtime/backend .runtime/contracts "$copy/snapshot/"
 (cd "$copy/snapshot" && git apply --no-index ../../evidence/shutdown.patch)
@@ -122,7 +122,7 @@ After README setup, point `DEERFLOW_SRC` at the proposed change (`89e9ec9f1`, on
 ```sh
 set -e
 copy=$(mktemp -d "$PWD/.state-patch-XXXXXXXX")
-cp -R shutdown.py runtime.py fixtures.py host.py control.py unit "$copy/"
+cp -R shutdown.py runtime.py fixtures.py host.py control.py cells.py model_proxy.py unit "$copy/"
 mkdir "$copy/snapshot"
 cp -R .runtime/backend .runtime/contracts "$copy/snapshot/"
 git -C "$DEERFLOW_SRC" diff HEAD^ HEAD -- backend/app/gateway > "$copy/gateway.patch"
@@ -146,7 +146,7 @@ After README setup, run from this repo. The baseline uses the actual controller,
 ```sh
 old=$(mktemp -d "$PWD/.state-before-XXXXXXXX")
 git archive 8588ff8 host.py consumer.py control.py | tar -xf - -C "$old"
-cp -R crash.py fixtures.py runtime.py unit "$old"
+cp -R crash.py fixtures.py runtime.py model_proxy.py unit "$old"
 ln -s "$PWD/.runtime" "$old/.runtime"
 .venv/bin/python -u "$old/crash.py" process --before
 .venv/bin/python -u "$old/crash.py" docker --before
@@ -316,7 +316,7 @@ CELL_TESTS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test
 .venv/bin/python -u demo.py cells
 ```
 
-`AioSandboxProvider` starts containers itself when it has a Docker socket. A socket inside the unit would give the unit control of the host, so [cells.py](cells.py) implements the provisioner HTTP API on the host instead. The unit gets `provisioner_url` and a key that is new for every boot. The broker selects the unit by the key, derives the three thread mounts from that unit's own root, and ignores host paths in the request.
+`AioSandboxProvider` starts containers itself when it has a Docker socket. A socket inside the unit would give the unit control of the host, so [cells.py](cells.py) implements the provisioner HTTP API on the host instead, with at most four cells per unit. The unit gets `provisioner_url` and a key that is new for every boot. The broker selects the unit by the key, derives the three thread mounts from that unit's own root, and ignores host paths in the request.
 
 | Checked | Result |
 | --- | --- |
@@ -330,7 +330,7 @@ CELL_TESTS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test
 
 A-D pass on this backend. Median of three, first reply after a cold start: 9.2 s and 308 MiB, against 9.0 s and 309 MiB for the plain Docker backend in the same session. Those turns use no tool, so they start no cell. The figures are not comparable with the 2026-12-15 table, which used another revision and machine load.
 
-Boundary: the cell runs with the capabilities and the `seccomp=unconfined` option that DeerFlow uses for this image, which its browser needs. The Gateway shares a network with its cells and could be attacked through the sandbox API responses. Host-side mount races and kernel escapes are not covered. Skill mounts are not provided. Measured on Docker Desktop, where `host.docker.internal` reaches a loopback listener; a Linux host needs another address for the broker.
+Boundary: the cell runs with the capabilities and the `seccomp=unconfined` option that DeerFlow uses for this image, which its browser needs. The Gateway shares a network with its cells and could be attacked through the sandbox API responses. Links that a unit plants for the host's next boot are covered by the hardening below; mount races during a cell start and kernel escapes are not. Skill mounts are not provided. Measured on Docker Desktop, where `host.docker.internal` reaches a loopback listener; a Linux host needs another address for the broker.
 
 ### S3 — the drain API in the idle path (2026-12-24)
 
@@ -346,7 +346,7 @@ The 13 requests are six on the thread routes (three routes, plain input and `com
 
 ### SIGTERM order after #9364 (2026-12-24)
 
-All nine cases of `shutdown.py process --drain-first` pass once each on unmodified `64c63b17d`. The Run drain now comes before the memory flush, and no successful Run lost its memory. Without `--drain-first` the script asserts the old order and applies to `41e7a836c` only. The Docker backend was not rerun.
+All nine cases of `shutdown.py process --drain-first` and the five Docker cases pass once each on unmodified `64c63b17d`. The Run drain now comes before the memory flush, and no successful Run lost its memory. Without `--drain-first` the script asserts the old order and applies to `41e7a836c` only.
 
 ### Verifiable delete (2026-12-24)
 
@@ -355,10 +355,10 @@ All nine cases of `shutdown.py process --drain-first` pass once each on unmodifi
 | State at delete | Checked |
 | --- | --- |
 | Stopped | Deleted without a new boot |
-| Running a turn (model call or `sleep` in a cell) | Gateway killed, turn not awaited, no reply sent |
-| Host killed with `SIGKILL`, Gateway left running | A new host ends the orphan, then deletes |
+| Running a turn that needs 40 s (model call or `sleep` in a cell) | Gateway killed, no reply sent, deleted after 0.2 s (process), 1.0 s (Docker) and 2.0 s (cells) |
+| Host killed with `SIGKILL`, Gateway and, on `cells`, a cell left running | A new host ends the orphans, then deletes |
 
-After each delete, no file under the state directory contains the Bot's random marker, including `control.db` and its WAL. No labelled container or network remains. A late message gets `unknown route`, and the name and route can be registered again. `test_control.py` covers a restart in the middle and a delete that fails and resumes.
+After each delete, no file under the state directory contains the Bot's random marker, including `control.db` and its WAL. No labelled container or network remains. A late message gets `unknown route`, and the name and route can be registered again. The drill asks Docker directly. The offline tests cover a restart in the middle, a delete that fails and resumes, and a second reader of `control.db`. After such a delete the name and route can stay in the WAL until the next start; the text of messages cannot.
 
 The container drills first failed with `removal of container ... is already in progress`. Docker reports that as an error, so the host now removes by label until none is listed and ignores the exit code.
 
@@ -376,8 +376,28 @@ Boundary: file deletion does not erase blocks on the disk, and a snapshot or bac
 | Another model name or route, including `/files` and a query string | 403 or 404, not forwarded |
 | Provider error that quotes the key | status passed on, body replaced |
 | Stream | forwarded as it arrives; a stream that the provider cuts is an error for the client, not a short reply |
+| Memory extraction that is still pending at the stop | reaches the provider before the key ends |
+| Nine requests at once from one unit | the ninth gets 429; another unit still gets its answer |
+| `Model` or a second `model` key in the body | refused, or replaced by one key that the host writes |
 | Connect from a sandbox cell to the host's broker address | `ENETUNREACH` |
 
 The key stays valid until the Gateway has exited, because the memory flush during shutdown can call the model.
 
 Boundary: a compromised unit can still spend the provider quota while it runs, because there is no budget per Bot. Prompts and replies pass through the host. On the `process` backend the Gateway runs as the same user as the host, so that backend does not protect the key from hostile code. Search and other provider keys are not brokered.
+
+### Hostile and broken units (2026-12-24)
+
+An independent review of this branch assumed that a unit or a cell is compromised, and that processes fail at bad moments. It confirmed 28 findings; these changed the behaviour:
+
+| Before | Now |
+| --- | --- |
+| The host followed links in the unit root, so a unit could append to host files or overwrite another Bot's database at its next boot | Log, lock and login are outside the root. Files that the host must write there replace links |
+| Two Bots that woke together could split: one used the provider, one the fixture model | Shared services start with the host. Bad model settings stop it |
+| A unit could stall the broker for all Bots, use up the proxy's connections, or start any number of cells | One lock and fixed limits per unit |
+| Units shared a Docker network, and the administrator claim was open | One network per unit; the host takes the claim and registration is off |
+| A Gateway that died while idle blocked its Bot, and a slow drain answer held the stop | Every drain outcome ends in a stop, and a deadline ends the Gateway |
+| Code in a cell could make its Bot undeletable | Permissions are restored before the removal |
+
+`test_host.py` and `test_model_proxy.py` cover these offline. Twenty-two single-change reverts of these fixes each make a test fail.
+
+Boundary: on Docker Desktop a unit still reaches the published port of another unit through `host.docker.internal`, and gets 403 and 409 there. Each unit needs a Docker network, two with cells, and Docker's default address pools allow about 30. On a Linux host, files that a cell creates under another user ID can still block a delete.

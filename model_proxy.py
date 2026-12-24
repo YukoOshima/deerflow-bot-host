@@ -2,17 +2,31 @@
 import json
 import os
 import secrets
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 import httpx
 
-LIMIT = 32 * 1024 * 1024
+LIMIT = 8 * 1024 * 1024
+CONCURRENT = 8  # requests per unit
+
+
+def restrict(body, model):
+    """The request with exactly the configured model, or None.
+
+    JSON decoders disagree on duplicate keys and on their case. The provider gets a body that was written here.
+    """
+    request = json.loads(body)
+    if [key for key in request if key.casefold() == 'model'] != ['model'] or request['model'] != model:
+        return None
+    return json.dumps(request).encode()
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+    timeout = 60  # for each read from and write to the unit
 
     def log_message(self, *args):
         pass
@@ -33,19 +47,30 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         proxy = self.server.proxy
         scheme, _, key = self.headers.get('Authorization', '').partition(' ')
-        if scheme != 'Bearer' or not proxy.known(key):
+        unit = proxy.unit(key) if scheme == 'Bearer' else None
+        if unit is None:
             return self.reply(401, 'unknown unit key')
         if self.path != '/v1/chat/completions':
             return self.reply(404, 'not found')
+        if not unit.enter(self.connection):
+            return self.reply(429, 'too many requests in progress')
+        try:
+            self.complete(proxy)
+        except OSError:
+            self.close_connection = True  # the unit stopped sending or reading, or its key ended
+        finally:
+            unit.leave(self.connection)
+
+    def complete(self, proxy):
         try:
             length = int(self.headers.get('Content-Length', ''))
             if not 0 < length <= LIMIT:
                 return self.reply(413, 'unsupported request size')
-            body = self.rfile.read(length)
-            if json.loads(body)['model'] != proxy.model:
-                return self.reply(403, 'model not allowed')
-        except (KeyError, TypeError, ValueError):
+            body = restrict(self.rfile.read(length), proxy.model)
+        except (AttributeError, RecursionError, TypeError, ValueError):
             return self.reply(400, 'bad request')
+        if body is None:
+            return self.reply(403, 'model not allowed')
         self.forward(proxy, body)
 
     def forward(self, proxy, body):
@@ -71,8 +96,33 @@ class Handler(BaseHTTPRequestHandler):
             if not started:
                 self.reply(502, 'model provider unreachable')
             # Otherwise close without the last chunk: the client must see a broken reply, not a short one.
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # the unit went away; leaving the block closed the provider stream
+
+
+class Unit:
+    """The live connections of one boot."""
+
+    def __init__(self, root):
+        self.root, self.lock, self.connections, self.live = root, threading.Lock(), set(), True
+
+    def enter(self, connection):
+        with self.lock:
+            if not self.live or len(self.connections) >= CONCURRENT:
+                return False
+            self.connections.add(connection)
+            return True
+
+    def leave(self, connection):
+        with self.lock:
+            self.connections.discard(connection)
+
+    def end(self):
+        with self.lock:
+            self.live = False
+            for connection in self.connections:
+                try:
+                    connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # already closed by the unit
 
 
 class ModelProxy:
@@ -81,10 +131,13 @@ class ModelProxy:
         local = url.hostname in ('127.0.0.1', 'localhost')
         if url.scheme != 'https' and not local:
             raise ValueError('BOT_MODEL_BASE_URL must use https')
+        if not model or not api_key:
+            raise ValueError('BOT_MODEL and BOT_MODEL_API_KEY must not be empty')
         self.model, self.upstream, self.units = model, base_url.rstrip('/') + '/chat/completions', {}
         self.client = httpx.Client(headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json',
                                             'Accept-Encoding': 'identity'},
-                                   timeout=httpx.Timeout(600, connect=15), trust_env=not local, follow_redirects=False)
+                                   timeout=httpx.Timeout(600, connect=15), trust_env=not local, follow_redirects=False,
+                                   limits=httpx.Limits(max_connections=None, max_keepalive_connections=20))
         self.lock = threading.Lock()
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.server.daemon_threads = True
@@ -92,19 +145,23 @@ class ModelProxy:
         self.port = self.server.server_port
         threading.Thread(target=self.server.serve_forever, name='model-proxy', daemon=True).start()
 
-    def known(self, key):
+    def unit(self, key):
         with self.lock:
-            return any(secrets.compare_digest(known.encode(), key.encode()) for known in self.units)
+            return next((unit for known, unit in self.units.items() if secrets.compare_digest(known.encode(), key.encode())), None)
 
     def admit(self, root):
+        self.revoke(root)
         key = secrets.token_hex(32)
         with self.lock:
-            self.units = {known: unit for known, unit in self.units.items() if unit != root} | {key: root}
+            self.units[key] = Unit(root)
         return key
 
     def revoke(self, root):
         with self.lock:
-            self.units = {known: unit for known, unit in self.units.items() if unit != root}
+            ended = [unit for unit in self.units.values() if unit.root == root]
+            self.units = {known: unit for known, unit in self.units.items() if unit.root != root}
+        for unit in ended:
+            unit.end()
 
     def close(self):
         self.server.shutdown()
@@ -113,12 +170,17 @@ class ModelProxy:
 
 
 _shared = None
+_shared_lock = threading.Lock()
 
 
 def shared():
-    """The proxy for this host, or None without BOT_MODEL_API_KEY: the unit then uses the offline fixture model."""
+    """The proxy for this host, or None without BOT_MODEL_API_KEY: the unit then uses the offline fixture model.
+
+    Bad settings raise on every call, so a unit never falls back to the fixture by accident.
+    """
     global _shared
-    # Removed from the environment, so that no child process inherits it.
-    if key := os.environ.pop('BOT_MODEL_API_KEY', '').strip():
-        _shared = ModelProxy(os.environ['BOT_MODEL_BASE_URL'], os.environ['BOT_MODEL'], key)
-    return _shared
+    with _shared_lock:
+        if key := os.environ.get('BOT_MODEL_API_KEY', '').strip():
+            _shared = ModelProxy(os.environ.get('BOT_MODEL_BASE_URL', ''), os.environ.get('BOT_MODEL', ''), key)
+            del os.environ['BOT_MODEL_API_KEY']  # no child process inherits it
+        return _shared

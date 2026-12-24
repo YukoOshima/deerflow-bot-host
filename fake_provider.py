@@ -13,7 +13,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         provider = self.server.provider
-        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        raw = self.rfile.read(int(self.headers['Content-Length']))
+        provider.raw.append(raw)
+        body = json.loads(raw)
         provider.seen.append((self.path, dict(self.headers), body))
         self.close_connection = True
         if provider.fail:
@@ -51,7 +53,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class FakeProvider:
     def __init__(self):
-        self.seen, self.fail, self.cut, self.gate = [], None, False, threading.Event()
+        self.seen, self.raw, self.fail, self.cut, self.gate = [], [], None, False, threading.Event()
         self.gate.set()
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.server.daemon_threads = True
@@ -62,6 +64,10 @@ class FakeProvider:
     @staticmethod
     def answer(body):
         messages = body['messages']
+        if 'newFacts' in json.dumps(messages):  # DeerMem asks for facts of the finished turn
+            fact = {'content': 'User prefers cedar', 'confidence': 1, 'category': 'preference',
+                    'scope': 'user', 'durability': 'durable', 'authority': 'descriptive'}
+            return {'role': 'assistant', 'content': json.dumps({'user': {}, 'history': {}, 'newFacts': [fact]})}, 'stop'
         last = max(index for index, message in enumerate(messages) if message['role'] == 'user')
         content = messages[last]['content']
         text = content if isinstance(content, str) else ' '.join(part.get('text', '') for part in content)
