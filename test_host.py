@@ -1,0 +1,401 @@
+"""Offline tests of the host: planted links, shared services, deadlines and interrupted deletes."""
+import http.server
+import json
+import os
+import socket
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+
+import httpx
+import pytest
+
+import cells
+import host
+import model_proxy
+import runtime
+from control import Control
+from fixtures import until
+from host import Host
+from runtime import ProcessRuntime
+
+
+@pytest.fixture(autouse=True)
+def no_shared_services(monkeypatch):
+    for name in ('BOT_MODEL_API_KEY', 'BOT_MODEL_BASE_URL', 'BOT_MODEL'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(model_proxy, '_shared', None)
+    monkeypatch.setattr(cells, '_shared', None)
+    yield
+    for service in (model_proxy._shared, cells._shared):
+        if service:
+            service.close()
+
+
+def sleeper():
+    return subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+
+
+class Refused(Exception):
+    pass
+
+
+# --- Files that a unit controls ---------------------------------------------
+
+
+@pytest.mark.parametrize('name', ['.permit', 'unit.yaml', '.writer', 'gateway.log', '.attached'])
+def test_links_planted_by_a_unit_are_not_followed(tmp_path, monkeypatch, name):
+    victim = tmp_path / 'victim'
+    victim.write_text('original')
+    unit = ProcessRuntime(tmp_path / 'units/heron')
+    unit.provision()
+    (unit.root / name).symlink_to('../../victim')
+    monkeypatch.setattr(unit, '_brokered', lambda env: (('title:', 'title:'),))
+
+    def launch(env, port, log):
+        log.write('from the unit\n')
+        raise Refused
+
+    monkeypatch.setattr(unit, '_launch', launch)
+    with pytest.raises((Refused, OSError)):
+        unit.attach_volume()
+        unit.resume()
+    unit.pause()
+    assert victim.read_text() == 'original'
+    unit.destroy()
+    assert victim.read_text() == 'original' and unit.residue() == []
+
+
+def test_a_linked_writer_lock_is_refused(tmp_path):
+    unit = ProcessRuntime(tmp_path / 'units/heron')
+    unit.provision()
+    (unit.root / '.writer').symlink_to('../../created')
+    with pytest.raises(OSError):
+        unit.attach_volume()
+    assert unit.lease is None and not (tmp_path / 'created').exists()
+    unit.destroy()  # the Bot blocked itself, but stays deletable
+    assert unit.residue() == []
+
+
+def test_a_cell_cannot_make_its_bot_undeletable(tmp_path):
+    unit = ProcessRuntime(tmp_path / 'units/heron')
+    unit.provision()
+    outside = tmp_path / 'outside'
+    outside.mkdir(mode=0o500)
+    locked = unit.root / 'home/locked/inner'
+    locked.mkdir(parents=True)
+    (locked / 'file').write_text('x')
+    (locked / 'link').symlink_to(outside)
+    locked.chmod(0)
+    locked.parent.chmod(0)
+    unit.destroy()
+    assert unit.residue() == [] and outside.stat().st_mode & 0o777 == 0o500
+
+
+# --- Services that all units share ------------------------------------------
+
+
+def together(count, call):
+    barrier, results = threading.Barrier(count), []
+
+    def run():
+        barrier.wait()
+        results.append(call())
+
+    threads = [threading.Thread(target=run) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return results
+
+
+def test_units_that_wake_together_share_one_proxy_and_one_broker(monkeypatch):
+    created = []
+
+    def slow(service):
+        class Slow(service):
+            def __init__(self, *args):
+                time.sleep(.05)
+                super().__init__(*args)
+                created.append(self)
+        return Slow
+
+    monkeypatch.setattr(model_proxy, 'ModelProxy', slow(model_proxy.ModelProxy))
+    monkeypatch.setattr(cells, 'Broker', slow(cells.Broker))
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'key')
+    monkeypatch.setenv('BOT_MODEL_BASE_URL', 'http://127.0.0.1:9/v1')
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    proxies, brokers = together(8, model_proxy.shared), together(8, cells.shared)
+    assert None not in proxies and len(set(proxies)) == len(set(brokers)) == 1 and len(created) == 2
+
+
+@pytest.mark.parametrize('settings', [{}, {'BOT_MODEL_BASE_URL': 'http://provider.example/v1', 'BOT_MODEL': 'model-a'},
+                                      {'BOT_MODEL_BASE_URL': 'https://provider.example/v1'}])
+def test_bad_model_settings_stop_the_host_every_time(tmp_path, monkeypatch, settings):
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'key')
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    for _ in range(2):  # a second attempt must not fall back to the fixture model
+        with pytest.raises(ValueError, match='BOT_MODEL'):
+            Host(tmp_path)
+    assert not (tmp_path / 'control.db').exists()
+
+
+# --- Units that stop answering ----------------------------------------------
+
+
+@pytest.fixture
+def unit(tmp_path):
+    unit = ProcessRuntime(tmp_path / 'units/heron')
+    unit.provision()
+    unit.attach_volume()
+    unit.child, unit.control = sleeper(), {}
+    unit.client = httpx.Client(base_url='http://127.0.0.1:9', trust_env=False)
+    yield unit
+    unit.pause()
+
+
+def test_drain_of_a_dead_or_unreachable_gateway_is_an_outcome(unit):
+    assert unit.drain() == 'failed: ConnectError'
+    unit.child.kill()
+    unit.child.wait()
+    assert unit.drain() == 'exited'
+
+
+def test_a_trickled_drain_response_ends_the_gateway(unit):
+    class Trickle(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            try:
+                self.wfile.write(b'HTTP/1.1 200 OK\r\nX-Slow: ')
+                while unit.child.poll() is None:
+                    self.wfile.write(b'x')
+                    time.sleep(.05)
+            except OSError:
+                pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Trickle)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    unit.client = httpx.Client(base_url=f'http://127.0.0.1:{server.server_port}', timeout=5, trust_env=False)
+    started = time.monotonic()
+    assert unit.drain(timeout=0, grace=.5).startswith('failed')
+    assert time.monotonic() - started < 5 and unit.child.wait(timeout=5) < 0
+    server.shutdown()
+    server.server_close()
+
+
+class FakeUnit:
+    """A unit without a Gateway. Each delivery is answered by the pump below."""
+    boots, fail_pause, stuck = 0, 0, False
+
+    def __init__(self, root):
+        self.root = root
+
+    def provision(self):
+        pass
+
+    attach_volume = kill = destroy = provision
+
+    def resume(self):
+        self.boots += 1
+
+    def drain(self):
+        return 'failed: ConnectError'
+
+    def pause(self):
+        if self.fail_pause:
+            self.fail_pause -= 1
+            raise RuntimeError('cleanup')
+
+    def residue(self):
+        return ['volume'] if self.stuck else []
+
+
+class Answers(host.Pump):
+    def attempt(self, event):
+        self.store.record_import(self.bot, event['seq'], f"run-{self.bot}-{event['seq']}", event['attempt'])
+        return self.store.send_once(self.bot, event['seq'], event['route'], 'ok', status='success',
+                                    run_id=f"run-{self.bot}-{event['seq']}").status == 'accepted'
+
+
+@pytest.fixture
+def service(tmp_path):
+    service = Host(tmp_path, idle=0, pump=Answers)
+    service.backend = FakeUnit
+    service.execute('register', 'heron', 'chat')
+    yield service
+    service.close()
+
+
+def test_a_failed_drain_does_not_block_the_next_message(service):
+    pump = service.pumps['heron']
+    for seq in (1, 2):
+        service.execute('send', 'chat', str(seq), 'hi')
+        until(lambda seq=seq: pump.phase == 'stopped' and service.store.catalog()[0]['ack'] == seq, timeout=5)
+    assert pump.drained == 'failed: ConnectError' and pump.runtime.boots == 2 and pump.is_alive()
+
+
+def test_a_failed_cleanup_is_reported_and_delete_continues(service):
+    pump = service.pumps['heron']
+    pump.runtime.fail_pause = 2
+    service.execute('send', 'chat', '1', 'hi')
+    until(lambda: not pump.is_alive(), timeout=5)
+    status, = service.execute('status')
+    assert status['phase'] == 'blocked' and 'cleanup' in status['error']
+    service.pumps['heron'].runtime.fail_pause = 0
+    service.execute('delete', 'heron')
+    until(lambda: not service.store.catalog(), timeout=5)
+
+
+def test_an_operator_can_retry_a_blocked_delete(service, monkeypatch):
+    report = host.traceback.print_exc
+    monkeypatch.setattr(host.traceback, 'print_exc', lambda: (report(), time.sleep(.2)))  # the thread ends late
+    service.pumps['heron'].runtime.stuck = True
+    service.execute('delete', 'heron')
+    until(lambda: service.pumps['heron'].phase == 'blocked', timeout=5)
+    assert 'volume' in service.execute('status')[0]['error']
+    service.execute('delete', 'heron')  # a new worker with a unit that can be removed
+    until(lambda: not service.store.catalog(), timeout=5)
+    service.execute('register', 'heron', 'chat')
+    service.execute('send', 'chat', '1', 'hi')
+    until(lambda: service.tick() or service.store.catalog()[0]['ack'] == 1, timeout=5)  # the server ticks as well
+
+
+def test_a_stuck_kill_does_not_stall_other_bots(service, monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(FakeUnit, 'kill', lambda self: release.wait(10))
+    service.execute('register', 'crane', 'other')
+    started = time.monotonic()
+    service.execute('delete', 'heron')
+    assert service.execute('send', 'other', '1', 'hi') == {'bot': 'crane', 'seq': 1}
+    assert time.monotonic() - started < 2
+    release.set()
+
+
+# --- Text of deleted Bots ---------------------------------------------------
+
+
+def test_delete_resumes_when_a_reader_holds_the_wal(tmp_path):
+    store = Control(tmp_path)
+    store.db.execute('PRAGMA busy_timeout=50')
+    store.register('heron', 'chat')
+    store.accept('chat', '1', 'sycamore')
+    store.db.execute("INSERT INTO orphans VALUES('heron',1,1,'run-sycamore')")
+    reader = sqlite3.connect(tmp_path / 'control.db', isolation_level=None)
+    reader.execute('BEGIN')
+    reader.execute('SELECT * FROM mail').fetchall()
+    store.begin_delete('heron')
+    with pytest.raises(RuntimeError, match='another reader'):
+        store.finish_delete('heron')
+    assert store.deleting('heron')  # still listed, so the operator can retry
+    reader.close()
+    store.finish_delete('heron')
+    assert not store.catalog() and not store.db.execute('SELECT * FROM orphans').fetchall()
+    assert not any(b'sycamore' in path.read_bytes() for path in tmp_path.iterdir())
+    store.close()
+
+
+def test_opening_an_old_ledger_clears_its_free_pages(tmp_path):
+    store = Control(tmp_path)
+    store.db.execute('PRAGMA secure_delete=OFF')
+    store.register('heron', 'chat')
+    store.accept('chat', '1', 'sycamore ' * 2000)
+    store.db.execute('DELETE FROM mail')
+    store.db.execute('ALTER TABLE bots DROP COLUMN deleting')
+    store.close()
+    assert b'sycamore' in (tmp_path / 'control.db').read_bytes()
+    Control(tmp_path).close()
+    assert b'sycamore' not in (tmp_path / 'control.db').read_bytes()
+
+
+# --- Cell broker, with Docker replaced ---------------------------------------
+
+
+@pytest.fixture
+def broker(monkeypatch):
+    calls = []
+
+    def docker(*args, check=True, timeout=60):
+        calls.append(args)
+        return ''
+
+    monkeypatch.setattr(cells, 'docker', docker)
+    monkeypatch.setattr(runtime, 'docker', docker)
+    monkeypatch.setattr(cells, 'thread_mounts', lambda *args: [])
+    broker = cells.Broker()
+    broker.calls = calls
+    yield broker
+    broker.close()
+
+
+def api(broker, key, method='GET', path='/api/sandboxes', **options):
+    return httpx.request(method, f'http://127.0.0.1:{broker.server.server_port}{path}', trust_env=False,
+                         headers={'X-API-Key': key}, timeout=5, **options)
+
+
+def test_an_unfinished_request_holds_up_nobody(broker, tmp_path):
+    first, second = broker.admit(tmp_path / 'heron'), broker.admit(tmp_path / 'crane')
+    with socket.create_connection(('127.0.0.1', broker.server.server_port)) as slow:
+        slow.sendall(f'POST /api/sandboxes HTTP/1.1\r\nX-API-Key: {first}\r\nContent-Length: 100\r\n\r\n'.encode())
+        time.sleep(.2)
+        assert api(broker, second).json() == {'sandboxes': [], 'count': 0}
+        assert api(broker, first).status_code == 200
+        started = time.monotonic()
+        broker.revoke(tmp_path / 'crane')
+        broker.revoke(tmp_path / 'heron')
+        assert time.monotonic() - started < 2
+        # The body arrives after the revoke: the key is checked again, and nothing starts.
+        slow.sendall(json.dumps({'sandbox_id': 'late', 'pad': 'x' * 200}).encode()[:100])
+        assert b' 401 ' in slow.recv(4096).split(b'\r\n')[0]
+    assert not any(call[0] == 'run' for call in broker.calls)
+
+
+@pytest.mark.parametrize('length', ['-1', '65537', 'x'])
+def test_broker_refuses_unsupported_lengths(broker, tmp_path, length):
+    key = broker.admit(tmp_path / 'heron')
+    with socket.create_connection(('127.0.0.1', broker.server.server_port), timeout=5) as client:
+        client.sendall(f'POST /api/sandboxes HTTP/1.1\r\nX-API-Key: {key}\r\nContent-Length: {length}\r\n\r\n'.encode())
+        assert client.recv(4096).split(b' ')[1] in (b'413', b'422')
+
+
+def test_a_unit_gets_a_bounded_number_of_cells(broker, tmp_path, monkeypatch):
+    key = broker.admit(tmp_path / 'heron')
+    monkeypatch.setattr(cells, 'docker', lambda *args, **options: 'a b c d' if args[:2] == ('ps', '-aq') else '')
+    response = api(broker, key, 'POST', json={'sandbox_id': 'fifth', 'user_id': 'u', 'thread_id': 't'})
+    assert response.status_code == 429
+
+
+def test_a_failed_start_leaves_no_container(broker, tmp_path, monkeypatch):
+    key, removed = broker.admit(tmp_path / 'heron'), []
+
+    def docker(*args, **options):
+        if args[0] == 'run':
+            raise RuntimeError('no such network')
+        if args[0] == 'rm':
+            removed.append(args[-1])
+        return ''
+
+    monkeypatch.setattr(cells, 'docker', docker)
+    assert api(broker, key, 'POST', json={'sandbox_id': 'one', 'user_id': 'u', 'thread_id': 't'}).status_code == 500
+    assert removed == [cells.container(tmp_path / 'heron', 'one')]
+
+
+def test_removal_counts_only_what_docker_still_lists(monkeypatch):
+    listed = iter(['a b', 'b', ''])
+    monkeypatch.setattr(runtime, 'docker', lambda *args, **options: next(listed) if args[0] == 'ps' else '')
+    runtime.remove_containers('bot.unit=x')
+    monkeypatch.setattr(runtime, 'docker', lambda *args, **options: 'a' if args[0] == 'ps' else '')
+    with pytest.raises(RuntimeError, match='remain'):
+        runtime.remove_containers('bot.unit=x', timeout=.2)
+
+
+def test_config_edits_match_the_unit_config():
+    config = (runtime.PLUGIN / 'config.yaml').read_text()
+    assert all(config.count(old) == 1 for old, _ in (*runtime.MODEL_CONFIG, *runtime.CELL_CONFIG))
+    assert os.path.isabs(runtime.PLUGIN)

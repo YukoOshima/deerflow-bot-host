@@ -49,6 +49,11 @@ class Control:
             self.db.execute('ALTER TABLE mail ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0')
         if not any(row['name'] == 'deleting' for row in self.db.execute('PRAGMA table_info(bots)')):
             self.db.execute('ALTER TABLE bots ADD COLUMN deleting INTEGER NOT NULL DEFAULT 0')
+            self.db.execute('VACUUM')  # rows deleted before secure_delete was on are still in free pages
+        self._truncate_wal()
+
+    def _truncate_wal(self):
+        return not self.db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]
 
     def close(self):
         self.db.close()
@@ -79,15 +84,19 @@ class Control:
             return bool(row and row['deleting'])
 
     def finish_delete(self, bot):
-        """Forget the Bot. The catalog row goes last, so an interrupted delete resumes."""
+        """Forget the Bot. The catalog row goes last, after its text left the WAL, so an interrupted delete resumes."""
         with self.transaction() as db:
             if not db.execute('SELECT 1 FROM bots WHERE bot=? AND deleting', (bot,)).fetchone():
                 raise ValueError('not deleting')
-            for table in ('mail', 'orphans', 'alarms', 'bots'):
+            for table in ('mail', 'orphans', 'alarms'):
                 db.execute(f'DELETE FROM {table} WHERE bot=?', (bot,))
         with self.lock:
-            if self.db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
-                raise RuntimeError('control.db WAL still holds deleted rows')
+            if not self._truncate_wal():
+                raise RuntimeError('another reader keeps deleted rows in the control.db WAL')
+        with self.transaction() as db:
+            db.execute('DELETE FROM bots WHERE bot=? AND deleting', (bot,))
+        with self.lock:
+            self._truncate_wal()  # best effort: only the name and route remain, until the next start at the latest
 
     def catalog(self):
         with self.lock:

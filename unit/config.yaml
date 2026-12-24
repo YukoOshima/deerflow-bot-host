@@ -7,6 +7,7 @@ models:
     model: fixture
     use: bot:OfflineModel
 title: {enabled: false}
+auth: {local: {allow_registration: false}}
 memory: {enabled: true, manager_class: deermem, mode: tool}
 tool_groups:
   - name: file:read

@@ -8,7 +8,9 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Protocol
 
@@ -19,7 +21,7 @@ import model_proxy
 ROOT = Path(__file__).resolve().parent
 PLUGIN = ROOT / 'unit'
 SOURCE = ROOT / os.environ.get('DEERFLOW_RUNTIME', '.runtime') / 'backend'
-IMAGE = 'bot-gateway:64c63b1'
+HOST_FILES = ('.login', '.log', '.lock')
 
 
 class BotSandboxRuntime(Protocol):
@@ -33,7 +35,9 @@ class BotSandboxRuntime(Protocol):
 
 
 def exclusive(path):
-    handle = path.open('a')
+    """Lock a file. A unit can replace files in its root, so a link is refused instead of followed."""
+    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+    handle = os.fdopen(os.open(path, flags, 0o600), 'a')
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -42,20 +46,60 @@ def exclusive(path):
     return handle
 
 
+def place(path, text):
+    """Write a new file in a unit root, where the unit could have planted a link."""
+    path.unlink(missing_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'w') as file:
+        file.write(text)
+
+
+def remove_tree(root):
+    """Code in a cell can take the owner's permissions off its directories. Restore them first."""
+    pending = [root]
+    while pending:
+        path = pending.pop()
+        os.chmod(path, 0o700)
+        with os.scandir(path) as entries:
+            pending += [entry.path for entry in entries if entry.is_dir(follow_symlinks=False)]
+    shutil.rmtree(root)
+
+
 def checked(response):
     if not response.is_success:
         raise RuntimeError(f'{response.request.url}: {response.status_code} {response.text[:500]}')
     return response.json()
 
 
-def remove_containers(label, timeout=30):
-    """Remove by label until none is listed. Docker reports an error for a removal that already runs."""
+def docker(*args, check=True, timeout=60):
+    done = subprocess.run(['docker', *args], text=True, capture_output=True, timeout=timeout, check=False)
+    if check and done.returncode:
+        raise RuntimeError(f'docker {args[0]}: {done.stderr.strip()[:300]}')
+    return done.stdout.strip()
+
+
+def _until_absent(listing, remove, timeout):
+    """Docker reports an error for a removal that already runs, so only the listing counts."""
     deadline = time.monotonic() + timeout
-    while ids := subprocess.check_output(['docker', 'ps', '-aq', '--filter', 'label=' + label], text=True).split():
-        done = subprocess.run(['docker', 'rm', '-f', *ids], text=True, capture_output=True, check=False)
+    while ids := docker(*listing).split():
         if time.monotonic() > deadline:
-            raise RuntimeError(f'containers remain for {label}: {done.stderr.strip()[:200]}')
+            raise RuntimeError(f'docker {listing[0]}: {ids} remain')
+        remove(ids)
         time.sleep(.1)
+
+
+def remove_containers(label, timeout=30):
+    _until_absent(('ps', '-aq', '--filter', 'label=' + label), lambda ids: docker('rm', '-f', *ids, check=False), timeout)
+
+
+def remove_networks(label, timeout=30):
+    def remove(ids):
+        for network in ids:
+            attached = docker('network', 'inspect', '-f', '{{range $id, $_ := .Containers}}{{$id}} {{end}}', network, check=False)
+            for endpoint in attached.split():
+                docker('network', 'disconnect', '-f', network, endpoint, check=False)
+            docker('network', 'rm', network, check=False)
+
+    _until_absent(('network', 'ls', '-q', '--filter', 'label=' + label), remove, timeout)
 
 
 class ProcessRuntime:
@@ -65,14 +109,23 @@ class ProcessRuntime:
         self.root = root.resolve()
         self.lease = self.child = self.client = None
         self.boots = 0
+        self.log = self._beside('.log')
+
+    def _beside(self, suffix):
+        """A host file next to the unit root. The unit cannot reach it."""
+        return self.root.with_suffix(suffix)
+
+    def _hold(self):
+        if self.lease:
+            raise RuntimeError('already attached')
+        self.root.parent.mkdir(parents=True, exist_ok=True)  # a Bot can be deleted before its first boot
+        self.lease = exclusive(self._beside('.lock'))
 
     def provision(self):
         (self.root / 'db').mkdir(parents=True, exist_ok=True)
 
     def attach_volume(self):
-        if self.lease:
-            raise RuntimeError('already attached')
-        self.lease = exclusive(self.root / '.attached')
+        self._hold()
         try:
             with exclusive(self.root / '.writer'):
                 pass
@@ -106,20 +159,38 @@ class ProcessRuntime:
             port = sock.getsockname()[1]
         env = {'PATH': os.environ['PATH'], 'BOOT_PERMIT': secrets.token_hex(), 'BOT_SESSION': secrets.token_hex(),
                'DEER_FLOW_INTERNAL_AUTH_TOKEN': secrets.token_hex()}
-        (self.root / '.permit').write_text(env['BOOT_PERMIT'])
+        place(self.root / '.permit', env['BOOT_PERMIT'])
         if edits := self._brokered(env):
             config = (PLUGIN / 'config.yaml').read_text()
             for old, new in edits:
                 if config.count(old) != 1:
                     raise RuntimeError('unexpected unit config')
                 config = config.replace(old, new)
-            (self.root / 'unit.yaml').write_text(config)
+            place(self.root / 'unit.yaml', config)
             env['DEER_FLOW_CONFIG_PATH'] = self._config_path()
-        with (self.root / 'gateway.log').open('a') as log:
+        with self.log.open('a') as log:
             self.child = self._launch(env, port, log)
         self.boots += 1
         self.url = f'http://127.0.0.1:{port}'
         self.client = httpx.Client(base_url=self.url, timeout=60, trust_env=False)
+        with self._limit(120):
+            self._sign_in()
+        self.headers = {'x-boot': env['BOT_SESSION'], 'x-csrf-token': self.client.cookies['csrf_token']}
+        self.control = {'x-csrf-token': self.client.cookies['csrf_token'],
+                        'x-deerflow-internal-token': env['DEER_FLOW_INTERNAL_AUTH_TOKEN']}
+
+    @contextmanager
+    def _limit(self, seconds):
+        """End a Gateway that does not finish in time. httpx limits each read, not the whole call."""
+        timer = threading.Timer(seconds, self.kill)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+
+    def _sign_in(self):
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline and self.child.poll() is None:
             try:
@@ -129,8 +200,8 @@ class ProcessRuntime:
                 pass
             time.sleep(0.05)
         else:
-            raise RuntimeError(f'Gateway failed; see {self.root}/gateway.log')
-        login = self.root.with_suffix('.login')
+            raise RuntimeError(f'Gateway failed; see {self.log}')
+        login = self._beside('.login')
         if not login.exists():
             login.write_text(json.dumps({'email': f'{secrets.token_hex(8)}@example.com',
                                          'password': secrets.token_urlsafe(24) + 'aA9!'}))
@@ -138,22 +209,29 @@ class ProcessRuntime:
         response = self.client.post('/api/v1/auth/login/local', data={'username': credentials['email'],
                                                                        'password': credentials['password']})
         if response.status_code == 401:
-            response = self.client.post('/api/v1/auth/register', json=credentials)
+            # First boot. The host's account takes the only administrator claim, and registration is off,
+            # so no other client that reaches this Gateway can get an account.
+            response = self.client.post('/api/v1/auth/initialize', json=credentials)
         checked(response)
-        self.headers = {'x-boot': env['BOT_SESSION'], 'x-csrf-token': self.client.cookies['csrf_token']}
-        self.control = {'x-csrf-token': self.client.cookies['csrf_token'],
-                        'x-deerflow-internal-token': env['DEER_FLOW_INTERNAL_AUTH_TOKEN']}
+    def drain(self, timeout=40, grace=20):
+        """Stop native admission, then wait for Runs and memory. None: this DeerFlow has no drain API.
 
-    def drain(self, timeout=40):
-        """Stop native admission, then wait for Runs and memory. None: this DeerFlow has no drain API."""
-        response = self.client.post('/api/lifecycle/drain', headers=self.control)
-        if response.status_code == 404:
-            return None
-        checked(response)
-        response = self.client.post('/api/lifecycle/wait-drained', headers=self.control, json={'timeout': timeout})
-        if response.status_code not in (200, 503, 504):
-            checked(response)
-        return response.json()['outcome']
+        Never raises: the caller stops the unit after every outcome.
+        """
+        if self.status() != 'running':
+            return 'exited'
+        try:
+            with self._limit(timeout + grace):
+                response = self.client.post('/api/lifecycle/drain', headers=self.control)
+                if response.status_code == 404:
+                    return None
+                checked(response)
+                response = self.client.post('/api/lifecycle/wait-drained', headers=self.control, json={'timeout': timeout})
+                if response.status_code not in (200, 503, 504):
+                    checked(response)
+                return response.json()['outcome']
+        except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError) as error:
+            return f'failed: {type(error).__name__}'
 
     def status(self):
         if not self.child:
@@ -168,9 +246,13 @@ class ProcessRuntime:
 
     def pause(self):
         if self.child:
-            if self.status() == 'running':
-                self._stop()
-            self.child.wait(timeout=60)
+            try:
+                if self.status() == 'running':
+                    self._stop()
+                self.child.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                self.kill()
+                self.child.wait(timeout=10)
             self.child = None
             self.client.close()
         if proxy := model_proxy.shared():
@@ -188,7 +270,7 @@ class ProcessRuntime:
         """End a Gateway that an earlier host process left behind."""
         writer = self.root / '.writer'
         deadline = time.monotonic() + 10
-        while writer.exists():
+        while writer.is_file() and not writer.is_symlink():
             try:
                 exclusive(writer).close()
                 return
@@ -203,16 +285,18 @@ class ProcessRuntime:
         """Remove the unit without starting it, whether it runs, is stopped or lost its host."""
         self.pause()
         self._evict()
-        if self.root.exists():
-            self.attach_volume()
-            try:
-                shutil.rmtree(self.root)
-            finally:
-                self.pause()
-        self.root.with_suffix('.login').unlink(missing_ok=True)
+        self._hold()
+        try:
+            if self.root.exists():
+                remove_tree(self.root)
+        finally:
+            self.lease.close()
+            self.lease = None
+        for suffix in HOST_FILES:
+            self._beside(suffix).unlink(missing_ok=True)
 
     def residue(self):
-        return [str(path) for path in (self.root, self.root.with_suffix('.login')) if path.exists()]
+        return [str(path) for path in (self.root, *map(self._beside, HOST_FILES)) if path.exists()]
 
     def rss_mib(self):
         return int(subprocess.check_output(['ps', '-o', 'rss=', '-p', str(self.child.pid)])) / 1024
@@ -228,49 +312,61 @@ class DockerRuntime(ProcessRuntime):
     def label(self):
         return 'bot.gateway=' + hashlib.sha256(os.fsencode(self.root)).hexdigest()
 
+    @property
+    def network(self):
+        return 'bot-unit-net-' + self.label.partition('=')[2][:20]
+
     def _evict(self):
         remove_containers(self.label)
+        remove_networks(self.label)
 
     def kill(self):
-        self._evict()
+        remove_containers(self.label)
+
+    def pause(self):
+        super().pause()
+        remove_networks(self.label)
 
     def residue(self):
-        return super().residue() + subprocess.check_output(
-            ['docker', 'ps', '-aq', '--filter', 'label=' + self.label], text=True).split()
+        label = 'label=' + self.label
+        return super().residue() + docker('ps', '-aq', '--filter', label).split() + docker('network', 'ls', '-q', '--filter', label).split()
 
     def confirm_exit(self):
         super().confirm_exit()
-        if subprocess.check_output(['docker', 'ps', '-q', '--filter', f'name=^/{self.name}$']):
+        if docker('ps', '-q', '--filter', f'name=^/{self.name}$'):
             raise RuntimeError('Gateway container still running')
 
     def _launch(self, env, port, log):
         self.name = 'bot-unit-' + secrets.token_hex(8)
+        image = 'bot-gateway:' + (SOURCE.parent / 'revision').read_text()[:7]  # built by setup.sh from this snapshot
+        remove_networks(self.label)
+        docker('network', 'create', '--label', self.label, self.network)  # units do not share a bridge
         return subprocess.Popen([
-            'docker', 'run', '--rm', '--name', self.name,
-            '--label', self.label, '--read-only', '--tmpfs', '/tmp',
+            'docker', 'run', '--rm', '--name', self.name, '--network', self.network,
+            '--label', self.label, '--read-only', '--tmpfs', '/tmp', '--memory=2g', '--cpus=2', '--pids-limit=512',
             '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user', f'{os.getuid()}:{os.getgid()}',
             '-p', f'127.0.0.1:{port}:8001', '-v', f'{self.root}:/unit', '-v', f'{PLUGIN}:/plugin:ro',
-            *(part for name in env if name != 'PATH' for part in ('-e', name)), IMAGE, 'container', '8001',
+            *(part for name in env if name != 'PATH' for part in ('-e', name)), image, 'container', '8001',
         ], env={**os.environ, **env}, stdout=log, stderr=log, start_new_session=True)
 
     def _stop(self):
-        subprocess.run(['docker', 'stop', '-t', '55', self.name], check=True, stdout=subprocess.DEVNULL)
+        docker('stop', '-t', '55', self.name, check=False, timeout=90)  # pause() confirms the exit
 
     def rss_mib(self):
-        status = subprocess.check_output(['docker', 'exec', self.name, 'cat', '/proc/1/status'], text=True)
+        status = docker('exec', self.name, 'cat', '/proc/1/status')
         return int(status.split('VmRSS:')[1].split()[0]) / 1024
 
 
 class CellRuntime(DockerRuntime):
     """A Docker unit whose native tools run in per-thread AIO sandbox containers outside it."""
 
-    broker = None
+    @property
+    def broker(self):
+        import cells
+
+        return cells.shared()
 
     def _brokered(self, env):
-        from cells import Broker
-
-        cls = type(self)
-        cls.broker = cls.broker or Broker()
         env.update(CELL_KEY=self.broker.admit(self.root), CELL_URL=self.broker.url)
         return (*super()._brokered(env), *CELL_CONFIG)
 
@@ -279,12 +375,11 @@ class CellRuntime(DockerRuntime):
 
         super().resume()
         # Joined after start: the Gateway already listens on its first interface only.
-        subprocess.run(['docker', 'network', 'connect', network(self.root), self.name], check=True)
+        docker('network', 'connect', network(self.root), self.name)
 
     def pause(self):
         super().pause()
-        if self.broker:
-            self.broker.revoke(self.root)
+        self.broker.revoke(self.root)
 
     def _evict(self):
         from cells import close_unit

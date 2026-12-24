@@ -61,10 +61,10 @@ def test_rejects_other_models_routes_and_bodies(proxy, provider):
             'POST', f'http://127.0.0.1:{proxy.port}', headers={'Authorization': f'Bearer {key}'}, json={'model': 'model-a'},
             extensions={'target': path.encode()}))
         assert response.status_code == 404, path
-    for content in (b'[]', b'{', b'{}'):
+    for content, status in ((b'["model"]', 400), (b'{', 400), (b'[' * 100_000, 400), (b'{}', 403)):
         response = httpx.post(f'http://127.0.0.1:{proxy.port}/v1/chat/completions', content=content, trust_env=False,
                               headers={'Authorization': f'Bearer {key}'})
-        assert response.status_code == 400
+        assert response.status_code == status
     assert not provider.seen
 
 
@@ -90,6 +90,38 @@ def test_a_cut_provider_stream_is_not_a_complete_reply(proxy, provider):
     provider.cut = True
     with pytest.raises(httpx.RemoteProtocolError):
         ask(proxy, proxy.admit(UNIT), stream=True)
+
+
+@pytest.mark.parametrize('extra', ['"Model": "model-b"', '"MODEL": "model-a"', '"\\u004dodel": "model-b"'])
+def test_a_second_model_key_is_refused(proxy, provider, extra):
+    body = '{"model": "model-a", "messages": [], ' + extra + '}'
+    response = httpx.post(f'http://127.0.0.1:{proxy.port}/v1/chat/completions', content=body, trust_env=False,
+                          headers={'Authorization': 'Bearer ' + proxy.admit(UNIT)})
+    assert response.status_code == 403 and not provider.seen
+
+
+def test_the_provider_gets_one_model_key_for_duplicates(proxy, provider):
+    body = b'{"model": "model-b", "messages": [{"role": "user", "content": "h\\u00e9"}], "model": "model-a"}'
+    response = httpx.post(f'http://127.0.0.1:{proxy.port}/v1/chat/completions', content=body, trust_env=False,
+                          headers={'Authorization': 'Bearer ' + proxy.admit(UNIT)})
+    assert response.status_code == 200 and provider.raw[-1].count(b'"model"') == 1
+    assert provider.seen[-1][2]['messages'][0]['content'] == 'h\u00e9'
+
+
+def test_one_unit_cannot_use_up_the_proxy(proxy, provider):
+    provider.gate.clear()
+    greedy, other = proxy.admit(UNIT), proxy.admit(Path('/units/crane'))
+    url, body = f'http://127.0.0.1:{proxy.port}/v1/chat/completions', {'model': 'model-a', 'stream': True, 'messages': [{'role': 'user', 'content': 'hi'}]}
+    with httpx.Client(trust_env=False, limits=httpx.Limits(max_connections=None)) as client:
+        held = [client.send(client.build_request('POST', url, json=body, headers={'Authorization': 'Bearer ' + greedy}), stream=True)
+                for _ in range(model_proxy.CONCURRENT)]
+        assert all(response.status_code == 200 for response in held)
+        assert ask(proxy, greedy).status_code == 429
+        assert ask(proxy, other).status_code == 200
+        proxy.revoke(UNIT)  # ends the open streams, not only new requests
+        with pytest.raises((httpx.RemoteProtocolError, httpx.ReadError)):
+            held[0].read()
+        provider.gate.set()
 
 
 def test_configuration(monkeypatch, provider):

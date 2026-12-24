@@ -26,7 +26,8 @@ def main():
         host = sys.argv[1]
         if host == 'container':  # the published interface, never a cell network joined later
             host = socket.gethostbyname(socket.gethostname())
-        os.execv(sys.executable, [sys.executable, '-m', 'uvicorn', 'app.gateway.app:app',
+        # -P: the working directory is writable for the unit and must not provide modules.
+        os.execv(sys.executable, [sys.executable, '-P', '-m', 'uvicorn', 'app.gateway.app:app',
                                   '--workers', '1', '--host', host, '--port', sys.argv[2]])
 
 
