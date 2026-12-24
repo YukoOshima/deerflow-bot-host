@@ -42,8 +42,19 @@ class Pump(threading.Thread):
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             print(f'{self.bot}: kill failed, the pump still stops the unit: {error}', flush=True)
 
+    def before_send(self, child, event):
+        pass
+
     def after_create(self, child, event, run_id):
         pass
+
+    @staticmethod
+    def _tell(child, line):
+        """Write a line to the consumer. One that ended reads nothing, and its exit code decides what follows."""
+        try:
+            os.write(child.stdin.fileno(), line.encode() + b'\n')
+        except BrokenPipeError:
+            pass
 
     def before_stop(self):
         pass
@@ -54,14 +65,15 @@ class Pump(threading.Thread):
                'event': {'thread': 'bot-' + self.bot, **{key: event[key] for key in ('bot', 'seq', 'text', 'run_id', 'attempt')}}}
         with subprocess.Popen([sys.executable, ROOT / 'consumer.py'], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True, env={'PATH': os.environ['PATH']}) as child:
-            print(json.dumps(job), file=child.stdin, flush=True)
+            self.before_send(child, event)
+            self._tell(child, json.dumps(job))
             first = child.stdout.readline()
             if first:
                 run_id = json.loads(first)['run_id']
                 self.after_create(child, event, run_id)
                 if child.poll() is None:
                     self.store.record_import(self.bot, event['seq'], run_id, event['attempt'])
-                    print('imported', file=child.stdin, flush=True)
+                    self._tell(child, 'imported')
             reply = child.stdout.readline()
             code = child.wait()
             if code == -signal.SIGKILL:
@@ -150,7 +162,8 @@ class Pump(threading.Thread):
 
 class Host:
     def __init__(self, root, backend='process', idle=10, pump=Pump):
-        self.root, self.backend, self.idle, self.pump = root, BACKENDS[backend], idle, pump
+        # A name, or for a drill a runtime class. It is set before the first tick, which starts the units of a restart.
+        self.root, self.backend, self.idle, self.pump = root, BACKENDS.get(backend, backend), idle, pump
         # Before the first pump: all units share these, and bad settings must stop the host.
         model_proxy.shared()
         if issubclass(self.backend, CellRuntime):

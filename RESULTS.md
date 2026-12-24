@@ -481,3 +481,25 @@ Boundary:
 - A write belongs to the turn that is open when the broker handles it. See the limits in the README.
 - A container whose client ended is stopped without a call of the drain API, because the host reads the state of a unit from the client.
 
+### Kills before admission and at the first sign-in, and a wake by alarm (2026-12-24)
+
+`cuts.py` on the process and Docker backends, DeerFlow `64c63b17d`, fixture model. Three cuts that gates 2 and 4 of #9332 name and the drills above did not make, and one that only Docker has.
+
+| Cut | Result |
+| --- | --- |
+| P: `SIGKILL` of the consumer before it has read its job, so no admission request left | Both backends: a second consumer sends attempt 1. One Run, one reply. |
+| S: `SIGKILL` of the Gateway at the first sign-in, before the request that creates the account of the host | Both backends: the Bot is `blocked` with the message queued (`tail=1`, `imported=0`). After a host restart: one Run, one reply. |
+| S: the same after that request succeeded. The drill then discards the answer, kills the Gateway and raises a connection error | Both backends: the same. The host signs in with the credentials that it stored before the first request. |
+| W: a one-shot alarm, with the unit stopped and the host restarted before it is due | Both backends: the alarm stays in `control.db`, fires when due, and wakes the unit. The reply has the memory fact and the file of the first turn. Two Runs. |
+| L: `SIGKILL` of the `docker run` client while its container runs | Docker: the container stays up. The idle stop stops and removes it, and the next message wakes a new container. |
+
+Cut P first failed. The host wrote the job into the pipe of the dead consumer, got `BrokenPipeError`, and the Bot was `blocked` for a consumer that should only be replayed. The pump now leaves the outcome to the exit code of the consumer; two offline tests cover the two lines that the host writes to it.
+
+Boundary:
+
+- "One Run" holds for these cuts, for a consumer kill after admission (C) and for K3. A Gateway that is killed during a Run (K0-K2) leaves the interrupted Run as `error` and gets a second Run under the next attempt key, as recorded under K0-K3.
+- After cut S the host does not start the unit again by itself. A unit that fails to start holds its queue until an operator restarts the host.
+- Each alarm wakes the unit once, and several can be pending. There are no recurring rules. An alarm that falls due while the host is down was not drilled.
+- Gate 2 also names a message from the Web that follows one from IM. The ledger has the sources `im` and `alarm` only, and the hosted page joins a Run without submitting one, so that order is not tested.
+- Gate 4 also asks that a delete leaves no object-storage versions and no events in classic Threads. This prototype has no object storage and runs no classic Gateway, so neither is checked.
+
