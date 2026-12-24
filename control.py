@@ -50,6 +50,9 @@ class Control:
         if not any(row['name'] == 'deleting' for row in self.db.execute('PRAGMA table_info(bots)')):
             self.db.execute('ALTER TABLE bots ADD COLUMN deleting INTEGER NOT NULL DEFAULT 0')
             self.db.execute('VACUUM')  # rows deleted before secure_delete was on are still in free pages
+        if not any(row['name'] == 'sent' for row in self.db.execute('PRAGMA table_info(mail)')):
+            self.db.execute('ALTER TABLE mail ADD COLUMN sent TEXT')  # the provider's message ID
+            self.db.execute('ALTER TABLE mail ADD COLUMN sent_try REAL')  # start of a send that may have arrived
         self._truncate_wal()
 
     def _truncate_wal(self):
@@ -118,13 +121,13 @@ class Control:
                    (bot, seq, source, event_id, text))
         return seq
 
-    def accept(self, route, event_id, text):
+    def accept(self, route, event_id, text, source='im'):
         with self.transaction() as db:
             row = db.execute('SELECT bot FROM bots WHERE route=? AND NOT deleting', (route,)).fetchone()
             if not row:
                 raise ValueError('unknown route')
             bot = row['bot']
-            seq = self._accept(db, bot, 'im', event_id, text)
+            seq = self._accept(db, bot, source, event_id, text)
         return {'bot': bot, 'seq': seq}
 
     def schedule(self, bot, event_id, due, text):
@@ -196,3 +199,30 @@ class Control:
             return Delivery('accepted', f'local:{bot}:{seq}')
         except sqlite3.Error:
             return Delivery('unknown')
+
+    def outbox(self, prefix):
+        """The oldest committed reply of each Bot on an external route that has no provider receipt yet."""
+        with self.lock:
+            return [dict(row) for row in self.db.execute('''SELECT bot,route,min(seq) AS seq,run_id,reply,sent_try
+                FROM bots JOIN mail USING(bot) WHERE NOT deleting AND substr(route,1,?)=?
+                AND reply IS NOT NULL AND sent IS NULL GROUP BY bot''', (len(prefix), prefix))]
+
+    def claim_send(self, bot, seq, now):
+        """Record the start of a send before the request leaves. None: the Bot is fenced or the reply has a receipt."""
+        with self.transaction() as db:
+            row = db.execute('''SELECT sent_try FROM bots JOIN mail USING(bot)
+                WHERE bot=? AND seq=? AND reply IS NOT NULL AND sent IS NULL AND NOT deleting''', (bot, seq)).fetchone()
+            if not row:
+                return None
+            if row['sent_try'] is None:
+                db.execute('UPDATE mail SET sent_try=? WHERE bot=? AND seq=?', (now, bot, seq))
+            return row['sent_try'] or now
+
+    def settle_send(self, bot, seq, provider_id=None):
+        """Store the provider receipt, or forget a send that the provider refused."""
+        change = 'sent=?' if provider_id else 'sent_try=?'
+        with self.transaction() as db:
+            done = db.execute(f'UPDATE mail SET {change} WHERE bot=? AND seq=? AND reply IS NOT NULL AND sent IS NULL',
+                              (provider_id, bot, seq))
+            if done.rowcount != 1:
+                raise ValueError('no reply waits for a receipt')

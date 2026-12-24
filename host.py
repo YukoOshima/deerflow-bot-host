@@ -15,6 +15,7 @@ from pathlib import Path
 import httpx
 
 import cells
+import feishu
 import model_proxy
 from control import Control
 from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
@@ -148,13 +149,15 @@ class Pump(threading.Thread):
 
 
 class Host:
-    def __init__(self, root, backend='process', idle=10, pump=Pump):
+    def __init__(self, root, backend='process', idle=10, pump=Pump, channel=None):
+        """`channel` holds the Feishu app settings. Only `serve` reads them from the environment."""
         self.root, self.backend, self.idle, self.pump = root, BACKENDS[backend], idle, pump
         # Before the first pump: all units share these, and bad settings must stop the host.
         model_proxy.shared()
         if issubclass(self.backend, CellRuntime):
             cells.shared()
         self.store = Control(root)
+        self.channel = feishu.Feishu(self.store, *channel) if channel else None
         self.pumps = {}
         self.tick()
 
@@ -178,6 +181,8 @@ class Host:
             worker.shutdown.set()
         for worker in self.pumps.values():
             worker.join()
+        if self.channel:
+            self.channel.close()
         self.store.close()
 
     def execute(self, command, *args):
@@ -204,11 +209,17 @@ class Host:
                 return {'deleting': bot}
             case 'receipt', (bot, seq):
                 return self.store.receipt(bot, int(seq))
+            case 'outbound', (bot, seq, 'sent' | 'retry' as decision):
+                self.store.settle_send(bot, int(seq), 'operator' if decision == 'sent' else None)
+                if self.channel:
+                    self.channel.retry.pop(bot, None)
+                return {'bot': bot, 'seq': int(seq), 'outbound': decision}
             case 'status', ():
-                return [dict(row, phase=pump.phase, error=pump.error, drained=pump.drained)
+                waiting = self.channel.errors if self.channel else {}
+                return [dict(row, phase=pump.phase, error=pump.error, drained=pump.drained, outbound=waiting.get(row['bot']))
                         for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected register, send, alarm, receipt, status or delete; see README')
+                raise ValueError('expected register, send, alarm, receipt, outbound, status or delete; see README')
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -236,7 +247,7 @@ def main():
     args = parser.parse_args()
     path = str(args.root / 'control.sock')
     if args.command == ['serve']:
-        host = Host(args.root, args.backend, args.idle)
+        host = Host(args.root, args.backend, args.idle, channel=feishu.credentials())
         try:
             Path(path).unlink(missing_ok=True)
             with Server(path, Handler) as server:

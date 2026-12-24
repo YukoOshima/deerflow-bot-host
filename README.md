@@ -84,7 +84,45 @@ export BOT_MODEL_API_KEY="$(cat /path/to/key-file)"   # keep the key out of this
 
 The host removes the key from its own environment at the first start of a unit. `remember` and `recall` are commands of the fixture model only.
 
-`--root .state-other` selects a different instance; put it before every command including `serve`. Use a short path for Unix sockets. Register only once per root; restart with the same backend. `remember` is a first-write demo command: on existing notes the native read-before-write guard can reject replacement. Other plain text is echoed. There is no real chat integration. Stop before removing a disposable state directory, which also contains local access credentials and logs.
+`--root .state-other` selects a different instance; put it before every command including `serve`. Use a short path for Unix sockets. Register only once per root; restart with the same backend. `remember` is a first-write demo command: on existing notes the native read-before-write guard can reject replacement. Other plain text is echoed. Feishu is the only chat integration, and it is optional. Stop before removing a disposable state directory, which also contains local access credentials and logs.
+
+## Feishu
+
+The host connects to Feishu; a unit never does. A private chat between one person and the app is one route, `feishu:<chat_id>`. Use an app that serves only this host.
+
+1. In the Feishu developer console create a custom app and enable its bot.
+2. Grant the permissions to read private messages sent to the bot (`im:message.p2p_msg:readonly`) and to send messages as the bot (`im:message:send_as_bot`).
+3. Under event subscriptions choose the long connection and add `im.message.receive_v1`. The host must be running when you save this.
+4. Publish a version of the app.
+
+```sh
+export FEISHU_APP_ID=cli_xxx
+export FEISHU_APP_SECRET="$(cat /path/to/secret-file)"   # keep the secret out of this repository
+.venv/bin/python host.py --backend cells serve
+```
+
+Send the bot a private message. Nobody owns that chat yet, so the host drops the message and prints `feishu: dropped om_… on feishu:oc_…: unknown route`. Register a Bot on that route and write again:
+
+```sh
+bot register heron feishu:oc_xxx
+bot status               # outbound is null when no reply waits
+```
+
+`FEISHU_DOMAIN=https://open.larksuite.com` selects Lark. The host removes the secret from its environment at start. Only `serve` reads these variables; the tests and drills never connect to Feishu. The log line does not contain the message text.
+
+**Inbound.** The host acknowledges an event only after `control.db` committed it. If the commit fails or the host is stopping, Feishu sends the event again, and the message ID deduplicates it. Group chats, messages from apps and non-text messages are dropped without an answer.
+
+**Outbound.** A reply is committed first and sent afterwards, one request at a time per Bot in sequence order. An alarm on a Feishu route is answered in the same chat. Every request for one reply carries the same send ID, and Feishu keeps at most one message per send ID for one hour. The host records the start of a send before the request leaves:
+
+- Feishu refused the request, or the connection was never made: the host retries with a delay that grows to 60 seconds. `status` shows the reason.
+- The outcome is unknown (timeout, HTTP 5xx, host crash): the host repeats the request for 50 minutes. After that it holds the reply, because a repeat could arrive twice. Later replies of that Bot wait behind it.
+
+```sh
+bot outbound heron 3 retry   # send it again; accept a possible duplicate
+bot outbound heron 3 sent    # treat it as delivered and continue
+```
+
+A reply above 100 KB is cut. `delete` stops replies in the same transaction that fences the Bot; a request already on the wire can still arrive, and messages that Feishu stores are not removed. Tested offline against a stand-in for the Feishu API and with the SDK's event dispatcher. The channel has not run against the real service yet.
 
 ## Ownership and recovery
 
@@ -105,9 +143,10 @@ The host removes the key from its own environment at the first start of a unit. 
 | `model.py`, `fake_provider.py` | A full turn through that proxy against a local OpenAI-compatible provider. |
 | `delete.py` | Deletion of a running, stopped and orphaned Bot next to one that must survive. |
 | `drain.py` | The S3 drain API in the idle path, against a DeerFlow revision that has it. |
+| `feishu.py`, `test_feishu.py` | Feishu long connection for inbound events and the outbox for replies; the host holds the app secret. |
 
 ```text
-.state*/control.db                         host only; mail and local replies
+.state*/control.db                         host only; mail, replies and send receipts
 .state*/units/<bot>.login                  generated local Gateway login, outside mount
 .state*/units/<bot>.log                    native startup, run and shutdown diagnostics, outside mount
 .state*/units/<bot>.lock                   host attachment lock, outside mount
@@ -117,8 +156,8 @@ The host removes the key from its own environment at the first start of a unit. 
 
 The host returns ingress ACK only **after** `BEGIN IMMEDIATE` commits the new tail and envelope together. `(bot, source, event_id)` deduplicates upstream retries. Expired alarms enter through the same helper in the transaction deleting the due pointer. An alarm is scheduled work, not a turn until it fires. Admission uses `require_agent_runs(request).for_plugin('bot-unit')`, stable thread `bot-<bot>`, and key `<bot>/<seq>/<attempt>` starting at 1. Upgraded rows use attempt 0 for the legacy `<bot>/<seq>` key, even if import never committed; it counts as the first attempt. The host registers the first account of a unit, which is its administrator, and registration is off. No auth-disabled mode. Units from before 2026-12-24 have an open administrator claim: delete and register those Bots again. Readiness is polled, not guessed from a fixed delay.
 
-The only dispatch candidate is `ack+1`. `imported` means at least one Run ID was durably correlated; `ack` means a successful response and simulated provider receipt committed. A crash before import replays `start`, after import it polls the stored ID. The consumer reads **Run-specific** messages, not the latest mutable thread state. `send_once` checks success, current Run, original route and immutable reply; it returns `accepted(provider_id)`, `rejected_before_send` or `unknown`. SQLite is the local provider, so reply and ACK are atomic. No external exactly-once claim.
+The only dispatch candidate is `ack+1`. `imported` means at least one Run ID was durably correlated; `ack` means a successful response and simulated provider receipt committed. A crash before import replays `start`, after import it polls the stored ID. The consumer reads **Run-specific** messages, not the latest mutable thread state. `send_once` checks success, current Run, original route and immutable reply; it returns `accepted(provider_id)`, `rejected_before_send` or `unknown`. SQLite is the local provider, so reply and ACK are atomic. On a Feishu route the reply then waits in the outbox, and `sent` in the receipt holds the Feishu message ID. No external exactly-once claim.
 
 One consumer SIGKILL or transport failure with confirmed Gateway exit gets one replay of the **same** attempt. Only `error/orphan_recovered` permits a fresh attempt: `control.db` archives the old ID in `orphans`, increments `mail.attempt` and clears its current ID atomically. Three attempts total. Exhaustion, ambiguous failures and other terminal errors hold the queue in `blocked`; restarting does not reset the budget. Inspect `status`, `receipt` and the unit's `.log` before operator reconciliation and service restart. Never infer failure from a timeout alone.
 
-Idle means no more managed work. The host closes its own dispatch path, calls the DeerFlow drain API when the revision has one, stops the unit gracefully, waits for exit, then rechecks the durable queue. Arrivals during drain are never sent to the closing Gateway. Without the drain API the host cannot assert global quiescence; `status` then shows `drained: null`. The CLI does not expose the browser or cell probes. No snapshots, HA or autonomous host-loss recovery. The model key is the only external credential. Mail and replies are retained locally in plaintext. `delete` first fences the Bot in one `control.db` transaction: no ingress, alarm, dispatch or reply follows. It then ends the Gateway, removes the volume and login, checks for leftovers, and removes the catalog row last. An interrupted delete resumes at the next start. It does not cover backups, or data that a model provider keeps. Do not manually replace an unreachable writer.
+Idle means no more managed work. The host closes its own dispatch path, calls the DeerFlow drain API when the revision has one, stops the unit gracefully, waits for exit, then rechecks the durable queue. Arrivals during drain are never sent to the closing Gateway. Without the drain API the host cannot assert global quiescence; `status` then shows `drained: null`. The CLI does not expose the browser or cell probes. No snapshots, HA or autonomous host-loss recovery. The model key and the Feishu app secret are the only external credentials, and both stay in the host process. Mail and replies are retained locally in plaintext. `delete` first fences the Bot in one `control.db` transaction: no ingress, alarm, dispatch or reply follows. It then ends the Gateway, removes the volume and login, checks for leftovers, and removes the catalog row last. An interrupted delete resumes at the next start. It does not cover backups, or data that a model provider keeps. Do not manually replace an unreachable writer.
