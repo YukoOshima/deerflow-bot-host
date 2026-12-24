@@ -1,6 +1,7 @@
 """One delivery attempt. No control.db or unit filesystem access required."""
 import json
 import os
+import signal
 import time
 
 import httpx
@@ -39,6 +40,7 @@ def deliver(job):
 
 
 if __name__ == '__main__':
+    signal.alarm(150)  # a unit that answers byte by byte must not hold the pump
     try:
         print(json.dumps(deliver(json.loads(input()))), flush=True)
     except httpx.TransportError:

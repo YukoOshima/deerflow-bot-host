@@ -13,13 +13,25 @@ import model_proxy
 from fake_provider import FakeProvider
 from fixtures import until
 from host import BACKENDS, Host
+from runtime import checked
+
+
+def passive(backend):
+    """Memory in middleware mode: the extraction of a finished turn waits until the unit stops."""
+    class Passive(BACKENDS[backend]):
+        def _brokered(self, env):
+            edit = ('mode: tool', 'mode: middleware, backend_config: {debounce_seconds: 300, token_counting: char}')
+            return (*super()._brokered(env), edit)
+
+    return Passive
 
 
 def drill(backend):
     root = Path(tempfile.mkdtemp(prefix='.state-model-', dir='.')).resolve()
     provider, secret, value = FakeProvider(), 'provider-' + secrets.token_hex(16), secrets.token_hex(6)
     os.environ.update(BOT_MODEL_API_KEY=secret, BOT_MODEL_BASE_URL=provider.url, BOT_MODEL='model-a')
-    host = Host(root, backend, idle=1)
+    host = Host(root, backend, idle=3)
+    host.backend = passive(backend)
     try:
         host.execute('register', 'heron', 'chat')
         worker = host.pumps['heron']
@@ -42,18 +54,23 @@ def drill(backend):
             environment += subprocess.check_output(['docker', 'exec', unit.name, 'cat', '/proc/1/environ'], text=True)
         assert key in environment and secret not in environment
         until(lambda: worker.phase == 'stopped', timeout=60)
+        extraction, = provider.seen[2:]
+        assert 'newFacts' in json.dumps(extraction[2]) and extraction[1]['Authorization'] == 'Bearer ' + secret
+        print('stop: the pending memory extraction still reached the provider')
         assert not [path for path in root.rglob('*') if path.is_file() and secret.encode() in path.read_bytes()]
         print('provider key: absent from the unit environment and from every state file')
 
         body = {'model': 'model-a', 'messages': [{'role': 'user', 'content': 'hi'}]}
         late = httpx.post(f'http://127.0.0.1:{proxy.port}/v1/chat/completions', json=body, trust_env=False,
                           headers={'Authorization': 'Bearer ' + key})
-        assert late.status_code == 401 and len(provider.seen) == 2
+        assert late.status_code == 401 and len(provider.seen) == 3
         print('unit key: refused after the stop')
         host.execute('send', 'chat', '2', 'again')
         until(lambda: worker.error or host.store.receipt('heron', 2)['reply'], timeout=90)
-        assert worker.error is None and key not in proxy.units and len(provider.seen) == 3
-        assert value in json.dumps(provider.seen[2][2]['messages'])
+        assert worker.error is None and key not in proxy.units and len(provider.seen) == 4
+        assert value in json.dumps(provider.seen[3][2]['messages'])
+        facts = [fact['content'] for fact in checked(worker.runtime.client.get('/api/memory'))['facts']]
+        assert facts == ['User prefers cedar']
         print('PASS', backend, 'woke with a new key and its history')
     finally:
         host.close()
