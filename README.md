@@ -28,6 +28,7 @@ CELL_TESTS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test
 .venv/bin/python -u model.py process  # also docker, cells: a real model client, no provider key in the unit
 .venv/bin/python -u delete.py process # also docker, cells: delete a running, stopped and orphaned Bot
 .venv/bin/python -u outbound.py process  # also docker: external writes, and a host killed during a request
+# durable.py and drain.py need another DeerFlow revision; see below
 git -C "$DEERFLOW_SRC" status --porcelain=v1
 ```
 
@@ -41,6 +42,14 @@ The drain drill needs the revision of [DeerFlow #9463](https://github.com/byteda
 git -C "$DEERFLOW_SRC" fetch https://github.com/bytedance/deer-flow pull/9463/head
 DEERFLOW_RUNTIME=.runtime-s3 DEERFLOW_REV=7ea1e916db2381fc8b7692efe7d10b538df2ea95 sh setup.sh
 DEERFLOW_RUNTIME=.runtime-s3 .venv/bin/python -u drain.py
+```
+
+The SQLite level of the unit database needs DeerFlow `86e042760` or later, where `database.sqlite_synchronous` exists:
+
+```sh
+git -C "$DEERFLOW_SRC" fetch https://github.com/bytedance/deer-flow main
+DEERFLOW_RUNTIME=.runtime-s2 DEERFLOW_REV=1dc8be3cea662c9aac49c83aaa126b036cd26068 sh setup.sh docker   # omit docker for process only
+DEERFLOW_RUNTIME=.runtime-s2 .venv/bin/python -u durable.py process   # also docker
 ```
 
 The extra probes are independent of A–D. S4 was measured on `41e7a836c` and not rerun on the current default. `setup-browser.sh` builds the frontend of the revision that `setup.sh` extracted. For S4 run `setup.sh` first, leave `NEXT_PUBLIC_BACKEND_BASE_URL` and `NEXT_PUBLIC_LANGGRAPH_BASE_URL` unset and allow loopback on `127.0.0.1` and `localhost`. The build uses the pinned frontend lockfile (including Playwright, SDK and esbuild) and archived examples needed for type checking. Browser logs contain synthetic IDs and paths, not cookies, query strings, credentials or response bodies. Keep `.state-*` private. S5 needs non-root Docker access, the `bot-gateway` image from `sh setup.sh docker`, and the AIO sandbox image. Only run the supplied isolation sample; this is not a production sandbox.
@@ -137,6 +146,7 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 | `delete.py` | Deletion of a running, stopped and orphaned Bot next to one that must survive. |
 | `drain.py` | The S3 drain API in the idle path, against a DeerFlow revision that has it. |
 | `sentinel.py`, `test_sentinel.py`, `outbound.py` | Host-side broker for external writes with a per-resource fence, its offline tests and the drill with a real Gateway. |
+| `durable.py` | The journal mode and synchronous level of four writer connections of a unit database (one of each pool, the checkpointer and the Store), with and without the setting. |
 
 ```text
 .state*/control.db                         host only; mail, local replies, grants and external writes
@@ -148,6 +158,8 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 ```
 
 The host returns ingress ACK only **after** `BEGIN IMMEDIATE` commits the new tail and envelope together. `(bot, source, event_id)` deduplicates upstream retries. Expired alarms enter through the same helper in the transaction deleting the due pointer. An alarm is scheduled work, not a turn until it fires. Admission uses `require_agent_runs(request).for_plugin('bot-unit')`, stable thread `bot-<bot>`, and key `<bot>/<seq>/<attempt>` starting at 1. Upgraded rows use attempt 0 for the legacy `<bot>/<seq>` key, even if import never committed; it counts as the first attempt. The host registers the first account of a unit, which is its administrator, and registration is off. No auth-disabled mode. Units from before 2026-12-24 have an open administrator claim: delete and register those Bots again. Readiness is polled, not guessed from a fixed delay.
+
+The unit config sets `database.sqlite_synchronous: full`. A DeerFlow that has the setting applies it to each connection that writes `deerflow.db` when the connection opens, reads it back, and fails that open when the connection reports another level or no WAL. For the connections that open during startup this means that the Gateway does not start. A DeerFlow before `86e042760` ignores the key without an error, which includes the default snapshot. So after every boot the host asks the unit for the level of its writer connections, and `status` shows the answer under `sqlite`: `wal/full` for each of them when the setting is in effect, `wal/normal` for the application tables when it is not. The value is `null` while no unit runs, until the unit of the current boot has answered, and when it gives no usable answer; the read runs beside the pump and holds up no turn. The answer comes from the unit, so it shows a configuration and is no protection against a hostile unit. The level covers Runs, their events, checkpoints, Store rows and the other application tables. DeerMem keeps facts in files, and the workspace is files too.
 
 The only dispatch candidate is `ack+1`. `imported` means at least one Run ID was durably correlated; `ack` means a successful response and simulated provider receipt committed. A crash before import replays `start`, after import it polls the stored ID. The consumer reads **Run-specific** messages, not the latest mutable thread state. `send_once` checks success, current Run, original route and immutable reply; it returns `accepted(provider_id)`, `rejected_before_send` or `unknown`. SQLite is the local provider, so reply and ACK are atomic. No external exactly-once claim.
 

@@ -217,7 +217,7 @@ class Host:
                 self.store.settle(bot, intent, decision, 'settled by the operator', held='unknown')
                 return {'bot': bot, 'intent': intent, 'state': decision}
             case 'status', ():
-                return [dict(row, phase=pump.phase, error=pump.error, drained=pump.drained,
+                return [dict(row, phase=pump.phase, error=pump.error, drained=pump.drained, sqlite=getattr(pump.runtime, 'sqlite', None),
                              fenced=[item['resource'] for item in self.store.intents(row['bot']) if item['state'] == 'unknown'])
                         for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
             case _:

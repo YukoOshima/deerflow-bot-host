@@ -1,5 +1,5 @@
 config_version: 70
-database: {backend: sqlite, sqlite_dir: db}
+database: {backend: sqlite, sqlite_dir: db, sqlite_synchronous: full}  # DeerFlow before 86e042760 ignores the level
 run_events: {backend: db}
 sandbox: {use: 'deerflow.sandbox.local:LocalSandboxProvider'}
 models:

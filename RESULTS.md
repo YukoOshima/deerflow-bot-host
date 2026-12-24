@@ -248,6 +248,8 @@ This is cooperation, not fencing. An independent DB client or external migration
 
 ### S2 — SQLite policy is not uniform
 
+Measured on `41e7a836c`. DeerFlow has the proposed setting since `86e042760`; see [FULL on the writer connections](#s2--full-on-the-writer-connections-of-a-unit-2026-12-24).
+
 Reproduce from this repo after setup:
 
 ```sh
@@ -417,3 +419,32 @@ Boundary: on Docker Desktop a unit still reaches the published port of another u
 | Token in the state directory | In no file. |
 
 The target saw four requests: `issue-7 shipped`, `issue-7 second`, `issue-8 other`, `issue-7 fourth`. Not measured: the cells backend, a real external service, and a target that is slow instead of silent. After the kill the drill ends the Gateway that outlived the host, as an operator would; the host does not recover from its own loss.
+
+### S2 — FULL on the writer connections of a unit (2026-12-24)
+
+DeerFlow `1dc8be3ce`, unmodified. It has `database.sqlite_synchronous` from [#9710](https://github.com/bytedance/deer-flow/pull/9710), and the unit config sets it to `full`. `durable.py` runs one turn that writes a Run, its events, checkpoints, a memory fact and a workspace file. Then the unit reads `PRAGMA journal_mode` and `PRAGMA synchronous` through its own writer connections: one from the application pool, the connection of the checkpointer, the connection of the Store, and one from the synchronous engine that the Gateway opens beside the pool. A second unit runs the same turn with the setting removed.
+
+```text
+sqlite_synchronous: full -> {'application': 'wal/full', 'checkpointer': 'wal/full', 'store': 'wal/full', 'sync-0': 'wal/full'}
+SQLite files in the unit: ['db/deerflow.db', 'home/.retrieval/memory-fts5.sqlite3']
+setting removed      -> {'application': 'wal/normal', 'checkpointer': 'wal/full', 'store': 'wal/full', 'sync-0': 'wal/normal'}
+```
+
+The process and the Docker backend print the same three lines. Without the setting two of the four connections use NORMAL, which is the mixed state of [S2 — SQLite policy is not uniform](#s2--sqlite-policy-is-not-uniform). The checkpointer and the Store report `full` in both runs, because that is the default of this SQLite build. So the effect of the setting shows in `application` and `sync-0`. `bot status` shows the first line under `sqlite` once the unit of a boot has answered.
+
+The default snapshot `64c63b17d` ignores the key. The same drill on it (`.venv/bin/python -u durable.py process`) prints the mixed state and stops there, and `demo.py process` still passes:
+
+```text
+sqlite_synchronous: full -> {'application': 'wal/normal', 'checkpointer': 'wal/full', 'store': 'wal/full', 'sync-0': 'wal/normal'}
+this DeerFlow has no sqlite_synchronous: the key is ignored, and FULL is not in effect
+```
+
+Boundary:
+
+- The drill reads four live connections. Two of them are single members of a pool: one of the application pool and one of the synchronous engine. That every connection gets the level follows from the DeerFlow code, which sets and checks it whenever a connection opens. The connection of the startup migrations is closed before the Gateway is ready and is not read here.
+- No case here makes DeerFlow refuse a connection. That path is covered by the tests of #9710. Pool members that open after the start are checked then, so a failure there is an error of a request and not a refused start.
+- The level covers the tables in `deerflow.db`: Runs, their events, checkpoints, Store rows and the other application tables.
+- No crash was tested. In WAL mode a killed process loses no committed data at either level, so `SIGKILL` cannot show a difference. The levels differ after an OS crash or a power loss.
+- `full` asks for a sync at every commit. On macOS a sync does not flush the drive cache, and a Docker Desktop bind mount passes through the file system of a VM. Neither run shows what survives a power loss.
+- `home/.retrieval/memory-fts5.sqlite3` is the search index of DeerMem. It is derived data and keeps its own level. DeerMem stores the facts in files, which it writes with a sync and a rename, not in a database.
+
