@@ -62,7 +62,7 @@ def test_import_and_ack_recovery(tmp_path):
     second.close()
     third = Control(tmp_path)
     assert third.pending('heron')['seq'] == 2
-    assert third.catalog()[0] == {'bot': 'heron', 'route': 'room', 'tail': 2, 'imported': 1, 'ack': 1, 'deleting': 0, 'alarm': None}
+    assert third.catalog()[0] == {'bot': 'heron', 'route': 'room', 'tail': 2, 'imported': 1, 'ack': 1, 'deleting': 0, 'boot': None, 'alarm': None}
     third.record_import('heron', 2, 'run-b')
     third.send_once('heron', 2, 'room', 'done', run_id='run-b', status='success')
     assert third.pending('heron') is None

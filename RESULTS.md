@@ -383,7 +383,7 @@ Boundary: file deletion does not erase blocks on the disk, and a snapshot or bac
 | `Model` or a second `model` key in the body | refused, or replaced by one key that the host writes |
 | Connect from a sandbox cell to the host's broker address | `ENETUNREACH` |
 
-The key stays valid until the Gateway has exited, because the memory flush during shutdown can call the model.
+The key stays valid until the Gateway has exited or its stop has failed, because the memory flush during shutdown can call the model.
 
 Boundary: a compromised unit can still spend the provider quota while it runs, because there is no budget per Bot. Prompts and replies pass through the host. On the `process` backend the Gateway runs as the same user as the host, so that backend does not protect the key from hostile code. Search and other provider keys are not brokered.
 
@@ -447,4 +447,37 @@ Boundary:
 - No crash was tested. In WAL mode a killed process loses no committed data at either level, so `SIGKILL` cannot show a difference. The levels differ after an OS crash or a power loss.
 - `full` asks for a sync at every commit. On macOS a sync does not flush the drive cache, and a Docker Desktop bind mount passes through the file system of a VM. Neither run shows what survives a power loss.
 - `home/.retrieval/memory-fts5.sqlite3` is the search index of DeerMem. It is derived data and keeps its own level. DeerMem stores the facts in files, which it writes with a sync and a rename, not in a database.
+
+### A Gateway that outlives its host (2026-12-24)
+
+`stale.py`, process backend, DeerFlow `64c63b17d`, fixture model, a local HTTP server as the target. This is one case of the stale unit of gate 3 in #9332: a Gateway that lost its host. The host gets `SIGKILL` while the target holds the write of the second turn. The Gateway goes on, and `control.db` still shows the turn as open.
+
+| Step | Result |
+| --- | --- |
+| The drill calls the broker of the dead host with the key and URL of the Gateway | No connection. The broker ended with the host. |
+| A new host finds the message of the open turn | It starts no second writer: the old Gateway holds the lock of the volume, and the attach fails with `EAGAIN` (`[Errno 35] Resource temporarily unavailable` on macOS). The Bot is `blocked`. The old Gateway keeps the volume and runs on. |
+| The key of the old boot at the broker of the new host | 401 |
+| The boot ID of the old boot inside that broker, with the turn open and the grant in place | `rejected`, `not the current boot` |
+| Requests at the target | Two, as before the kill |
+| The operator ends the old Gateway and starts the host again | The turn ends with the write `unknown`. A further write to that resource is `fenced`. Chat answers. The target still has two requests. |
+
+With the boot check in `Control.prepare` removed by hand, the drill stopped at the fourth step: the answer was `accepted` with the ID of a third request at the target. That run is not recorded in the repository. The offline tests hold a request between the key check and the transaction, stop the unit and start the next boot: the held request is `rejected`.
+
+An independent review of the stop path found two more gaps, which are fixed here:
+
+| Before | Now |
+| --- | --- |
+| A stop that was not confirmed left the unit with a valid key for external writes, for the model and for its cells | The key for writes ends before the stop. The other two end whatever the stop does. The lease of the volume stays. |
+| On Docker the host took the exit of the `docker run` client for the exit of the container | Every stop stops and removes the container of the current boot when Docker still lists it, and keeps the lease when it remains. |
+
+The broker also refuses a request whose body ends before its declared length, so a unit that dies in a request cannot leave a shorter body that still parses. `.venv/bin/python evidence/reverts.py` undoes fourteen of these changes one at a time and runs the offline tests; each revert makes a test fail. The order inside `Sentinel.revoke`, boot first and connections second, is not among them: no test tells it from the other order.
+
+Boundary:
+
+- The drill reads the environment of the Gateway with `ps` and ends it by its PID, so it runs on the process backend only.
+- On Docker Desktop the host does not see a lock that a Gateway took inside its container. With a unit running, the host got the lock on `.writer`, and a second container on the same volume was refused it with `[Errno 11]`. So on that backend the check of the host before a start does not keep a second writer away, and the launcher inside the next container does. A lost host was not drilled on Docker.
+- The stale Gateway itself is refused nothing at the volume. It keeps its database until someone ends it. The new host does not do that: an operator does, or `delete`.
+- The lock of the volume is a file in the unit root, and the boot permit is a file that the launcher compares with a variable. Code that runs in the unit can remove the one and write the other. So the lock keeps a second writer away from a Gateway that only lost its host. It does not hold against hostile code in a unit whose host is lost.
+- A write belongs to the turn that is open when the broker handles it. See the limits in the README.
+- A container whose client ended is stopped without a call of the drain API, because the host reads the state of a unit from the client.
 

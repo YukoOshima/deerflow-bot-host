@@ -6,6 +6,7 @@ settles it, so nothing is sent twice by guessing.
 import json
 import re
 import secrets
+import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -94,24 +95,27 @@ class Handler(BaseHTTPRequestHandler):
         if not unit.enter(self.connection):
             return self.refuse(429, 'too many requests in progress')
         try:
-            self.write(service, unit.root.name)
+            self.write(service, unit)
         except OSError:
             self.close_connection = True  # the unit stopped sending or reading; the outcome is in control.db
         finally:
             unit.leave(self.connection)
 
-    def write(self, service, bot):
+    def write(self, service, unit):
         try:
             length = int(self.headers.get('Content-Length', ''))
             if not 0 < length <= LIMIT:
                 return self.refuse(413, 'unsupported request size')
-            request = json.loads(self.rfile.read(length))
+            body = self.rfile.read(length)
+            if len(body) != length:  # the unit ended or was stopped in the request; a shorter body can still be JSON
+                return self.refuse(400, 'incomplete request')
+            request = json.loads(body)
             resource, content = request['resource'], request['content']
             if not (isinstance(resource, str) and RESOURCE.fullmatch(resource) and isinstance(content, str) and content.strip()):
                 raise ValueError
         except (KeyError, RecursionError, TypeError, ValueError):
             return self.refuse(400, 'expected resource <grant>[/<key>] and content')
-        self.reply(200, service.propose(bot, resource, content))
+        self.reply(200, service.propose(unit.root.name, unit.boot, resource, content))
 
 
 class Sentinel:
@@ -124,10 +128,10 @@ class Sentinel:
         self.port = self.server.server_port
         threading.Thread(target=self.server.serve_forever, name='sentinel', daemon=True).start()
 
-    def propose(self, bot, resource, content):
+    def propose(self, bot, boot, resource, content):
         """Check, lock and send. Every outcome is a status for the unit, never an exception."""
         try:
-            verdict, row = self.store.prepare(bot, resource, content)
+            verdict, row = self.store.prepare(bot, boot, resource, content)
             if verdict == 'send':
                 verdict, detail = self.transport(row, resource, content)
                 self.store.settle(bot, row['intent'], verdict, detail)
@@ -142,16 +146,26 @@ class Sentinel:
             return next((unit for known, unit in self.units.items() if secrets.compare_digest(known.encode(), key.encode())), None)
 
     def admit(self, root):
+        """A key for the unit that starts now. It stands for the boot ID that control.db holds for the Bot."""
         self.revoke(root)
+        unit = Unit(root)
+        unit.boot = self.store.begin_boot(root.name)
+        if unit.boot is None:
+            raise ValueError('unknown bot')
         key = secrets.token_hex(32)
         with self.lock:
-            self.units[key] = Unit(root)
+            self.units[key] = unit
         return key
 
     def revoke(self, root):
+        """End the key of a unit and its boot ID. A request that already passed the key check is refused in prepare."""
         with self.lock:
             ended = [unit for unit in self.units.values() if unit.root == root]
             self.units = {known: unit for known, unit in self.units.items() if unit.root != root}
+        try:
+            self.store.end_boot(root.name)  # before the connections end, so a request that they wake finds no boot
+        except sqlite3.Error as error:  # the stop of a unit goes on; its key is gone already
+            print(f'sentinel: {root.name}: boot not ended: {error}', flush=True)
         for unit in ended:
             unit.end()
 

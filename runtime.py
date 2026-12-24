@@ -271,24 +271,31 @@ class ProcessRuntime:
         self.child.wait(timeout=10)
 
     def pause(self):
+        """Stop the unit. The lease stays when the stop is not confirmed."""
         self.sqlite = None
-        if self.child:
-            try:
-                if self.status() == 'running':
-                    self._stop()
-                self.child.wait(timeout=60)
-            except subprocess.TimeoutExpired:
-                self.kill()
-                self.child.wait(timeout=10)
-            self.child = None
-            self.client.close()
-        if proxy := model_proxy.shared():
-            proxy.revoke(self.root)  # after the exit: the shutdown flush can still call the model
         if self.sentinel:
-            self.sentinel.revoke(self.root)
+            self.sentinel.revoke(self.root)  # first: this boot proposes no more writes, whatever the stop does
+        try:
+            if self.child:
+                try:
+                    if self.status() == 'running':
+                        self._stop()
+                    self.child.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    self.kill()
+                    self.child.wait(timeout=10)
+                self.child = None
+                self.client.close()
+            self._gone()
+        finally:
+            if proxy := model_proxy.shared():
+                proxy.revoke(self.root)  # after the exit, because the shutdown flush can still call the model
         if self.lease:
             self.lease.close()
             self.lease = None
+
+    def _gone(self):
+        """Confirm that nothing of the unit runs. The exit of the child is enough for a process."""
 
     def kill(self):
         """End the Gateway now. The pump thread reaps it."""
@@ -333,6 +340,7 @@ class ProcessRuntime:
 
 class DockerRuntime(ProcessRuntime):
     host_address = 'host.docker.internal'
+    name = None  # the container of the current boot
 
     def _config_path(self):
         return '/unit/unit.yaml'
@@ -351,6 +359,19 @@ class DockerRuntime(ProcessRuntime):
 
     def kill(self):
         remove_containers(self.label)
+
+    def _gone(self):
+        """The child is the Docker client, and its container can outlive it.
+
+        Only the container of this boot: one that an earlier host left stays for the operator.
+        """
+        if self.name:
+            _until_absent(('ps', '-aq', '--filter', f'name=^/{self.name}$'), self._end, 150)
+
+    @staticmethod
+    def _end(ids):
+        docker('stop', '-t', '55', *ids, check=False, timeout=90)  # no stop reached it through the client
+        docker('rm', '-f', *ids, check=False)
 
     def pause(self):
         super().pause()
@@ -407,8 +428,10 @@ class CellRuntime(DockerRuntime):
         docker('network', 'connect', network(self.root), self.name)
 
     def pause(self):
-        super().pause()
-        self.broker.revoke(self.root)
+        try:
+            super().pause()
+        finally:
+            self.broker.revoke(self.root)
 
     def _evict(self):
         from cells import close_unit
