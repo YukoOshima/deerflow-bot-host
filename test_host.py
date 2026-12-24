@@ -147,6 +147,45 @@ def test_bad_model_settings_stop_the_host_every_time(tmp_path, monkeypatch, sett
 # --- Units that stop answering ----------------------------------------------
 
 
+@pytest.mark.parametrize(('answer', 'recorded'), [
+    (b'{"application": "wal/full"}', {'application': 'wal/full'}),
+    (b'{"application": 2}', None),
+    (b'{"application": "\\ud800"}', None),  # text that the status command could not print
+    (b'{"Application name": "wal/full"}', None),
+    (b'["wal/full"]', None),
+    (b'not JSON', None),
+    (b'{"application": "' + b'x' * 5000 + b'"}', None),  # more than the host reads
+    (None, None),  # the route answers 500
+])
+def test_the_host_records_only_a_small_well_formed_sqlite_answer(tmp_path, answer, recorded):
+    class Route(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(500 if answer is None else 200)
+            self.send_header('Content-Length', str(len(answer or b'')))
+            self.end_headers()
+            self.wfile.write(answer or b'')
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Route)
+    threading.Thread(target=server.serve_forever, args=(.02,), daemon=True).start()
+    unit = ProcessRuntime(tmp_path / 'units/heron')
+    try:
+        with httpx.Client(base_url=f'http://127.0.0.1:{server.server_port}', trust_env=False) as unit.client:
+            unit._read_sqlite(unit.client, {})
+            assert unit.sqlite == recorded
+            unit.pause()
+            assert unit.sqlite is None  # a stopped unit shows no level of the boot before
+        unit._read_sqlite(unit.client, {})  # the unit stopped, and its client is closed
+        with httpx.Client(base_url=f'http://127.0.0.1:{server.server_port}', trust_env=False) as earlier:
+            unit._read_sqlite(earlier, {})  # an answer for the boot before this one
+        assert unit.sqlite is None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 @pytest.fixture
 def unit(tmp_path):
     unit = ProcessRuntime(tmp_path / 'units/heron')
