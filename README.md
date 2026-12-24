@@ -9,7 +9,7 @@ Use a POSIX host with Git, `uv`, Python 3.12 (uv can install it), and optionally
 ```sh
 export DEERFLOW_SRC=/path/to/read-only/deer-flow-worktree
 sh setup.sh docker                    # omit docker for process only
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_control.py test_host.py test_model_proxy.py  # offline
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_control.py test_host.py test_model_proxy.py test_sentinel.py  # offline
 .venv/bin/python -u demo.py process   # A, B, C and three D samples
 .venv/bin/python -u demo.py docker    # same assertions, Linux container per boot
 .venv/bin/python -u crash.py process  # K0–K3: Gateway SIGKILL and ordered replay
@@ -27,6 +27,7 @@ CELL_TESTS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test
 .venv/bin/python -u demo.py cells     # A-D with the S5 backend
 .venv/bin/python -u model.py process  # also docker, cells: a real model client, no provider key in the unit
 .venv/bin/python -u delete.py process # also docker, cells: delete a running, stopped and orphaned Bot
+.venv/bin/python -u outbound.py process  # also docker: external writes, and a host killed during a request
 git -C "$DEERFLOW_SRC" status --porcelain=v1
 ```
 
@@ -86,6 +87,36 @@ The host removes the key from its own environment at the first start of a unit. 
 
 `--root .state-other` selects a different instance; put it before every command including `serve`. Use a short path for Unix sockets. Register only once per root; restart with the same backend. `remember` is a first-write demo command: on existing notes the native read-before-write guard can reject replacement. Other plain text is echoed. There is no real chat integration. Stop before removing a disposable state directory, which also contains local access credentials and logs.
 
+## External writes
+
+A unit holds no credential of an external system. It proposes a write with the `external_write` tool, and the host sends it. The token of the target stays in a file on the host.
+
+```sh
+bot grant heron tracker https://tracker.example/hook /path/to/token-file   # the token file is optional
+bot send chat-1 msg-9 'post tracker/issue-7 shipped'   # post is a command of the fixture model only
+bot intents heron        # every write with its state
+```
+
+A grant pre-authorizes one Bot for one target. The resource of a write is `<grant>/<key>`, and the key separates what can conflict, for example one issue. The target gets a POST with `intent`, `resource` and `content` as JSON, `Authorization: Bearer <token>` and the intent as `Idempotency-Key`. The URL must use https, except on loopback.
+
+Before a request leaves, one `control.db` transaction checks that the Bot is not being deleted and is in a turn, that a grant covers the resource, and that no earlier write to the resource is unsettled. The same transaction marks the write `sending`. The host sends one request without retries and without following redirects:
+
+| Outcome | State | What follows |
+| --- | --- | --- |
+| The target answered 2xx | `accepted` | The unit gets the `id` of the response, nothing else from its body. |
+| No connection, or the target answered 4xx | `rejected` | Nothing was written. The Bot may propose it again. |
+| Timeout, broken connection, 3xx, 5xx, or the host stopped during the request | `unknown` | The resource is fenced: every write to it is refused. Other resources, other Bots and chat go on. |
+
+A turn that is replayed after a crash proposes the same write again. It gets the recorded state and no second request. An `unknown` write stays so across restarts until the operator has looked at the target:
+
+```sh
+bot status                              # fenced lists the resources that wait
+bot intent heron <intent> accepted      # it arrived
+bot intent heron <intent> rejected      # it did not arrive; the Bot may propose it again
+```
+
+Limits: a grant covers every write to its target, so there is no per-write approval and no rate limit. The host does not block the network of a unit; the boundary is that the unit has no credential. The same text for the same resource twice in one turn is one write. A target that sends its response very slowly holds that resource for as long. `delete` removes the grants and the stored writes of a Bot; it does not undo what a target already received.
+
 ## Ownership and recovery
 
 | Files | Responsibility |
@@ -105,9 +136,10 @@ The host removes the key from its own environment at the first start of a unit. 
 | `model.py`, `fake_provider.py` | A full turn through that proxy against a local OpenAI-compatible provider. |
 | `delete.py` | Deletion of a running, stopped and orphaned Bot next to one that must survive. |
 | `drain.py` | The S3 drain API in the idle path, against a DeerFlow revision that has it. |
+| `sentinel.py`, `test_sentinel.py`, `outbound.py` | Host-side broker for external writes with a per-resource fence, its offline tests and the drill with a real Gateway. |
 
 ```text
-.state*/control.db                         host only; mail and local replies
+.state*/control.db                         host only; mail, local replies, grants and external writes
 .state*/units/<bot>.login                  generated local Gateway login, outside mount
 .state*/units/<bot>.log                    native startup, run and shutdown diagnostics, outside mount
 .state*/units/<bot>.lock                   host attachment lock, outside mount
@@ -121,4 +153,4 @@ The only dispatch candidate is `ack+1`. `imported` means at least one Run ID was
 
 One consumer SIGKILL or transport failure with confirmed Gateway exit gets one replay of the **same** attempt. Only `error/orphan_recovered` permits a fresh attempt: `control.db` archives the old ID in `orphans`, increments `mail.attempt` and clears its current ID atomically. Three attempts total. Exhaustion, ambiguous failures and other terminal errors hold the queue in `blocked`; restarting does not reset the budget. Inspect `status`, `receipt` and the unit's `.log` before operator reconciliation and service restart. Never infer failure from a timeout alone.
 
-Idle means no more managed work. The host closes its own dispatch path, calls the DeerFlow drain API when the revision has one, stops the unit gracefully, waits for exit, then rechecks the durable queue. Arrivals during drain are never sent to the closing Gateway. Without the drain API the host cannot assert global quiescence; `status` then shows `drained: null`. The CLI does not expose the browser or cell probes. No snapshots, HA or autonomous host-loss recovery. The model key is the only external credential. Mail and replies are retained locally in plaintext. `delete` first fences the Bot in one `control.db` transaction: no ingress, alarm, dispatch or reply follows. It then ends the Gateway, removes the volume and login, checks for leftovers, and removes the catalog row last. An interrupted delete resumes at the next start. It does not cover backups, or data that a model provider keeps. Do not manually replace an unreachable writer.
+Idle means no more managed work. The host closes its own dispatch path, calls the DeerFlow drain API when the revision has one, stops the unit gracefully, waits for exit, then rechecks the durable queue. Arrivals during drain are never sent to the closing Gateway. Without the drain API the host cannot assert global quiescence; `status` then shows `drained: null`. The CLI does not expose the browser or cell probes. No snapshots, HA or autonomous host-loss recovery. The model key and the token files of grants are the only external credentials; the unit gets neither. Mail, replies and the text of external writes are retained locally in plaintext. `delete` first fences the Bot in one `control.db` transaction: no ingress, alarm, dispatch or reply follows. It then ends the Gateway, removes the volume and login, checks for leftovers, and removes the catalog row last. An interrupted delete resumes at the next start. It does not cover backups, or data that a model provider keeps. Do not manually replace an unreachable writer.

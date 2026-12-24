@@ -16,6 +16,7 @@ import httpx
 
 import cells
 import model_proxy
+import sentinel
 from control import Control
 from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
 
@@ -155,6 +156,7 @@ class Host:
         if issubclass(self.backend, CellRuntime):
             cells.shared()
         self.store = Control(root)
+        self.sentinel = sentinel.Sentinel(self.store)
         self.pumps = {}
         self.tick()
 
@@ -169,6 +171,7 @@ class Host:
             bot = row['bot']
             if bot not in self.pumps:
                 unit = self.backend(self.root / 'units' / bot)
+                unit.sentinel = self.sentinel
                 worker = self.pump(self.store, bot, unit, self.idle)
                 self.pumps[bot] = worker
                 worker.start()
@@ -178,6 +181,7 @@ class Host:
             worker.shutdown.set()
         for worker in self.pumps.values():
             worker.join()
+        self.sentinel.close()
         self.store.close()
 
     def execute(self, command, *args):
@@ -204,11 +208,20 @@ class Host:
                 return {'deleting': bot}
             case 'receipt', (bot, seq):
                 return self.store.receipt(bot, int(seq))
+            case 'grant', (bot, name, url, *token_file) if len(token_file) < 2:
+                self.store.grant(bot, name, *sentinel.target(url, *token_file))
+                return {'bot': bot, 'grant': name}
+            case 'intents', (bot,):
+                return self.store.intents(bot)
+            case 'intent', (bot, intent, 'accepted' | 'rejected' as decision):
+                self.store.settle(bot, intent, decision, 'settled by the operator', held='unknown')
+                return {'bot': bot, 'intent': intent, 'state': decision}
             case 'status', ():
-                return [dict(row, phase=pump.phase, error=pump.error, drained=pump.drained)
+                return [dict(row, phase=pump.phase, error=pump.error, drained=pump.drained,
+                             fenced=[item['resource'] for item in self.store.intents(row['bot']) if item['state'] == 'unknown'])
                         for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected register, send, alarm, receipt, status or delete; see README')
+                raise ValueError('expected register, send, alarm, receipt, grant, intents, intent, status or delete; see README')
 
 
 class Handler(socketserver.StreamRequestHandler):

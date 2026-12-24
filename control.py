@@ -1,3 +1,4 @@
+import hashlib
 import re
 import sqlite3
 import threading
@@ -44,12 +45,19 @@ class Control:
             CREATE TABLE IF NOT EXISTS alarms(
                 bot TEXT, event_id TEXT, due REAL, text TEXT, PRIMARY KEY(bot, event_id));
             CREATE INDEX IF NOT EXISTS by_due ON alarms(due);
+            CREATE TABLE IF NOT EXISTS grants(
+                bot TEXT, name TEXT, url TEXT NOT NULL, token_file TEXT, PRIMARY KEY(bot, name));
+            CREATE TABLE IF NOT EXISTS intents(
+                bot TEXT, intent TEXT, seq INTEGER, resource TEXT, content TEXT, state TEXT NOT NULL, detail TEXT,
+                PRIMARY KEY(bot, intent));
         ''')
         if not any(row['name'] == 'attempt' for row in self.db.execute('PRAGMA table_info(mail)')):
             self.db.execute('ALTER TABLE mail ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0')
         if not any(row['name'] == 'deleting' for row in self.db.execute('PRAGMA table_info(bots)')):
             self.db.execute('ALTER TABLE bots ADD COLUMN deleting INTEGER NOT NULL DEFAULT 0')
             self.db.execute('VACUUM')  # rows deleted before secure_delete was on are still in free pages
+        # This process is the only owner, so a request that was in progress belongs to a host that stopped.
+        self.db.execute("UPDATE intents SET state='unknown', detail='the host stopped during the request' WHERE state='sending'")
         self._truncate_wal()
 
     def _truncate_wal(self):
@@ -77,6 +85,7 @@ class Control:
             if db.execute('UPDATE bots SET deleting=1 WHERE bot=?', (bot,)).rowcount != 1:
                 raise ValueError('unknown bot')
             db.execute('DELETE FROM alarms WHERE bot=?', (bot,))
+            db.execute('DELETE FROM grants WHERE bot=?', (bot,))
 
     def deleting(self, bot):
         with self.lock:
@@ -88,7 +97,7 @@ class Control:
         with self.transaction() as db:
             if not db.execute('SELECT 1 FROM bots WHERE bot=? AND deleting', (bot,)).fetchone():
                 raise ValueError('not deleting')
-            for table in ('mail', 'orphans', 'alarms'):
+            for table in ('mail', 'orphans', 'alarms', 'intents', 'grants'):
                 db.execute(f'DELETE FROM {table} WHERE bot=?', (bot,))
         with self.lock:
             if not self._truncate_wal():
@@ -196,3 +205,54 @@ class Control:
             return Delivery('accepted', f'local:{bot}:{seq}')
         except sqlite3.Error:
             return Delivery('unknown')
+
+    def grant(self, bot, name, url, token_file=None):
+        """Pre-authorize writes of a Bot to one target. The token stays in its file."""
+        if not re.fullmatch('[a-z][a-z0-9-]{0,39}', name):
+            raise ValueError('bad grant name')
+        with self.transaction() as db:
+            if not db.execute('SELECT 1 FROM bots WHERE bot=? AND NOT deleting', (bot,)).fetchone():
+                raise ValueError('unknown bot')
+            db.execute('INSERT OR REPLACE INTO grants VALUES(?,?,?,?)', (bot, name, url, token_file))
+
+    def prepare(self, bot, resource, content):
+        """Everything that must hold before an external write, in one transaction.
+
+        The Bot is live and in a turn, a grant covers the resource, and no earlier write to the resource is
+        unsettled. `send` means that the intent is now `sending` and holds the resource.
+        """
+        with self.transaction() as db:
+            turn = db.execute('SELECT imported FROM bots WHERE bot=? AND NOT deleting AND imported=ack+1', (bot,)).fetchone()
+            if not turn:
+                return 'rejected', {'detail': 'no turn in progress'}
+            grant = db.execute('SELECT url,token_file FROM grants WHERE bot=? AND name=?',
+                               (bot, resource.partition('/')[0])).fetchone()
+            if not grant:
+                return 'rejected', {'detail': 'no grant for this resource'}
+            # A replayed turn proposes the same write again. It gets the recorded outcome, not a second request.
+            intent = hashlib.sha256('\0'.join((bot, str(turn['imported']), resource, content)).encode()).hexdigest()[:16]
+            known = db.execute('SELECT state,detail FROM intents WHERE bot=? AND intent=?', (bot, intent)).fetchone()
+            if known and known['state'] != 'rejected':
+                return known['state'], {'intent': intent, 'detail': known['detail']}
+            held = db.execute("SELECT intent FROM intents WHERE bot=? AND resource=? AND state IN ('sending','unknown')",
+                              (bot, resource)).fetchone()
+            if held:
+                return 'fenced', {'intent': intent, 'detail': f'write {held["intent"]} to this resource has no known outcome'}
+            db.execute("INSERT OR REPLACE INTO intents VALUES(?,?,?,?,?,'sending',NULL)",
+                       (bot, intent, turn['imported'], resource, content))
+            return 'send', {'intent': intent, **grant}
+
+    def settle(self, bot, intent, state, detail, held='sending'):
+        """Record the outcome of a request, or with held='unknown' the decision of an operator."""
+        if state not in ('accepted', 'rejected', 'unknown'):
+            raise ValueError('expected accepted, rejected or unknown')
+        with self.transaction() as db:
+            done = db.execute('UPDATE intents SET state=?,detail=? WHERE bot=? AND intent=? AND state=?',
+                              (state, detail, bot, intent, held))
+            if done.rowcount != 1:
+                raise ValueError(f'no {held} write with this ID')
+
+    def intents(self, bot):
+        with self.lock:
+            return [dict(row) for row in self.db.execute(
+                'SELECT intent,seq,resource,state,detail FROM intents WHERE bot=? ORDER BY seq,rowid', (bot,))]
