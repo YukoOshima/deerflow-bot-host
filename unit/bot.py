@@ -5,12 +5,14 @@ import secrets
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
 from deerflow_extension_api import AgentRunError, extension, require_agent_runs
 from fastapi import APIRouter, HTTPException, Request
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import tool
 
 PERSONA = 'You are Heron, a private notebook bot. Reply only to the originating chat.'
 NOTE = '/mnt/user-data/workspace/note.txt'
@@ -24,6 +26,24 @@ def result_text(message):
         facts = json.loads(content).get('results', [])
         content = ', '.join(fact['content'] for fact in facts) or 'no matches'
     return f'{message.name}: {content}'
+
+
+@tool('external_write')
+def external_write_tool(resource: str, content: str) -> str:
+    """Send text to an external resource that the owner granted, named `<grant>/<key>`, for example `tracker/issue-7`.
+
+    The host performs the write and returns its status. `accepted`: written. `rejected`: nothing was written.
+    `unknown` or `fenced`: the outcome of a write to this resource is not known; tell the owner and do not repeat it.
+    """
+    url = os.environ.get('WRITE_URL')
+    if not url:
+        return json.dumps({'status': 'rejected', 'detail': 'this host brokers no external writes'})
+    try:
+        response = httpx.post(url, json={'resource': resource, 'content': content}, timeout=40, trust_env=False,
+                              headers={'Authorization': 'Bearer ' + os.environ['WRITE_KEY']})
+        return json.dumps(response.json())
+    except (httpx.HTTPError, ValueError) as error:
+        return json.dumps({'status': 'unknown', 'detail': f'the host did not answer: {type(error).__name__}'})
 
 
 class Persona(AgentMiddleware):
@@ -58,6 +78,9 @@ class OfflineModel(BaseChatModel):
                        ('write_file', {'path': NOTE, 'content': f'File entry: {value}'})]
         elif command.startswith('shell '):
             actions = [('bash', {'command': command.removeprefix('shell ')})]
+        elif command.startswith('post '):
+            resource, _, content = command.removeprefix('post ').partition(' ')
+            actions = [('external_write', {'resource': resource, 'content': content})]
         elif command == 'recall':
             actions = [('memory_search', {'query': 'Notebook preference'}), ('read_file', {'path': NOTE})]
         if len(results) < len(actions):
