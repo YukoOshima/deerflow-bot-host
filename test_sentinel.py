@@ -1,6 +1,7 @@
 """Offline tests of the broker for external writes, against a local stand-in for a target."""
 import http.server
 import json
+import socket
 import threading
 
 import httpx
@@ -8,6 +9,7 @@ import pytest
 
 import sentinel
 from control import Control
+from fixtures import until
 from host import Host
 from test_host import Answers, FakeUnit, no_shared_services  # noqa: F401 - the fixture applies here as well
 
@@ -21,6 +23,7 @@ class Target(http.server.ThreadingHTTPServer):
     def __init__(self):
         super().__init__(('127.0.0.1', 0), Request)
         self.seen, self.script, self.arrived, self.release = [], [], threading.Event(), threading.Event()
+        self.patience = 10  # seconds that a `hold` lasts without a release
         threading.Thread(target=self.serve_forever, args=(.02,), daemon=True).start()
 
     @property
@@ -39,7 +42,7 @@ class Request(http.server.BaseHTTPRequestHandler):
         outcome = target.script.pop(0) if target.script else 200
         target.arrived.set()
         if outcome == 'hold':
-            target.release.wait(10)
+            target.release.wait(target.patience)
             return self.connection.close()
         data = json.dumps({'id': f'c-{len(target.seen)}', 'echo': self.headers.get('Authorization')}).encode()
         self.send_response(outcome)
@@ -58,7 +61,9 @@ def target():
 
 
 def in_turn(store, bot, seq=1):
-    """Bring the Bot into the turn of envelope `seq`, as the pump does after the Gateway created the Run."""
+    """Bring the Bot into the turn of envelope `seq`, as the pump does: its unit is up and the Gateway created the Run."""
+    if seq == 1:
+        store.begin_boot(bot)
     store.accept(store.db.execute('SELECT route FROM bots WHERE bot=?', (bot,)).fetchone()[0], f'm{seq}', 'hi')
     store.record_import(bot, seq, f'run-{bot}-{seq}')
 
@@ -81,14 +86,20 @@ def broker(tmp_path, target):
     store.close()
 
 
+def propose(broker, bot, resource, content):
+    """A request of the unit that is admitted for a Bot now, as the handler passes it on after the key check."""
+    boot = next((row['boot'] for row in broker.store.catalog() if row['bot'] == bot), None)
+    return broker.propose(bot, boot, resource, content)
+
+
 def states(broker, bot='heron'):
     return [(item['resource'], item['state']) for item in broker.store.intents(bot)]
 
 
 def test_a_granted_write_is_sent_once_with_the_token_of_the_host(broker, target, tmp_path):
-    first = broker.propose('heron', 'tracker/issue-7', 'done')
+    first = propose(broker, 'heron', 'tracker/issue-7', 'done')
     assert first == {'status': 'accepted', 'intent': first['intent'], 'detail': 'c-1'}
-    assert broker.propose('heron', 'tracker/issue-7', 'done') == first  # a replayed turn proposes it again
+    assert propose(broker, 'heron', 'tracker/issue-7', 'done') == first  # a replayed turn proposes it again
     request, = target.seen
     assert request == {'intent': first['intent'], 'resource': 'tracker/issue-7', 'content': 'done',
                        'authorization': 'Bearer ' + TOKEN, 'key': first['intent']}
@@ -97,22 +108,25 @@ def test_a_granted_write_is_sent_once_with_the_token_of_the_host(broker, target,
 
 
 def test_the_same_text_in_a_later_turn_is_a_new_write(broker, target):
-    first = broker.propose('heron', 'tracker/issue-7', 'done')
+    first = propose(broker, 'heron', 'tracker/issue-7', 'done')
     finish(broker.store, 'heron')
-    assert broker.propose('heron', 'tracker/issue-7', 'done') == {'status': 'rejected', 'detail': 'no turn in progress'}
+    assert propose(broker, 'heron', 'tracker/issue-7', 'done') == {'status': 'rejected', 'detail': 'no turn in progress'}
     in_turn(broker.store, 'heron', 2)
-    second = broker.propose('heron', 'tracker/issue-7', 'done')
+    second = propose(broker, 'heron', 'tracker/issue-7', 'done')
     assert second['status'] == 'accepted' and second['intent'] != first['intent'] and len(target.seen) == 2
 
 
 def test_a_write_without_a_grant_or_from_a_fenced_bot_is_not_sent(broker, target):
-    assert broker.propose('heron', 'wiki/page', 'x') == {'status': 'rejected', 'detail': 'no grant for this resource'}
-    assert broker.propose('crane', 'tracker/issue-7', 'x')['detail'] == 'no turn in progress'
+    assert propose(broker, 'heron', 'wiki/page', 'x') == {'status': 'rejected', 'detail': 'no grant for this resource'}
+    assert propose(broker, 'crane', 'tracker/issue-7', 'x')['detail'] == 'not the current boot'  # no such Bot
     broker.store.register('crane', 'other')
+    assert propose(broker, 'crane', 'tracker/issue-7', 'x')['detail'] == 'not the current boot'  # no unit was started
+    broker.store.begin_boot('crane')
+    assert propose(broker, 'crane', 'tracker/issue-7', 'x')['detail'] == 'no turn in progress'
     in_turn(broker.store, 'crane')
-    assert broker.propose('crane', 'tracker/issue-7', 'x')['detail'] == 'no grant for this resource'  # a grant is per Bot
+    assert propose(broker, 'crane', 'tracker/issue-7', 'x')['detail'] == 'no grant for this resource'  # a grant is per Bot
     broker.store.begin_delete('heron')
-    assert broker.propose('heron', 'tracker/issue-7', 'x') == {'status': 'rejected', 'detail': 'no turn in progress'}
+    assert propose(broker, 'heron', 'tracker/issue-7', 'x') == {'status': 'rejected', 'detail': 'no turn in progress'}
     assert not target.seen and states(broker) == []
     with pytest.raises(ValueError, match='unknown bot'):
         broker.store.grant('heron', 'tracker', target.url)
@@ -125,17 +139,17 @@ def test_an_unknown_outcome_fences_only_its_resource(broker, target, outcome, de
     in_turn(broker.store, 'crane')
     target.script.append(outcome)
     target.release.set()
-    lost = broker.propose('heron', 'tracker/issue-7', 'first')
+    lost = propose(broker, 'heron', 'tracker/issue-7', 'first')
     assert lost == {'status': 'unknown', 'intent': lost['intent'], 'detail': detail}
-    assert broker.propose('heron', 'tracker/issue-7', 'first') == lost  # the replay learns the state and sends nothing
-    fenced = broker.propose('heron', 'tracker/issue-7', 'second')
+    assert propose(broker, 'heron', 'tracker/issue-7', 'first') == lost  # the replay learns the state and sends nothing
+    fenced = propose(broker, 'heron', 'tracker/issue-7', 'second')
     assert fenced['status'] == 'fenced' and lost['intent'] in fenced['detail']
-    assert broker.propose('heron', 'tracker/issue-8', 'other')['status'] == 'accepted'
-    assert broker.propose('crane', 'tracker/issue-7', 'theirs')['status'] == 'accepted'
+    assert propose(broker, 'heron', 'tracker/issue-8', 'other')['status'] == 'accepted'
+    assert propose(broker, 'crane', 'tracker/issue-7', 'theirs')['status'] == 'accepted'
     assert [request['content'] for request in target.seen] == ['first', 'other', 'theirs']
     finish(broker.store, 'heron')  # chat goes on
     in_turn(broker.store, 'heron', 2)
-    assert broker.propose('heron', 'tracker/issue-7', 'third')['status'] == 'fenced'
+    assert propose(broker, 'heron', 'tracker/issue-7', 'third')['status'] == 'fenced'
     assert states(broker) == [('tracker/issue-7', 'unknown'), ('tracker/issue-8', 'accepted')]
 
 
@@ -144,17 +158,21 @@ def test_a_host_that_stops_during_a_request_leaves_the_write_unknown(tmp_path, t
     store.register('heron', 'chat')
     store.grant('heron', 'tracker', target.url)
     in_turn(store, 'heron')
-    verdict, row = store.prepare('heron', 'tracker/issue-7', 'first')
-    assert verdict == 'send' and store.prepare('heron', 'tracker/issue-7', 'first')[0] == 'sending'
-    assert store.prepare('heron', 'tracker/issue-7', 'second')[0] == 'fenced'
+    boot = store.catalog()[0]['boot']
+    verdict, row = store.prepare('heron', boot, 'tracker/issue-7', 'first')
+    assert verdict == 'send' and store.prepare('heron', boot, 'tracker/issue-7', 'first')[0] == 'sending'
+    assert store.prepare('heron', boot, 'tracker/issue-7', 'second')[0] == 'fenced'
     store.close()  # the request left, and the host ended before an outcome was stored
     store = Control(tmp_path)
     try:
         assert store.intents('heron') == [{'intent': row['intent'], 'seq': 1, 'resource': 'tracker/issue-7', 'state': 'unknown',
                                            'detail': 'the host stopped during the request'}]
-        assert store.prepare('heron', 'tracker/issue-7', 'first')[0] == 'unknown'
-        assert store.prepare('heron', 'tracker/issue-7', 'second')[0] == 'fenced'
-        assert store.prepare('heron', 'tracker/issue-8', 'other')[0] == 'send' and not target.seen
+        assert store.catalog()[0]['boot'] is None  # the unit of the earlier host is not admitted any more
+        assert store.prepare('heron', boot, 'tracker/issue-8', 'other') == ('rejected', {'detail': 'not the current boot'})
+        boot = store.begin_boot('heron')
+        assert store.prepare('heron', boot, 'tracker/issue-7', 'first')[0] == 'unknown'
+        assert store.prepare('heron', boot, 'tracker/issue-7', 'second')[0] == 'fenced'
+        assert store.prepare('heron', boot, 'tracker/issue-8', 'other')[0] == 'send' and not target.seen
     finally:
         store.close()
 
@@ -170,7 +188,7 @@ def test_an_operator_settles_an_unknown_write(tmp_path, target, decision, reques
         service.execute('grant', 'heron', 'tracker', target.url)
         in_turn(service.store, 'heron')
         target.script.append(500)
-        lost = service.sentinel.propose('heron', 'tracker/issue-7', 'first')
+        lost = propose(service.sentinel, 'heron', 'tracker/issue-7', 'first')
         assert service.execute('status')[0]['fenced'] == ['tracker/issue-7']
         with pytest.raises(ValueError):
             service.execute('intent', 'heron', lost['intent'], 'unknown')
@@ -178,9 +196,9 @@ def test_an_operator_settles_an_unknown_write(tmp_path, target, decision, reques
         with pytest.raises(ValueError, match='no unknown write'):
             service.execute('intent', 'heron', lost['intent'], 'rejected')
         assert service.execute('status')[0]['fenced'] == []
-        again = service.sentinel.propose('heron', 'tracker/issue-7', 'first')  # sent again only after "rejected"
+        again = propose(service.sentinel, 'heron', 'tracker/issue-7', 'first')  # sent again only after "rejected"
         assert again['status'] == 'accepted' and len(target.seen) == requests
-        assert service.sentinel.propose('heron', 'tracker/issue-7', 'second')['status'] == 'accepted'
+        assert propose(service.sentinel, 'heron', 'tracker/issue-7', 'second')['status'] == 'accepted'
         assert [item['state'] for item in service.execute('intents', 'heron')] == ['accepted', 'accepted']
     finally:
         service.close()
@@ -188,23 +206,23 @@ def test_an_operator_settles_an_unknown_write(tmp_path, target, decision, reques
 
 def test_a_refused_or_unsent_write_holds_nothing(broker, target, tmp_path):
     target.script += [403, 200]
-    refused = broker.propose('heron', 'tracker/issue-7', 'first')
+    refused = propose(broker, 'heron', 'tracker/issue-7', 'first')
     assert refused == {'status': 'rejected', 'intent': refused['intent'], 'detail': 'HTTP 403'}  # the body stays on the host
-    assert broker.propose('heron', 'tracker/issue-7', 'first')['status'] == 'accepted'
+    assert propose(broker, 'heron', 'tracker/issue-7', 'first')['status'] == 'accepted'
     broker.store.grant('heron', 'wiki', 'http://127.0.0.1:1/hook')
-    assert broker.propose('heron', 'wiki/page', 'x')['detail'] == 'not sent: ConnectError'
+    assert propose(broker, 'heron', 'wiki/page', 'x')['detail'] == 'not sent: ConnectError'
     broker.store.grant('heron', 'wiki', target.url, str(tmp_path / 'missing'))
-    assert broker.propose('heron', 'wiki/page', 'x')['detail'] == 'not sent: token file: FileNotFoundError'
+    assert propose(broker, 'heron', 'wiki/page', 'x')['detail'] == 'not sent: token file: FileNotFoundError'
     broker.store.grant('heron', 'wiki', target.url)
-    assert broker.propose('heron', 'wiki/page', 'x')['status'] == 'accepted' and target.seen[-1]['authorization'] is None
+    assert propose(broker, 'heron', 'wiki/page', 'x')['status'] == 'accepted' and target.seen[-1]['authorization'] is None
     assert len(target.seen) == 3
 
 
 def test_a_failure_to_record_the_outcome_keeps_the_resource_fenced(broker, target, capsys):
     broker.store.db.execute("CREATE TRIGGER fail BEFORE UPDATE ON intents BEGIN SELECT RAISE(ABORT, 'disk'); END")
-    assert broker.propose('heron', 'tracker/issue-7', 'first') == {'status': 'unknown', 'detail': 'the host could not record the outcome'}
+    assert propose(broker, 'heron', 'tracker/issue-7', 'first') == {'status': 'unknown', 'detail': 'the host could not record the outcome'}
     broker.store.db.execute('DROP TRIGGER fail')
-    assert broker.propose('heron', 'tracker/issue-7', 'second')['status'] == 'fenced'
+    assert propose(broker, 'heron', 'tracker/issue-7', 'second')['status'] == 'fenced'
     assert states(broker) == [('tracker/issue-7', 'sending')] and len(target.seen) == 1 and 'disk' in capsys.readouterr().out
 
 
@@ -228,10 +246,109 @@ def test_only_the_unit_of_this_boot_can_propose(broker, target, tmp_path):
     assert post(good).status_code == 401 and post(good, key=second).json()['status'] == 'accepted'
     broker.revoke(root)
     assert post(good, key=second).status_code == 401 and len(target.seen) == 1
+    with pytest.raises(ValueError, match='unknown bot'):
+        broker.admit(tmp_path / 'units/crane')
+
+
+def test_a_request_of_an_earlier_boot_is_refused_with_the_turn_still_open(broker, target, tmp_path):
+    root, fixture = tmp_path / 'units/heron', broker.store.catalog()[0]['boot']
+    first = broker.unit(broker.admit(root))
+    assert first.boot == broker.store.catalog()[0]['boot'] != fixture
+    assert broker.propose('heron', first.boot, 'tracker/issue-7', 'one')['status'] == 'accepted'
+    broker.revoke(root)  # the Gateway ended in the turn; control.db still has imported = ack + 1
+    stale = {'status': 'rejected', 'detail': 'not the current boot'}
+    assert broker.store.catalog()[0]['boot'] is None and broker.propose('heron', first.boot, 'tracker/issue-7', 'two') == stale
+    second = broker.unit(broker.admit(root))  # the next boot replays the turn
+    assert second.boot != first.boot and broker.propose('heron', first.boot, 'tracker/issue-7', 'two') == stale
+    assert broker.propose('heron', first.boot, 'tracker/issue-7', 'one') == stale  # also for a write that it sent itself
+    assert broker.propose('heron', second.boot, 'tracker/issue-7', 'one')['status'] == 'accepted'  # the recorded outcome
+    assert broker.propose('heron', second.boot, 'tracker/issue-7', 'two')['status'] == 'accepted'
+    assert [request['content'] for request in target.seen] == ['one', 'two']
+    assert states(broker) == [('tracker/issue-7', 'accepted')] * 2
+    broker.store.begin_delete('heron')  # a Bot with this name that is registered later has another boot ID
+    broker.store.finish_delete('heron')
+    broker.store.register('heron', 'chat')
+    broker.store.grant('heron', 'tracker', target.url)
+    in_turn(broker.store, 'heron')
+    for earlier in (fixture, first.boot, second.boot):
+        assert broker.propose('heron', earlier, 'tracker/issue-7', 'three') == stale
+    assert len(target.seen) == 2
+
+
+def test_a_request_that_passed_the_key_check_before_the_stop_sends_nothing(broker, target, tmp_path, monkeypatch):
+    root, inside, stopped = tmp_path / 'units/heron', threading.Event(), threading.Event()
+    key, prepare, verdicts = broker.admit(root), broker.store.prepare, []
+
+    def held(*args):
+        inside.set()  # the handler has the unit of the old key and is about to open the transaction
+        assert stopped.wait(10)
+        verdicts.append(prepare(*args))
+        return verdicts[-1]
+
+    monkeypatch.setattr(broker.store, 'prepare', held)
+    answers = []
+
+    def post():
+        try:
+            answers.append(httpx.post(f'http://127.0.0.1:{broker.port}/v1/writes', trust_env=False, headers={'Authorization': 'Bearer ' + key},
+                                      json={'resource': 'tracker/issue-7', 'content': 'late'}).json())
+        except httpx.HTTPError as error:
+            answers.append(type(error).__name__)  # the stop also closes the connections of the unit
+
+    client = threading.Thread(target=post)
+    client.start()
+    try:
+        assert inside.wait(10)
+        broker.revoke(root)
+        again = broker.admit(root)  # the next boot is up and in the same turn
+    finally:
+        stopped.set()
+        client.join(10)
+    until(lambda: verdicts)  # the client ended with the stop; the handler runs on
+    assert verdicts == [('rejected', {'detail': 'not the current boot'})]
+    assert len(answers) == 1 and answers[0] in ('ReadError', 'RemoteProtocolError', {'status': 'rejected', 'detail': 'not the current boot'})
+    assert not target.seen and states(broker) == []
+    monkeypatch.undo()
+    late = httpx.post(f'http://127.0.0.1:{broker.port}/v1/writes', trust_env=False, headers={'Authorization': 'Bearer ' + again},
+                      json={'resource': 'tracker/issue-7', 'content': 'of the next boot'})
+    assert late.json()['status'] == 'accepted' and [request['content'] for request in target.seen] == ['of the next boot']
+
+
+def test_a_stop_goes_on_when_the_boot_cannot_be_ended(broker, tmp_path, capsys):
+    root = tmp_path / 'units/heron'
+    key = broker.admit(root)
+    broker.store.db.execute("CREATE TRIGGER fail BEFORE UPDATE ON bots BEGIN SELECT RAISE(ABORT, 'disk'); END")
+    broker.revoke(root)  # no exception: the pump must still stop the unit
+    assert broker.unit(key) is None and 'boot not ended' in capsys.readouterr().out
+    answer = httpx.post(f'http://127.0.0.1:{broker.port}/v1/writes', trust_env=False, headers={'Authorization': 'Bearer ' + key},
+                        json={'resource': 'tracker/issue-7', 'content': 'x'})
+    assert answer.status_code == 401  # the key is gone, although control.db still names the boot
+    broker.store.db.execute('DROP TRIGGER fail')
+
+
+@pytest.mark.parametrize('ending', ['the unit ends', 'the host stops the unit'])
+def test_a_request_that_ends_before_its_last_byte_sends_nothing(broker, target, tmp_path, ending, monkeypatch):
+    root, proposed = tmp_path / 'units/heron', []
+    monkeypatch.setattr(broker, 'propose', lambda *request: proposed.append(request) or {'status': 'rejected'})
+    key, body = broker.admit(root), json.dumps({'resource': 'tracker/issue-7', 'content': 'late'})
+    with socket.create_connection(('127.0.0.1', broker.port)) as unit:
+        # One byte is missing, and what arrived is complete JSON.
+        unit.sendall(f'POST /v1/writes HTTP/1.1\r\nAuthorization: Bearer {key}\r\nContent-Length: {len(body) + 1}\r\n\r\n{body}'.encode())
+        old = broker.unit(key)
+        until(lambda: old.connections)
+        if ending == 'the unit ends':
+            unit.shutdown(socket.SHUT_WR)
+            assert unit.recv(65536).startswith(b'HTTP/1.1 400')
+        else:
+            broker.revoke(root)
+            unit.settimeout(5)
+            assert unit.recv(65536) == b''
+        until(lambda: not old.connections)  # the handler has left
+    assert not proposed and not target.seen and states(broker) == []
 
 
 def test_deleting_a_bot_removes_its_grants_and_writes(broker, target, tmp_path):
-    broker.propose('heron', 'tracker/issue-7', 'private text')
+    propose(broker, 'heron', 'tracker/issue-7', 'private text')
     broker.store.begin_delete('heron')
     assert broker.store.db.execute('SELECT count(*) FROM grants').fetchone()[0] == 0
     broker.store.finish_delete('heron')
