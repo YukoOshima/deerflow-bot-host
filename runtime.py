@@ -104,6 +104,7 @@ def remove_networks(label, timeout=30):
 
 class ProcessRuntime:
     host_address = '127.0.0.1'
+    sentinel = None  # set by the host: the broker for external writes
 
     def __init__(self, root: Path):
         self.root = root.resolve()
@@ -145,6 +146,8 @@ class ProcessRuntime:
 
     def _brokered(self, env):
         """Settings of the services that the host brokers: unit config edits, and the env they refer to."""
+        if self.sentinel:
+            env.update(WRITE_KEY=self.sentinel.admit(self.root), WRITE_URL=f'http://{self.host_address}:{self.sentinel.port}/v1/writes')
         if not (proxy := model_proxy.shared()):
             return ()
         env.update(MODEL_KEY=proxy.admit(self.root), MODEL_NAME=proxy.model,
@@ -257,6 +260,8 @@ class ProcessRuntime:
             self.client.close()
         if proxy := model_proxy.shared():
             proxy.revoke(self.root)  # after the exit: the shutdown flush can still call the model
+        if self.sentinel:
+            self.sentinel.revoke(self.root)
         if self.lease:
             self.lease.close()
             self.lease = None

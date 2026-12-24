@@ -12,9 +12,11 @@ memory: {enabled: true, manager_class: deermem, mode: tool}
 tool_groups:
   - name: file:read
   - name: file:write
+  - name: external
 tools:
   - {name: write_file, group: 'file:write', use: 'deerflow.sandbox.tools:write_file_tool'}
   - {name: read_file, group: 'file:read', use: 'deerflow.sandbox.tools:read_file_tool'}
+  - {name: external_write, group: external, use: 'bot:external_write_tool'}
 plugins:
   - name: bot-unit
     use: bot:install
