@@ -158,7 +158,7 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 | `drain.py` | The S3 drain API in the idle path, against a DeerFlow revision that has it. |
 | `sentinel.py`, `test_sentinel.py`, `outbound.py` | Host-side broker for external writes with a per-resource fence, its offline tests and the drill with a real Gateway. |
 | `stale.py` | A Gateway that outlives its host in a turn that writes: the volume, the old key and the old boot ID at the next host. |
-| `cuts.py` | A consumer killed before admission, a Gateway killed at the first sign-in, a one-shot alarm that wakes a stopped unit after a host restart, and on Docker a `docker run` client killed under a running unit. |
+| `cuts.py` | A consumer killed before admission, a Gateway killed at the first sign-in, one-shot alarms due during downtime or after restart, and on Docker a `docker run` client killed under a running unit. |
 | `durable.py` | The journal mode and synchronous level of four writer connections of a unit database (one of each pool, the checkpointer and the Store), with and without the setting. |
 
 ```text

@@ -2,7 +2,7 @@
 
 P: the consumer is killed before the admission request leaves. S: the Gateway is killed during the first sign-in,
 before and after the account of the host exists. W: a one-shot alarm wakes a stopped unit after a host restart.
-L, Docker only: the `docker run` client of a running unit is killed, and the next stop still ends the container.
+W2: the alarm falls due while the host is down. L, Docker only: the client dies before the container.
 """
 import argparse
 import os
@@ -122,8 +122,8 @@ def sign_in(base, backend, when):
         service.close()
 
 
-def alarm(base, backend):
-    root = base / 'alarm'
+def alarm(base, backend, *, overdue=False):
+    root = base / ('overdue' if overdue else 'alarm')
     service = serve(root, backend)
     try:
         service.execute('register', 'heron', 'chat')
@@ -136,19 +136,38 @@ def alarm(base, backend):
     finally:
         service.close()  # the alarm is in control.db only, and no unit runs
     assert time.time() < due, 'the alarm fell due before the host stopped; raise its delay'
+    if overdue:
+        until(lambda: time.time() >= due)
     service = serve(root, backend)
     try:
-        assert service.store.catalog()[0]['alarm'] == due and service.store.catalog()[0]['tail'] == 1
         keep(service)
-        until(lambda: service.tick() or service.store.catalog()[0]['tail'] == 2, timeout=30)
+        row, = service.store.catalog()
+        if overdue:
+            assert row['alarm'] is None and row['tail'] == 2
+        else:
+            assert row['alarm'] == due and row['tail'] == 1
+            until(lambda: service.tick() or service.store.catalog()[0]['tail'] == 2, timeout=30)
         assert time.time() >= due and service.store.catalog()[0]['alarm'] is None
         receipt = answer(service, 2)
         assert receipt['source'] == 'alarm' and receipt['event_id'] == 'reminder'
         assert 'Notebook preference: cedar' in receipt['reply'] and 'File entry: cedar' in receipt['reply'], receipt['reply']
-        assert len(runs(service)) == 2 and service.pumps['heron'].runtime.boots == 1
-        print('W alarm kept over a host restart; it woke the stopped unit:', receipt['reply'])
+        native = runs(service)
+        assert len(native) == 2 and service.pumps['heron'].runtime.boots == 1
+        assert {run['run_id'] for run in native if run['status'] == 'success'} == {
+            service.store.receipt('heron', 1)['run_id'], receipt['run_id']}
     finally:
         service.pumps and service.pumps['heron'].release.set()
+        service.close()
+
+    service = serve(root, backend)
+    try:
+        service.tick()
+        row, = service.store.catalog()
+        assert (row['tail'], row['imported'], row['ack'], row['alarm']) == (2, 2, 2, None)
+        assert service.store.pending('heron') is None and service.store.receipt('heron', 2) == receipt
+        assert service.pumps['heron'].runtime.boots == 0
+        print('W2 overdue' if overdue else 'W scheduled', 'alarm woke once, no replay after restart:', receipt['reply'])
+    finally:
         service.close()
 
 
@@ -187,6 +206,7 @@ if __name__ == '__main__':
     sign_in(base, BACKENDS[name], 'before')
     sign_in(base, BACKENDS[name], 'after')
     alarm(base, BACKENDS[name])
+    alarm(base, BACKENDS[name], overdue=True)
     if name == 'docker':
         client_lost(base, BACKENDS[name])
     print('PASS')

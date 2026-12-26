@@ -97,6 +97,34 @@ def test_import_and_ack_recovery(tmp_path):
     third.close()
 
 
+def test_overdue_batch_rolls_back_and_replays_once(tmp_path):
+    first = Control(tmp_path)
+    try:
+        first.register('heron', 'room')
+        first.schedule('heron', 'a', 2, 'second')
+        first.schedule('heron', 'b', 1, 'first')
+        first.schedule('heron', 'later', time.time() + 3600, 'future')
+        first.db.execute('''CREATE TEMP TRIGGER fail_after_enqueue BEFORE DELETE ON alarms
+                            WHEN OLD.event_id = 'a' BEGIN SELECT RAISE(ABORT, 'disk'); END''')
+        with pytest.raises(sqlite3.IntegrityError, match='disk'):
+            first.fire_due()
+        row, = first.catalog()
+        assert (row['tail'], row['alarm']) == (0, 1)
+        assert first.pending('heron') is None
+    finally:
+        first.close()
+
+    for _ in range(2):
+        reopened = Control(tmp_path)
+        try:
+            reopened.fire_due()
+            row, = reopened.catalog()
+            assert row['tail'] == 2 and row['alarm'] > time.time()
+            assert [reopened.receipt('heron', seq)['text'] for seq in (1, 2)] == ['first', 'second']
+        finally:
+            reopened.close()
+
+
 def test_earliest_alarm_atomic_and_namespaced(store):
     later = time.time()+120
     store.schedule('heron', 'later', later, 'next')
