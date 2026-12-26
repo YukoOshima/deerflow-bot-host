@@ -1,5 +1,6 @@
 """Delete a Bot while it runs a turn, while it is stopped, and after its host died. A second Bot must survive."""
 import argparse
+import json
 import os
 import secrets
 import signal
@@ -10,9 +11,9 @@ import time
 from pathlib import Path
 
 import cells
-from fixtures import until
+from fixtures import ProbeRuntime, turn, until
 from host import BACKENDS, Host
-from runtime import ROOT, docker
+from runtime import ROOT, checked, docker
 
 
 def holders(root, marker):
@@ -26,7 +27,17 @@ def leftovers(unit):
                                                     docker('network', 'ls', '-q', '--filter', 'label=' + label)) if found]
 
 
-def check_gone(host, unit, marker, neighbour):
+def classic_history(client):
+    path = '/api/threads/bot-heron'
+    run, = checked(client.get(path + '/runs'))
+    assert run['status'] == 'success'
+    messages = checked(client.get(path + '/messages'))
+    events = checked(client.get(f"{path}/runs/{run['run_id']}/events"))
+    assert messages and 0 < len(events) < 500
+    return run['run_id'], messages, events
+
+
+def check_gone(host, unit, marker, neighbour, classic):
     until(lambda: 'heron' not in [row['bot'] for row in host.store.catalog()] or host.pumps['heron'].error, timeout=60)
     assert 'heron' not in [row['bot'] for row in host.store.catalog()], host.execute('status')
     assert not list((host.root / 'units').glob('heron*')) and not holders(host.root, marker)
@@ -38,6 +49,7 @@ def check_gone(host, unit, marker, neighbour):
     else:
         raise AssertionError('ingress after delete')
     assert holders(host.root, neighbour)
+    assert classic_history(classic.client) == classic.baseline, 'Classic history changed during Bot lifecycle'
 
 
 def answered(host, bot, seq):
@@ -47,6 +59,24 @@ def answered(host, bot, seq):
 
 def drill(backend):
     root = Path(tempfile.mkdtemp(prefix='.state-delete-', dir='.')).resolve()
+    classic = ProbeRuntime(root / 'classic')
+    try:
+        classic.provision()
+        classic.attach_volume()
+        classic.resume()
+        client = classic.client
+        checked(client.post('/api/threads', headers=classic.headers, json={'thread_id': 'bot-heron'}))
+        token = 'classic-' + secrets.token_hex(8)
+        checked(client.post('/api/threads/bot-heron/runs/wait', headers=classic.headers, json=turn(token)))
+        classic.baseline = classic_history(client)
+        assert token in json.dumps(classic.baseline[1]) and token in json.dumps(classic.baseline[2])
+        delete_cases(root / 'host', backend, classic)
+        print('Classic bot-heron: same Run, messages and events after all three deletes')
+    finally:
+        classic.pause()
+
+
+def delete_cases(root, backend, classic):
     marker, neighbour = 'heron-' + secrets.token_hex(8), 'crane-' + secrets.token_hex(8)
 
     host = Host(root, backend, idle=.2)
@@ -64,7 +94,7 @@ def drill(backend):
         boots = host.pumps['heron'].runtime.boots
         unit = host.pumps['heron'].runtime
         host.execute('delete', 'heron')
-        check_gone(host, unit, marker, neighbour)
+        check_gone(host, unit, marker, neighbour, classic)
         assert unit.boots == boots
         print('stopped: deleted without a wake')
 
@@ -83,7 +113,7 @@ def drill(backend):
         assert host.pumps['heron'].phase == 'busy' and (backend == 'process' or leftovers(unit))
         started = time.monotonic()
         host.execute('delete', 'heron')
-        check_gone(host, unit, marker, neighbour)
+        check_gone(host, unit, marker, neighbour, classic)
         took = time.monotonic() - started
         assert unit.child is None and took < 20, took
         print(f'running a turn: deleted after {took:.1f}s, the turn needs 40s')
@@ -107,7 +137,7 @@ def drill(backend):
         unit = BACKENDS[backend](root / 'units/heron')
         assert backend != 'cells' or len(leftovers(unit)) == 4  # Gateway, cell and both networks
         host.execute('delete', 'heron')
-        check_gone(host, unit, marker, neighbour)
+        check_gone(host, unit, marker, neighbour, classic)
         assert subprocess.run(['ps', '-p', str(pid)], stdout=subprocess.DEVNULL, check=False).returncode
         print('host lost: orphaned Gateway ended, Bot deleted')
         host.execute('send', 'other', '2', 'recall')
