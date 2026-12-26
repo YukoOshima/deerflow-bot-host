@@ -501,7 +501,7 @@ Boundary:
 - After cut S the host does not start the unit again by itself. A unit that fails to start holds its queue until an operator restarts the host.
 - Each alarm wakes the unit once, and several can be pending. There are no recurring rules. The W2 drill below covers downtime.
 - This run of `cuts.py` did not cover Web submissions. The mixed-source drill below covers that case.
-- Gate 4 also asks that a delete leaves no object-storage versions and no events in classic Threads. This prototype has no object storage and runs no classic Gateway, so neither is checked.
+- The separate deletion drill below checks Classic history. This prototype has no object storage, so object versions and multipart uploads remain untested.
 
 ### IM followed by Web across a host restart (2026-12-27)
 
@@ -514,4 +514,10 @@ This checks a beacon that reached the host. A browser that fails to deliver a be
 On both process and Docker with DeerFlow `64c63b17d`, the first turn stored `cedar` in memory and the workspace. The unit stopped. The host scheduled `recall`, closed before its deadline and stayed down until the deadline passed. At startup the host had already queued sequence 2 and removed the alarm. The unit booted once, returned both values and stopped. The two successful native Runs matched the original message and alarm receipts. On another restart the receipt was identical, all three watermarks were 2, the queue was empty and the unit had zero boots.
 
 An offline SQLite test aborts deletion of the second overdue alarm after its message is inserted. The whole batch rolls back. Reopening the ledger queues both messages in deadline order, leaves a future alarm pending and preserves the same two receipts across another reopen.
+
+### Classic thread history during Bot deletion (2026-12-27)
+
+`delete.py process` and `delete.py docker` passed with DeerFlow `64c63b17d`. A separate process Gateway kept a native Classic thread named `bot-heron` open throughout each drill. Before Bot creation, a native wait request produced a successful Run with a unique marker in both the message list and event journal.
+
+After each deletion (stopped, mid-turn and orphaned by host SIGKILL), the Classic API returned exactly the original Run ID, messages and persisted events. The neighbouring Bot recalled its memory and workspace file. These checks cover persisted history for the colliding thread ID. They do not observe transient browser notifications or object storage.
 
