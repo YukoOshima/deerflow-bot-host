@@ -30,6 +30,7 @@ CELL_TESTS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test
 .venv/bin/python -u outbound.py process  # also docker: external writes, and a host killed during a request
 .venv/bin/python -u stale.py             # process only: a Gateway that outlives its host during a write
 .venv/bin/python -u cuts.py process      # also docker: kills before admission and at the first sign-in, wake by alarm
+.venv/bin/python -u web.py process       # also docker: IM then Web, close the tab and restart the host
 # durable.py and drain.py need another DeerFlow revision; see below
 git -C "$DEERFLOW_SRC" status --porcelain=v1
 ```
@@ -97,6 +98,12 @@ export BOT_MODEL_API_KEY="$(cat /path/to/key-file)"   # keep the key out of this
 The host removes the key from its own environment at the first start of a unit. `remember` and `recall` are commands of the fixture model only.
 
 `--root .state-other` selects a different instance; put it before every command including `serve`. Use a short path for Unix sockets. Register only once per root; restart with the same backend. `remember` is a first-write demo command: on existing notes the native read-before-write guard can reject replacement. Other plain text is echoed. There is no real chat integration. Stop before removing a disposable state directory, which also contains local access credentials and logs.
+
+## Web and IM ordering
+
+`bot web chat-1 msg-2 hello` submits a Web event to the same private route as `bot send`. Both get a sequence number from the same transaction that saves the message. Event IDs are scoped to the Bot and source. Retry a Web submission with the same ID and text to get its original sequence number, even after a restart.
+
+`web.py` needs Chromium and Playwright from `setup-browser.sh`. Alternatively set `DEERFLOW_FRONTEND` to an existing DeerFlow frontend directory with Playwright and its Chromium installed. The drill serves a temporary loopback page for one route. Chromium queues a beacon and immediately closes the tab. The drill checks both messages are durable before it restarts the host, retries the Web event and checks dispatch order against the previous acknowledgement. The local HTTP fixture is only active during the drill.
 
 ## External writes
 

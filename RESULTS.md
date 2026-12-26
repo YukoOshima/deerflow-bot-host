@@ -500,6 +500,12 @@ Boundary:
 - "One Run" holds for these cuts, for a consumer kill after admission (C) and for K3. A Gateway that is killed during a Run (K0-K2) leaves the interrupted Run as `error` and gets a second Run under the next attempt key, as recorded under K0-K3.
 - After cut S the host does not start the unit again by itself. A unit that fails to start holds its queue until an operator restarts the host.
 - Each alarm wakes the unit once, and several can be pending. There are no recurring rules. An alarm that falls due while the host is down was not drilled.
-- Gate 2 also names a message from the Web that follows one from IM. The ledger has the sources `im` and `alarm` only, and the hosted page joins a Run without submitting one, so that order is not tested.
+- This run of `cuts.py` did not cover Web submissions. The mixed-source drill below covers that case.
 - Gate 4 also asks that a delete leaves no object-storage versions and no events in classic Threads. This prototype has no object storage and runs no classic Gateway, so neither is checked.
+
+### IM followed by Web across a host restart (2026-12-27)
+
+`web.py process` and `web.py docker` both passed on DeerFlow `64c63b17d` with the fixture model and Chromium. The IM and Web messages used the same ID (`1`) and different text. Chromium closed the tab without waiting for a receipt. With dispatch paused, the ledger held two messages and no imports or acknowledgements. After a clean host restart, retrying the Web message returned sequence 2. The consumer saw IM at ACK 0, then Web at ACK 1. Both native Runs succeeded, each matched its own receipt, and tail, imported and ACK all ended at 2.
+
+This checks a beacon that reached the host. A browser that fails to deliver a beacon needs a client retry with the original event ID. The drill uses a temporary page and a local receipt store; it does not test the production Next UI or an external IM provider.
 
