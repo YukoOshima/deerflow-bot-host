@@ -87,7 +87,7 @@ bot receipt heron 3
 bot delete heron          # irreversible; repeat until status no longer lists it
 ```
 
-To use a real model, set three variables for `serve`. The provider needs an OpenAI-compatible `/chat/completions` endpoint with tool calls. Without `BOT_MODEL_API_KEY` the unit uses the offline fixture model.
+To use a real model on local backends, set three variables for `serve`. The provider needs an OpenAI-compatible `/chat/completions` endpoint with tool calls. Without `BOT_MODEL_API_KEY` the unit uses the offline fixture model.
 
 ```sh
 export BOT_MODEL_BASE_URL=https://provider.example/v1 BOT_MODEL=model-name
@@ -143,6 +143,7 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 | --- | --- |
 | `control.py` | One controller owns `control.db` via advisory lock, one serialized SQLite connection, WAL + FULL checked on open. Catalog, unique route, earliest pending alarm per Bot, ingress and reply stub. |
 | `host.py`, `consumer.py` | CLI over private Unix socket, alarm tick, one serial pump per Bot, one subprocess per delivery attempt. The consumer gets session data on stdin, not argv. No direct unit DB access. |
+| `cloud.py`, `object_store.py` | Optional Kubernetes runtime and verified S3 prefix cleanup. See [cloud setup](#kubernetes-sandbox). |
 | `runtime.py`, `unit/launch.py` | `BotSandboxRuntime` with `provision`, `attach_volume`, `resume`, `pause`, `destroy`, `status`; process and Docker backends. One-use boot permit, host attachment lock and inherited writer lock before `exec` of single-worker Uvicorn. |
 | `unit/config.yaml`, `unit/extensions.json`, `unit/bot.py` | Required extension router, trusted lead middleware for persona, deterministic LangChain provider for event rules. Native tool-mode DeerMem plus read/write tools, no configured shell, MCP or external models. |
 | `demo.py`, `crash.py`, `test_control.py` | A–D, Gateway SIGKILL/replay matrix and offline controller tests including attempt exhaustion. |
@@ -178,4 +179,27 @@ The only dispatch candidate is `ack+1`. `imported` means at least one Run ID was
 
 One consumer SIGKILL or transport failure with confirmed Gateway exit gets one replay of the **same** attempt. That includes a consumer that is killed before it has read its job, or after the host stored the import. A consumer that ends in another way holds the queue. A Gateway that dies while the host signs in for the first time leaves the Bot `blocked`; after a host restart the same account is used or created, and the message is delivered once. Only `error/orphan_recovered` permits a fresh attempt: `control.db` archives the old ID in `orphans`, increments `mail.attempt` and clears its current ID atomically. Three attempts total. Exhaustion, ambiguous failures and other terminal errors hold the queue in `blocked`; restarting does not reset the budget. Inspect `status`, `receipt` and the unit's `.log` before operator reconciliation and service restart. Never infer failure from a timeout alone.
 
-Idle means no more managed work. The host closes its own dispatch path, calls the DeerFlow drain API when the revision has one, stops the unit gracefully, waits for exit, then rechecks the durable queue. On Docker every stop also stops and removes the container of the current boot when Docker still lists it, because the exit of the `docker run` client is not the exit of the container. When a stop is not confirmed, the keys of the unit still end, and the host keeps the lease of the volume. Arrivals during drain are never sent to the closing Gateway. Without the drain API the host cannot assert global quiescence; `status` then shows `drained: null`. The CLI does not expose the browser or cell probes. No snapshots, HA or autonomous host-loss recovery. The model key and the token files of grants are the only external credentials; the unit gets neither. Mail, replies and the text of external writes are retained locally in plaintext. `delete` first fences the Bot in one `control.db` transaction: no ingress, alarm, dispatch or reply follows. It then ends the Gateway, removes the volume and login, checks for leftovers, and removes the catalog row last. An interrupted delete resumes at the next start. It does not cover backups, or data that a model provider keeps. Do not manually replace an unreachable writer.
+Idle means no more managed work. The host closes its own dispatch path, calls the DeerFlow drain API when the revision has one, stops the unit gracefully, waits for exit, then rechecks the durable queue. On Docker every stop also stops and removes the container of the current boot when Docker still lists it, because the exit of the `docker run` client is not the exit of the container. When a stop is not confirmed, the keys of the unit still end, and the host keeps the lease of the volume. Arrivals during drain are never sent to the closing Gateway. Without the drain API the host cannot assert global quiescence; `status` then shows `drained: null`. The CLI does not expose the browser or cell probes. No snapshot creation, HA or autonomous host-loss recovery. The unit gets neither the model key nor the token files of grants. Mail, replies and the text of external writes are retained locally in plaintext. `delete` first fences the Bot in one `control.db` transaction: no ingress, alarm, dispatch or reply follows. It then ends the Gateway, removes the volume and login, checks for leftovers, and removes the catalog row last. An interrupted delete resumes at the next start. It does not cover backups outside the configured cloud prefix, or data that a model provider keeps. Do not manually replace an unreachable writer.
+
+## Kubernetes sandbox
+
+Experimental alternative to the local backends. Keep the controller and its private state directory on one trusted machine. Use a disposable namespace with enforced default-deny ingress and egress, including access to node metadata. Do not share its administration with tenants. The Gateway listens on Pod loopback only. The controller uses kubectl port-forward; no public Service, host model proxy or external write broker. Leave BOT_MODEL_API_KEY unset. Use synthetic data and the offline model.
+
+After the Docker setup above, install kubectl and use the same stable kubeconfig for kubectl and the Python SDK. Grant the controller get on the namespace and PVs, get/create/delete on Pods, Secrets and PVCs in the namespace, and get/create on pods/portforward. Use a CSI StorageClass with Immediate binding, ReadWriteOncePod, Delete reclaim, external-provisioner deletion finalizers and filesystem support for fsGroup and SQLite locking. Each registration requests 10 GiB on first wake.
+
+~~~sh
+uv pip install --python .venv/bin/python -r requirements-cloud.txt
+export BOT_KUBE_CONTEXT=lab BOT_KUBE_NAMESPACE=bot-lab BOT_KUBE_STORAGE_CLASS=exclusive-csi
+export BOT_KUBE_IMAGE=registry.example.com/lab/bot-gateway:9332
+docker build -f Dockerfile.cloud -t "$BOT_KUBE_IMAGE" .
+docker push "$BOT_KUBE_IMAGE"
+# Optional: configure before registration, not at delete time.
+export BOT_SNAPSHOT_BUCKET=bot-lab-snapshots
+.venv/bin/python host.py --root .state/cloud --backend kubernetes serve
+~~~
+
+Replace the example settings with your own; build for the cluster architecture. In terminal 2 use `bot() { .venv/bin/python host.py --root .state/cloud "$@"; }` and run the register/send/receipt sequence above. Check that idle removes the Pod and boot Secret but keeps the claim. A second wake should recall the first message. An earlier Pod or Secret after host loss blocks another boot; verify the old writer stopped before reconciliation. Never force-delete a Pod or strip CSI finalizers to bypass a failed check.
+
+For external snapshots, read `cloud_unit` from status. All epochs of one registration belong under `bots/<cloud_unit>/`, never under the reusable Bot name. This backend does not upload snapshots. Stop external writers before requesting deletion and keep that prefix retired. Use host-side AWS credentials and region, optionally BOT_SNAPSHOT_ENDPOINT for an HTTPS S3-compatible service. The bucket must support ListBucket, ListBucketVersions, ListBucketMultipartUploads, AbortMultipartUpload, DeleteObject and DeleteObjectVersion. No bucket configured means no object cleanup.
+
+Deletion waits for Pod, Secret, PVC and recorded PV removal, aborts multipart uploads, deletes objects including versions and delete markers, then inventories again. Keep the same namespace identity, storage class, bucket and endpoint across restarts. If a claim is unbound, reclamation stalls, retention prevents deletion or an API is unavailable, inspect status and reconcile the provider first. Repeat `bot delete heron` or restart the host. The route stays fenced until cleanup succeeds; check that status no longer lists the Bot. This verifies API-visible absence, not physical erasure, provider backups or replication targets.
