@@ -42,8 +42,19 @@ class Pump(threading.Thread):
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             print(f'{self.bot}: kill failed, the pump still stops the unit: {error}', flush=True)
 
+    def before_send(self, child, event):
+        pass
+
     def after_create(self, child, event, run_id):
         pass
+
+    @staticmethod
+    def _tell(child, line):
+        """Write a line to the consumer. One that ended reads nothing, and its exit code decides what follows."""
+        try:
+            os.write(child.stdin.fileno(), line.encode() + b'\n')
+        except BrokenPipeError:
+            pass
 
     def before_stop(self):
         pass
@@ -51,17 +62,18 @@ class Pump(threading.Thread):
     def attempt(self, event):
         unit = self.runtime
         job = {'url': unit.url, 'headers': unit.headers, 'cookies': dict(unit.client.cookies),
-               'event': {'thread': 'bot-' + self.bot, **{key: event[key] for key in ('bot', 'seq', 'text', 'run_id', 'attempt')}}}
+               'event': {'thread': 'bot-' + self.bot, **{key: event[key] for key in ('bot', 'seq', 'source', 'text', 'run_id', 'attempt')}}}
         with subprocess.Popen([sys.executable, ROOT / 'consumer.py'], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True, env={'PATH': os.environ['PATH']}) as child:
-            print(json.dumps(job), file=child.stdin, flush=True)
+            self.before_send(child, event)
+            self._tell(child, json.dumps(job))
             first = child.stdout.readline()
             if first:
                 run_id = json.loads(first)['run_id']
                 self.after_create(child, event, run_id)
                 if child.poll() is None:
                     self.store.record_import(self.bot, event['seq'], run_id, event['attempt'])
-                    print('imported', file=child.stdin, flush=True)
+                    self._tell(child, 'imported')
             reply = child.stdout.readline()
             code = child.wait()
             if code == -signal.SIGKILL:
@@ -150,12 +162,24 @@ class Pump(threading.Thread):
 
 class Host:
     def __init__(self, root, backend='process', idle=10, pump=Pump):
-        self.root, self.backend, self.idle, self.pump = root, BACKENDS[backend], idle, pump
+        # A name, or for a drill a runtime class. It is set before the first tick, which starts the units of a restart.
+        self.root, self.backend, self.idle, self.pump = root, BACKENDS.get(backend, backend), idle, pump
         # Before the first pump: all units share these, and bad settings must stop the host.
-        model_proxy.shared()
-        if issubclass(self.backend, CellRuntime):
+        proxy = model_proxy.shared()
+        self.cloud = None
+        if backend == 'kubernetes':
+            from cloud import Cluster
+            if proxy:
+                raise ValueError('Kubernetes units cannot reach the host loopback model proxy')
+            self.cloud = Cluster()
+        elif issubclass(self.backend, CellRuntime):
             cells.shared()
-        self.store = Control(root)
+        try:
+            self.store = Control(root, cloud=self.cloud.target if self.cloud else None)
+        except Exception:
+            if self.cloud:
+                self.cloud.close()
+            raise
         self.sentinel = sentinel.Sentinel(self.store)
         self.pumps = {}
         self.tick()
@@ -170,7 +194,8 @@ class Host:
         for row in catalog:
             bot = row['bot']
             if bot not in self.pumps:
-                unit = self.backend(self.root / 'units' / bot)
+                root = self.root / 'units' / bot
+                unit = self.cloud.runtime(root, self.store) if self.cloud else self.backend(root)
                 unit.sentinel = self.sentinel
                 worker = self.pump(self.store, bot, unit, self.idle)
                 self.pumps[bot] = worker
@@ -183,6 +208,8 @@ class Host:
             worker.join()
         self.sentinel.close()
         self.store.close()
+        if self.cloud:
+            self.cloud.close()
 
     def execute(self, command, *args):
         match command, args:
@@ -192,6 +219,8 @@ class Host:
                 return {'bot': bot, 'route': route}
             case 'send', (route, event_id, text):
                 return self.store.accept(route, event_id, text)
+            case 'web', (route, event_id, text):
+                return self.store.accept(route, event_id, text, source='web')
             case 'alarm', (bot, event_id, seconds, text):
                 self.store.schedule(bot, event_id, time.time()+int(seconds), text)
                 return {'scheduled': event_id}
@@ -218,10 +247,11 @@ class Host:
                 return {'bot': bot, 'intent': intent, 'state': decision}
             case 'status', ():
                 return [dict(row, phase=pump.phase, error=pump.error, drained=pump.drained, sqlite=getattr(pump.runtime, 'sqlite', None),
-                             fenced=[item['resource'] for item in self.store.intents(row['bot']) if item['state'] == 'unknown'])
+                             fenced=[item['resource'] for item in self.store.intents(row['bot']) if item['state'] == 'unknown'],
+                             **({'cloud_unit': pump.runtime.unit} if self.cloud else {}))
                         for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected register, send, alarm, receipt, grant, intents, intent, status or delete; see README')
+                raise ValueError('expected register, send, web, alarm, receipt, grant, intents, intent, status or delete; see README')
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -243,7 +273,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', type=Path, default=Path('.state'))
-    parser.add_argument('--backend', choices=BACKENDS, default='process')
+    parser.add_argument('--backend', choices=[*BACKENDS, 'kubernetes'], default='process')
     parser.add_argument('--idle', type=float, default=10)
     parser.add_argument('command', nargs='+')
     args = parser.parse_args()

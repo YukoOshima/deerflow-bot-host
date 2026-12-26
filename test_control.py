@@ -43,6 +43,34 @@ def test_order_and_replay_across_routes(store):
         store.accept('other-room', '1', 'hi')
 
 
+def test_web_and_im_share_order_but_not_event_ids(tmp_path):
+    first = Control(tmp_path)
+    try:
+        first.register('heron', 'room')
+        assert first.accept('room', '1', 'first')['seq'] == 1
+        assert first.accept('room', '1', 'second', source='web')['seq'] == 2
+    finally:
+        first.close()
+
+    second = Control(tmp_path)
+    try:
+        assert second.accept('room', '1', 'second', source='web')['seq'] == 2
+        with pytest.raises(ValueError, match='reused'):
+            second.accept('room', '1', 'changed', source='web')
+        with pytest.raises(ValueError, match='source'):
+            second.accept('room', '1', 'first', source='alarm')
+        assert second.pending('heron')['source'] == 'im'
+        second.record_import('heron', 1, 'run-1')
+        second.send_once('heron', 1, 'room', 'done', run_id='run-1', status='success')
+        assert second.pending('heron')['source'] == 'web'
+        assert second.catalog()[0]['tail'] == 2
+        second.begin_delete('heron')
+        with pytest.raises(ValueError, match='unknown route'):
+            second.accept('room', '2', 'late', source='web')
+    finally:
+        second.close()
+
+
 def test_import_and_ack_recovery(tmp_path):
     first = Control(tmp_path)
     first.register('heron', 'room')
@@ -67,6 +95,34 @@ def test_import_and_ack_recovery(tmp_path):
     third.send_once('heron', 2, 'room', 'done', run_id='run-b', status='success')
     assert third.pending('heron') is None
     third.close()
+
+
+def test_overdue_batch_rolls_back_and_replays_once(tmp_path):
+    first = Control(tmp_path)
+    try:
+        first.register('heron', 'room')
+        first.schedule('heron', 'a', 2, 'second')
+        first.schedule('heron', 'b', 1, 'first')
+        first.schedule('heron', 'later', time.time() + 3600, 'future')
+        first.db.execute('''CREATE TEMP TRIGGER fail_after_enqueue BEFORE DELETE ON alarms
+                            WHEN OLD.event_id = 'a' BEGIN SELECT RAISE(ABORT, 'disk'); END''')
+        with pytest.raises(sqlite3.IntegrityError, match='disk'):
+            first.fire_due()
+        row, = first.catalog()
+        assert (row['tail'], row['alarm']) == (0, 1)
+        assert first.pending('heron') is None
+    finally:
+        first.close()
+
+    for _ in range(2):
+        reopened = Control(tmp_path)
+        try:
+            reopened.fire_due()
+            row, = reopened.catalog()
+            assert row['tail'] == 2 and row['alarm'] > time.time()
+            assert [reopened.receipt('heron', seq)['text'] for seq in (1, 2)] == ['first', 'second']
+        finally:
+            reopened.close()
 
 
 def test_earliest_alarm_atomic_and_namespaced(store):

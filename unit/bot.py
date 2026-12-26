@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import secrets
 from pathlib import Path
 from uuid import uuid4
@@ -66,8 +67,8 @@ class OfflineModel(BaseChatModel):
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         if not any(isinstance(msg, SystemMessage) and PERSONA in msg.text for msg in messages):
             raise RuntimeError('missing Bot persona')
-        index = max(pos for pos, msg in enumerate(messages) if isinstance(msg, HumanMessage) and 'IM: ' in msg.text)
-        command = messages[index].text.split('IM: ', 1)[1].split('--- END USER INPUT ---')[0].strip()
+        index = max(pos for pos, msg in enumerate(messages) if isinstance(msg, HumanMessage) and re.search(r'(?:IM|Web): ', msg.text))
+        command = re.split(r'(?:IM|Web): ', messages[index].text, maxsplit=1)[1].split('--- END USER INPUT ---')[0].strip()
         results = [msg for msg in messages[index+1:] if isinstance(msg, ToolMessage)]
         if GATE and len(results) == int(GATE == 'K2'):
             from fixture import wait_for_release
@@ -140,7 +141,8 @@ async def admit(request: Request, event: dict):
     runs = require_agent_runs(request).for_plugin('bot-unit')
     try:
         thread = await runs.create_thread(thread_id=event['thread'])
-        text = 'IM: ' + event['text']
+        prefix = 'Web: ' if event.get('source') == 'web' else 'IM: '
+        text = prefix + event['text']
         key = f"{event['bot']}/{event['seq']}"
         if event.get('attempt'):
             key += f"/{event['attempt']}"

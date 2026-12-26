@@ -359,6 +359,51 @@ def service(tmp_path):
     service.close()
 
 
+def test_a_consumer_that_ends_before_it_reads_the_job_is_replayed(tmp_path):
+    class Early(host.Pump):
+        def before_send(self, child, event):
+            child.kill()
+            child.wait()
+
+    store = Control(tmp_path)
+    try:
+        store.register('heron', 'chat')
+        store.accept('chat', '1', 'hi')
+        unit = FakeUnit(tmp_path / 'unit')
+        unit.url, unit.headers = 'http://127.0.0.1:1', {}
+        with httpx.Client() as unit.client:
+            assert Early(store, 'heron', unit, 0).attempt(store.pending('heron')) is False  # the pump sends it again
+        assert store.catalog()[0]['imported'] == 0 and store.pending('heron')['run_id'] is None
+    finally:
+        store.close()
+
+
+def test_a_consumer_that_ends_after_the_import_is_replayed(tmp_path):
+    class Ledger(Control):
+        def record_import(self, *args):
+            super().record_import(*args)
+            late.kill()  # the import is stored, and the consumer never reads `imported`
+            late.wait()
+
+    class Late(host.Pump):
+        def after_create(self, child, event, run_id):
+            nonlocal late
+            late = child
+
+    late, store = None, Ledger(tmp_path)
+    try:
+        store.register('heron', 'chat')
+        store.accept('chat', '1', 'hi')
+        unit = FakeUnit(tmp_path / 'unit')
+        unit.url, unit.headers = 'http://127.0.0.1:1', {}
+        with httpx.Client() as unit.client:
+            event = dict(store.pending('heron'), run_id='run-1')  # the consumer reports a known Run without a request
+            assert Late(store, 'heron', unit, 0).attempt(event) is False
+        assert store.catalog()[0]['imported'] == 1 and store.pending('heron')['run_id'] == 'run-1'
+    finally:
+        store.close()
+
+
 def test_a_failed_drain_does_not_block_the_next_message(service):
     pump = service.pumps['heron']
     for seq in (1, 2):
