@@ -165,10 +165,21 @@ class Host:
         # A name, or for a drill a runtime class. It is set before the first tick, which starts the units of a restart.
         self.root, self.backend, self.idle, self.pump = root, BACKENDS.get(backend, backend), idle, pump
         # Before the first pump: all units share these, and bad settings must stop the host.
-        model_proxy.shared()
-        if issubclass(self.backend, CellRuntime):
+        proxy = model_proxy.shared()
+        self.cloud = None
+        if backend == 'kubernetes':
+            from cloud import Cluster
+            if proxy:
+                raise ValueError('Kubernetes units cannot reach the host loopback model proxy')
+            self.cloud = Cluster()
+        elif issubclass(self.backend, CellRuntime):
             cells.shared()
-        self.store = Control(root)
+        try:
+            self.store = Control(root, cloud=self.cloud.target if self.cloud else None)
+        except Exception:
+            if self.cloud:
+                self.cloud.close()
+            raise
         self.sentinel = sentinel.Sentinel(self.store)
         self.pumps = {}
         self.tick()
@@ -183,7 +194,8 @@ class Host:
         for row in catalog:
             bot = row['bot']
             if bot not in self.pumps:
-                unit = self.backend(self.root / 'units' / bot)
+                root = self.root / 'units' / bot
+                unit = self.cloud.runtime(root, self.store) if self.cloud else self.backend(root)
                 unit.sentinel = self.sentinel
                 worker = self.pump(self.store, bot, unit, self.idle)
                 self.pumps[bot] = worker
@@ -196,6 +208,8 @@ class Host:
             worker.join()
         self.sentinel.close()
         self.store.close()
+        if self.cloud:
+            self.cloud.close()
 
     def execute(self, command, *args):
         match command, args:
@@ -233,7 +247,8 @@ class Host:
                 return {'bot': bot, 'intent': intent, 'state': decision}
             case 'status', ():
                 return [dict(row, phase=pump.phase, error=pump.error, drained=pump.drained, sqlite=getattr(pump.runtime, 'sqlite', None),
-                             fenced=[item['resource'] for item in self.store.intents(row['bot']) if item['state'] == 'unknown'])
+                             fenced=[item['resource'] for item in self.store.intents(row['bot']) if item['state'] == 'unknown'],
+                             **({'cloud_unit': pump.runtime.unit} if self.cloud else {}))
                         for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
             case _:
                 raise ValueError('expected register, send, web, alarm, receipt, grant, intents, intent, status or delete; see README')
@@ -258,7 +273,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', type=Path, default=Path('.state'))
-    parser.add_argument('--backend', choices=BACKENDS, default='process')
+    parser.add_argument('--backend', choices=[*BACKENDS, 'kubernetes'], default='process')
     parser.add_argument('--idle', type=float, default=10)
     parser.add_argument('command', nargs='+')
     args = parser.parse_args()

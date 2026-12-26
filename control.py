@@ -20,7 +20,7 @@ class Delivery:
 
 
 class Control:
-    def __init__(self, root):
+    def __init__(self, root, *, cloud=None):
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.owner = exclusive(root / '.control.lock')
         self.lock = threading.Lock()
@@ -32,6 +32,8 @@ class Control:
             raise RuntimeError('control.db requires WAL and FULL')
         self.db.execute('PRAGMA secure_delete=ON')  # deleted mail must not stay in free pages
         self.db.executescript('''
+            CREATE TABLE IF NOT EXISTS cloud_units(
+                bot TEXT PRIMARY KEY, target TEXT NOT NULL, unit TEXT NOT NULL UNIQUE, volume TEXT);
             CREATE TABLE IF NOT EXISTS bots(
                 bot TEXT PRIMARY KEY, route TEXT NOT NULL UNIQUE, tail INTEGER DEFAULT 0,
                 imported INTEGER DEFAULT 0, ack INTEGER DEFAULT 0,
@@ -59,6 +61,11 @@ class Control:
             self.db.execute('VACUUM')  # rows deleted before secure_delete was on are still in free pages
         if not any(row['name'] == 'boot' for row in self.db.execute('PRAGMA table_info(bots)')):
             self.db.execute('ALTER TABLE bots ADD COLUMN boot TEXT')
+        self.cloud = cloud
+        if self.db.execute('''SELECT 1 FROM bots LEFT JOIN cloud_units USING(bot)
+                              WHERE cloud_units.target IS NOT ?''', (cloud,)).fetchone():
+            self.close()
+            raise ValueError('cloud target differs from the registered units')
         # This process is the only owner, so a request that was in progress belongs to a host that stopped,
         # and so does every unit that it had admitted.
         self.db.execute("UPDATE intents SET state='unknown', detail='the host stopped during the request' WHERE state='sending'")
@@ -83,6 +90,18 @@ class Control:
             raise ValueError('bad bot or route')
         with self.transaction() as db:
             db.execute('INSERT INTO bots(bot,route) VALUES(?,?)', (bot, route))
+            if self.cloud is not None:
+                db.execute('INSERT INTO cloud_units(bot,target,unit) VALUES(?,?,?)', (bot, self.cloud, secrets.token_hex(16)))
+
+    def cloud_unit(self, bot):
+        with self.lock:
+            return self.db.execute('SELECT unit,volume FROM cloud_units WHERE bot=?', (bot,)).fetchone()
+
+    def bind_volume(self, unit, volume):
+        with self.transaction() as db:
+            if not db.execute('UPDATE cloud_units SET volume=? WHERE unit=? AND (volume IS NULL OR volume=?)',
+                              (volume, unit, volume)).rowcount:
+                raise RuntimeError('cloud volume identity changed')
 
     def begin_boot(self, bot):
         """Admit the unit that starts now, in place of any earlier one. Returns its boot ID, or None for an unknown Bot.
@@ -122,6 +141,7 @@ class Control:
             if not self._truncate_wal():
                 raise RuntimeError('another reader keeps deleted rows in the control.db WAL')
         with self.transaction() as db:
+            db.execute('DELETE FROM cloud_units WHERE bot=? AND EXISTS(SELECT 1 FROM bots WHERE bot=? AND deleting)', (bot, bot))
             db.execute('DELETE FROM bots WHERE bot=? AND deleting', (bot,))
         with self.lock:
             self._truncate_wal()  # best effort: only the name and route remain, until the next start at the latest

@@ -1,5 +1,17 @@
 # Local evidence — DeerFlow #9332
 
+
+## Kubernetes and object cleanup (local verification)
+
+With Python 3.12, install requirements-cloud.txt plus `moto[s3]==5.2.7`. Run:
+
+~~~sh
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_control.py test_host.py test_model_proxy.py test_sentinel.py test_object_store.py test_cloud.py
+~~~
+
+117 passed. The Kubernetes SDK talked to a loopback API fixture; port-forward was mocked. Tests cover boot, pause, orphan deletion, ownership mismatch, namespace replacement and a PV that outlives its claim. Moto simulated a versioned bucket with an incomplete upload, a delete marker and a neighbouring prefix. A rejected batch left the route fenced; restarting with the original target cleared the retired prefix and preserved the neighbour.
+
+The cloud image also started locally under UID 10001 with a read-only root, temporary writable mounts, no network and all capabilities dropped. Gateway readiness returned HTTP 200 inside the container. This does not test a real scheduler, port-forward, CSI detach/reclaim or a provider bucket.
 2026-12-15, Apple M4 Pro, Darwin 27 arm64, Python 3.12.16 host, Docker Engine 28.3.0 linux/arm64. Unmodified DeerFlow `41e7a836c246981df7ebd7d0ee2cc9156f782ae9`, `deerflow-extension-api` 0.2.14. Commands and layout in [README](README.md). Local synthetic input only.
 
 **Result:** A–D and K0–K3 pass on both backends. One key suffices for a **consumer** crash. After **Gateway** SIGKILL, reusing that key returned the orphan as an error: the old pump stalled, not silently ACKed. A new persisted attempt only for a proven orphan recovered all six interrupted turns; both already-successful turns reused their original Run. One local reply each, not exactly-once tool execution. The host can drain its managed queue, **not all native writers**. The negative control below admitted a second Run during host drain. **Graceful SIGTERM can also lose a successful native Run's queued extraction** during another extraction's flush. No successful `memory_add` disappeared.
@@ -501,7 +513,7 @@ Boundary:
 - After cut S the host does not start the unit again by itself. A unit that fails to start holds its queue until an operator restarts the host.
 - Each alarm wakes the unit once, and several can be pending. There are no recurring rules. The W2 drill below covers downtime.
 - This run of `cuts.py` did not cover Web submissions. The mixed-source drill below covers that case.
-- The separate deletion drill below checks Classic history. This prototype has no object storage, so object versions and multipart uploads remain untested.
+- The separate deletion drill below checks Classic history. That drill did not use object storage; the Kubernetes and S3 tests below are separate.
 
 ### IM followed by Web across a host restart (2026-12-27)
 

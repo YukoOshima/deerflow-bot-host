@@ -1,0 +1,2 @@
+-r requirements-storage.txt
+kubernetes==34.1.0

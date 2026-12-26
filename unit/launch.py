@@ -12,10 +12,11 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         lock.truncate(0)
         print(os.getpid(), file=lock, flush=True)  # names the holder; exec keeps the PID
-        permit = root / '.permit'
+        permit = Path(os.environ.pop('BOT_PERMIT_FILE', root / '.permit'))
         if not secrets.compare_digest(permit.read_text(), os.environ.pop('BOOT_PERMIT')):
             raise SystemExit('invalid boot permit')
-        permit.unlink()
+        if permit == root / '.permit':
+            permit.unlink()
         os.environ.update(
             HOME=str(root), DEER_FLOW_HOME=str(root / 'home'),
             DEER_FLOW_CONFIG_PATH=os.environ.get('DEER_FLOW_CONFIG_PATH', str(Path(__file__).with_name('config.yaml'))),
