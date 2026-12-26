@@ -62,7 +62,7 @@ class Pump(threading.Thread):
     def attempt(self, event):
         unit = self.runtime
         job = {'url': unit.url, 'headers': unit.headers, 'cookies': dict(unit.client.cookies),
-               'event': {'thread': 'bot-' + self.bot, **{key: event[key] for key in ('bot', 'seq', 'text', 'run_id', 'attempt')}}}
+               'event': {'thread': 'bot-' + self.bot, **{key: event[key] for key in ('bot', 'seq', 'source', 'text', 'run_id', 'attempt')}}}
         with subprocess.Popen([sys.executable, ROOT / 'consumer.py'], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True, env={'PATH': os.environ['PATH']}) as child:
             self.before_send(child, event)
@@ -205,6 +205,8 @@ class Host:
                 return {'bot': bot, 'route': route}
             case 'send', (route, event_id, text):
                 return self.store.accept(route, event_id, text)
+            case 'web', (route, event_id, text):
+                return self.store.accept(route, event_id, text, source='web')
             case 'alarm', (bot, event_id, seconds, text):
                 self.store.schedule(bot, event_id, time.time()+int(seconds), text)
                 return {'scheduled': event_id}
@@ -234,7 +236,7 @@ class Host:
                              fenced=[item['resource'] for item in self.store.intents(row['bot']) if item['state'] == 'unknown'])
                         for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected register, send, alarm, receipt, grant, intents, intent, status or delete; see README')
+                raise ValueError('expected register, send, web, alarm, receipt, grant, intents, intent, status or delete; see README')
 
 
 class Handler(socketserver.StreamRequestHandler):

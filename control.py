@@ -146,13 +146,15 @@ class Control:
                    (bot, seq, source, event_id, text))
         return seq
 
-    def accept(self, route, event_id, text):
+    def accept(self, route, event_id, text, *, source='im'):
+        if source not in ('im', 'web'):
+            raise ValueError('unknown ingress source')
         with self.transaction() as db:
             row = db.execute('SELECT bot FROM bots WHERE route=? AND NOT deleting', (route,)).fetchone()
             if not row:
                 raise ValueError('unknown route')
             bot = row['bot']
-            seq = self._accept(db, bot, 'im', event_id, text)
+            seq = self._accept(db, bot, source, event_id, text)
         return {'bot': bot, 'seq': seq}
 
     def schedule(self, bot, event_id, due, text):
