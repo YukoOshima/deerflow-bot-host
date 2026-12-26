@@ -499,7 +499,7 @@ Boundary:
 
 - "One Run" holds for these cuts, for a consumer kill after admission (C) and for K3. A Gateway that is killed during a Run (K0-K2) leaves the interrupted Run as `error` and gets a second Run under the next attempt key, as recorded under K0-K3.
 - After cut S the host does not start the unit again by itself. A unit that fails to start holds its queue until an operator restarts the host.
-- Each alarm wakes the unit once, and several can be pending. There are no recurring rules. An alarm that falls due while the host is down was not drilled.
+- Each alarm wakes the unit once, and several can be pending. There are no recurring rules. The W2 drill below covers downtime.
 - This run of `cuts.py` did not cover Web submissions. The mixed-source drill below covers that case.
 - Gate 4 also asks that a delete leaves no object-storage versions and no events in classic Threads. This prototype has no object storage and runs no classic Gateway, so neither is checked.
 
@@ -508,4 +508,10 @@ Boundary:
 `web.py process` and `web.py docker` both passed on DeerFlow `64c63b17d` with the fixture model and Chromium. The IM and Web messages used the same ID (`1`) and different text. Chromium closed the tab without waiting for a receipt. With dispatch paused, the ledger held two messages and no imports or acknowledgements. After a clean host restart, retrying the Web message returned sequence 2. The consumer saw IM at ACK 0, then Web at ACK 1. Both native Runs succeeded, each matched its own receipt, and tail, imported and ACK all ended at 2.
 
 This checks a beacon that reached the host. A browser that fails to deliver a beacon needs a client retry with the original event ID. The drill uses a temporary page and a local receipt store; it does not test the production Next UI or an external IM provider.
+
+### W2: one-shot alarm due during downtime (2026-12-27)
+
+On both process and Docker with DeerFlow `64c63b17d`, the first turn stored `cedar` in memory and the workspace. The unit stopped. The host scheduled `recall`, closed before its deadline and stayed down until the deadline passed. At startup the host had already queued sequence 2 and removed the alarm. The unit booted once, returned both values and stopped. The two successful native Runs matched the original message and alarm receipts. On another restart the receipt was identical, all three watermarks were 2, the queue was empty and the unit had zero boots.
+
+An offline SQLite test aborts deletion of the second overdue alarm after its message is inserted. The whole batch rolls back. Reopening the ledger queues both messages in deadline order, leaves a future alarm pending and preserves the same two receipts across another reopen.
 
