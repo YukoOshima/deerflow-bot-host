@@ -154,7 +154,7 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 | `test_host.py` | Offline tests for hostile or broken units: planted links, slow requests, interrupted deletes. |
 | `model_proxy.py`, `test_model_proxy.py` | Host-side proxy that holds the model provider key. |
 | `model.py`, `fake_provider.py` | A full turn through that proxy against a local OpenAI-compatible provider. |
-| `delete.py` | Deletion of a running, stopped and orphaned Bot next to one that must survive. |
+| `delete.py` | Delete a running, stopped and orphaned Bot. Check that a second Bot survives and an independent Classic Gateway retains exactly the same Run, messages and events for the same thread ID. |
 | `drain.py` | The S3 drain API in the idle path, against a DeerFlow revision that has it. |
 | `sentinel.py`, `test_sentinel.py`, `outbound.py` | Host-side broker for external writes with a per-resource fence, its offline tests and the drill with a real Gateway. |
 | `stale.py` | A Gateway that outlives its host in a turn that writes: the volume, the old key and the old boot ID at the next host. |
