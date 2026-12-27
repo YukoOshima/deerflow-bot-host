@@ -39,6 +39,7 @@ class Pump(threading.Thread):
         self.stop_token = None
         self.turn_timeout = turn_timeout()
         self.interrupted = threading.Event()
+        self.shutdown_run = None
         self.consumer = None
 
     def interrupt_turn(self):
@@ -77,6 +78,22 @@ class Pump(threading.Thread):
     def before_stop(self):
         pass
 
+    def interrupt_unit(self, event):
+        try:
+            pending = self.store.pending(self.bot)
+            if pending and pending['run_id'] and (pending['seq'], pending['attempt']) == (event['seq'], event['attempt']):
+                run_id = pending['run_id']
+                response = self.runtime.client.get(f'/api/threads/bot-{self.bot}/runs/{run_id}',
+                                                   headers=self.runtime.headers, timeout=1)
+                response.raise_for_status()
+                run = response.json()
+                if isinstance(run, dict) and run.get('run_id') == run_id and run.get('status') in ('pending', 'running'):
+                    self.shutdown_run = (event['seq'], event['attempt'], run_id)
+        except (httpx.HTTPError, ValueError, sqlite3.Error) as error:
+            print(f'{self.bot}: could not confirm active Run before shutdown: {type(error).__name__}', flush=True)
+        finally:
+            self._kill()
+
     def attempt(self, event):
         unit = self.runtime
         if not event['run_id']:
@@ -105,7 +122,7 @@ class Pump(threading.Thread):
             self.consumer = None
             if code == -signal.SIGKILL:
                 if self.interrupted.is_set():
-                    self._kill()
+                    self.interrupt_unit(event)
                 return False
             if code == os.EX_TEMPFAIL:
                 unit.confirm_exit()
@@ -143,6 +160,12 @@ class Pump(threading.Thread):
                 traceback.print_exc()
         finally:
             stopped = self.phase != 'blocked' and self.confirm_stop()
+            if stopped and self.shutdown_run:
+                try:
+                    self.store.confirm_shutdown_run(self.bot, *self.shutdown_run)
+                except (ValueError, sqlite3.Error) as error:
+                    self.error = f'shutdown Run not confirmed: {error}'
+                    print(f'{self.bot}: {self.error}', flush=True)
             if stopped and self.error and self.attached and self.store.pending(self.bot):
                 self.retry_token = secrets.token_hex(16)
             self.phase = 'blocked' if self.error else 'stopped'

@@ -44,10 +44,15 @@ def directory(tmp_path, monkeypatch):
 
 def test_options_isolate_unavailable_picker():
     class Available:
+        incomplete = False
+
+        def snapshot(self):
+            return self.options(), self.incomplete
+
         def options(self):
             return [{'id': 'example'}]
 
-    class Unavailable:
+    class Unavailable(Available):
         def options(self):
             raise ValueError('bad catalog')
 
@@ -93,6 +98,16 @@ models:
         assert options['models'][0]['id'] == 'maps'
         assert options['marketplace'][0]['id'] == 'atlas'
         lookup = next(item['id'] for item in options['mcp'] if item['label'] == 'lookup')
+        config = directory / 'extensions_config.json'
+        original = config.read_text()
+        changed = json.loads(original)
+        changed['mcpServers']['directory']['headers'] = {'X-Test': 'rotated-value'}
+        config.write_text(json.dumps(changed))
+        stale = service.execute('options')
+        assert stale['mcp'] == [] and stale['unavailable'] == ['mcp']
+        assert 'rotated-value' not in str(stale)
+        config.write_text(original)
+        assert service.execute('options') == options
         policy = {'avatar': 'star', 'model': 'deerflow:maps', 'skills': ['skill:atlas'], 'tools': [], 'mcp': [lookup]}
         for invalid in ({'model': 'deerflow:missing'}, {'skills': ['skill:missing']}, {'mcp': ['mcp_missing']}):
             with pytest.raises(ValueError):

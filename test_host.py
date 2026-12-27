@@ -392,8 +392,16 @@ def test_mixed_model_content_reaches_receipts_without_retries(tmp_path, monkeypa
         provider.close()
 
 
-def test_shutdown_grace_preserves_unfinished_turn_for_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize('graceful', [False, True])
+def test_shutdown_grace_preserves_unfinished_turn_for_restart(tmp_path, monkeypatch, graceful):
     provider = FakeProvider()
+    try:
+        exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful)
+    finally:
+        provider.close()
+
+
+def exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful):
     provider.gate.clear()
     monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
     monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
@@ -408,21 +416,42 @@ def test_shutdown_grace_preserves_unfinished_turn_for_restart(tmp_path, monkeypa
         until(lambda: provider.seen, timeout=90)
         run_id = until(lambda: service.store.pending('heron')['run_id'])
         worker = service.pumps['heron']
+        if graceful:
+            monkeypatch.setattr(worker.runtime, 'kill', lambda: None)
     finally:
         started = time.monotonic()
         service.close()
         elapsed = time.monotonic() - started
         provider.gate.set()
-        provider.close()
-    assert 0.9 <= elapsed < 10
+    assert 0.9 <= elapsed < (65 if graceful else 10)
     assert not worker.is_alive() and worker.runtime.status() == 'stopped'
     store = Control(tmp_path)
     try:
         pending = store.pending('heron')
         assert (pending['seq'], pending['attempt'], pending['run_id'], pending['reply']) == (1, 1, run_id, None)
+        assert pending['shutdown_run'] == run_id
         assert store.receipt('heron', 2)['run_id'] is None
     finally:
         store.close()
+    outcomes = []
+    retry = Control.retry_orphan
+
+    def record_retry(control, bot, seq, attempt, run_id, status, stop_reason):
+        outcomes.append((status, stop_reason))
+        return retry(control, bot, seq, attempt, run_id, status, stop_reason)
+
+    monkeypatch.setattr(Control, 'retry_orphan', record_retry)
+    resumed = Host(tmp_path)
+    try:
+        until(lambda: resumed.store.receipt('heron', 2)['reply'] or resumed.pumps['heron'].error, timeout=90)
+        assert not resumed.pumps['heron'].error
+        assert outcomes == [('interrupted', None) if graceful else ('error', 'orphan_recovered')]
+        first = resumed.store.receipt('heron', 1)
+        assert first['reply'] and first['attempt'] == 2 and first['run_id'] != run_id
+        assert first['shutdown_run'] is None and resumed.store.catalog()[0]['ack'] == 2
+        assert resumed.store.receipt('heron', 2)['attempt'] == 1
+    finally:
+        resumed.close()
 
 
 def test_terminal_interrupt_finishes_current_turn(monkeypatch):
