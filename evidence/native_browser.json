@@ -1,0 +1,5511 @@
+{
+  "verdict": {
+    "disabled": true,
+    "enabled": true,
+    "crossed_build_is_caught": true,
+    "classic_same_when_disabled_and_enabled": true,
+    "classic_returns_from_bots_as_from_chats": true
+  },
+  "disabled": {
+    "variant": "disabled",
+    "ports": {
+      "disabled": {
+        "gateway": 58275,
+        "frontend": 58276,
+        "desk": 58277
+      },
+      "enabled": {
+        "gateway": 58278,
+        "frontend": 58279,
+        "desk": 58280
+      },
+      "crossed": {
+        "gateway": 58281,
+        "frontend": 58282,
+        "desk": 58283
+      }
+    },
+    "frontend_revision": "7961d4ac8994644726bbda001a2ef8d2def222e7",
+    "host_revision": "0e56619cc5d5cbb8b33b06f430d8eec195b435a2",
+    "unit_revision": "86e0427604daef8e6b55294729a285aa522bf201",
+    "browser_exit": 0,
+    "browser": "151.0.7922.34",
+    "violations": [],
+    "disabled_page": "Workspace\nBots\n\nBots require a local single-user workspace with the Bot Host integration enabled.",
+    "classic": {
+      "threads": [
+        "33377c47-ba3d-4c03-9d14-7473f331b7fa"
+      ],
+      "runs": 10,
+      "contract": {
+        "create": {
+          "status": 200,
+          "type": "text/event-stream; charset=utf-8",
+          "request": [
+            "assistant_id",
+            "config",
+            "context",
+            "input",
+            "on_disconnect",
+            "stream_mode"
+          ]
+        },
+        "stream": {
+          "status": 200,
+          "partial": true,
+          "pointer": true
+        },
+        "inputs": {
+          "status": 200,
+          "target": true,
+          "mode": "queue",
+          "response": [
+            "context",
+            "created_at",
+            "id",
+            "message_id",
+            "mode",
+            "source",
+            "status",
+            "target_run_id",
+            "text"
+          ],
+          "followed": 200
+        },
+        "resume_stream": {
+          "status": 200,
+          "type": "text/event-stream; charset=utf-8"
+        },
+        "runs_after_inputs": 3,
+        "wait": {
+          "status": 200,
+          "reply": true,
+          "response": [
+            "artifacts",
+            "background_tasks",
+            "delegations",
+            "messages",
+            "skill_context",
+            "thread_data",
+            "tool_artifact_processed",
+            "tool_artifacts",
+            "uploaded_files",
+            "viewed_images"
+          ]
+        },
+        "command_resume": {
+          "without_pause": 409,
+          "pause": 200,
+          "reply_before": false,
+          "statuses_while_paused": [
+            "success",
+            "success",
+            "success",
+            "success",
+            "success"
+          ],
+          "status": 200,
+          "reply": true
+        },
+        "run_statuses": [
+          "success",
+          "success",
+          "success",
+          "success",
+          "success",
+          "success"
+        ]
+      }
+    },
+    "bots": {},
+    "switches": [
+      {
+        "to": "classic",
+        "milliseconds": 28
+      },
+      {
+        "to": "classic",
+        "milliseconds": 35
+      },
+      {
+        "to": "classic",
+        "milliseconds": 27
+      },
+      {
+        "to": "classic",
+        "milliseconds": 34
+      },
+      {
+        "to": "classic",
+        "milliseconds": 43
+      },
+      {
+        "to": "classic",
+        "milliseconds": 37
+      },
+      {
+        "to": "classic",
+        "milliseconds": 36
+      },
+      {
+        "to": "classic",
+        "milliseconds": 38
+      },
+      {
+        "to": "classic",
+        "milliseconds": 35
+      },
+      {
+        "to": "classic",
+        "milliseconds": 37
+      },
+      {
+        "to": "classic",
+        "milliseconds": 33
+      },
+      {
+        "to": "classic",
+        "milliseconds": 23
+      },
+      {
+        "to": "classic",
+        "milliseconds": 30
+      },
+      {
+        "to": "classic",
+        "milliseconds": 73
+      },
+      {
+        "to": "classic",
+        "milliseconds": 44
+      },
+      {
+        "to": "classic",
+        "milliseconds": 55
+      },
+      {
+        "to": "classic",
+        "milliseconds": 37
+      },
+      {
+        "to": "classic",
+        "milliseconds": 57
+      },
+      {
+        "to": "classic",
+        "milliseconds": 37
+      },
+      {
+        "to": "classic",
+        "milliseconds": 56
+      },
+      {
+        "to": "classic",
+        "milliseconds": 38
+      },
+      {
+        "to": "classic",
+        "milliseconds": 54
+      },
+      {
+        "to": "classic",
+        "milliseconds": 39
+      },
+      {
+        "to": "classic",
+        "milliseconds": 123
+      },
+      {
+        "to": "classic",
+        "milliseconds": 30
+      }
+    ],
+    "phases": {
+      "return_without_bots": [
+        {
+          "crossings": 1,
+          "reply_shown": true,
+          "milliseconds": 108,
+          "still_working": false
+        },
+        {
+          "crossings": 2,
+          "reply_shown": true,
+          "milliseconds": 114,
+          "still_working": false
+        },
+        {
+          "crossings": 8,
+          "reply_shown": false,
+          "milliseconds": 10000,
+          "still_working": true,
+          "shown_after_reload": true
+        }
+      ],
+      "return_after_plain_switching": {
+        "reply_shown": false,
+        "milliseconds": 10001,
+        "still_working": true,
+        "shown_after_reload": true
+      }
+    },
+    "page_errors": [],
+    "failed_requests": [
+      {
+        "at": 574,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 578,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/scheduled-tasks?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 584,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/usage?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 586,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/capabilities?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 587,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/trash?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 626,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/scheduled-tasks?_rsc=vmV3YEvdiF-J1ip9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 627,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats?_rsc=vmV3YEvdiF-J1ip9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 627,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/usage?_rsc=vmV3YEvdiF-J1ip9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 637,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/trash?_rsc=vmV3YEvdiF-J1ip9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2842,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats?_rsc=8QVE3UPMovP6K7Eq",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2849,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/scheduled-tasks?_rsc=8QVE3UPMovP6K7Eq",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2849,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/usage?_rsc=8QVE3UPMovP6K7Eq",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2854,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats/new?_rsc=56J-ztniHWxo9Max",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2858,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats?_rsc=56J-ztniHWxo9Max",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2871,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/trash?_rsc=56J-ztniHWxo9Max",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9286,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/capabilities?_rsc=8QVE3UPMovP6K7Eq",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9290,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/trash?_rsc=8QVE3UPMovP6K7Eq",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9297,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats?_rsc=56J-ztniHWxo9Max",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9301,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/scheduled-tasks?_rsc=56J-ztniHWxo9Max",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9521,
+        "step": "away-chats",
+        "method": "POST",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/runs/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9529,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace?_rsc=c5a7egrdPfC0xswg",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9683,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9895,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats/new?_rsc=56J-ztniHWxo9Max",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9898,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/usage?_rsc=56J-ztniHWxo9Max",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9903,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/capabilities?_rsc=56J-ztniHWxo9Max",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10065,
+        "step": "away-chats",
+        "method": "POST",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/runs/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10071,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace?_rsc=c5a7egrdPfC0xswg",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10174,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10174,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/token-usage?include_active=true",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10174,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10378,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10616,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/capabilities?_rsc=56J-ztniHWxo9Max",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10782,
+        "step": "away-chats",
+        "method": "POST",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/runs/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10786,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace?_rsc=dDEe2W1bJ3cnsxdp",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10788,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace?_rsc=c5a7egrdPfC0xswg",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10905,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10905,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/token-usage?include_active=true",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10905,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11013,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11013,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11013,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/token-usage?include_active=true",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11014,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/scheduled-tasks",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "POST",
+        "url": "http://localhost:58276/api/threads/search",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/skills",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/runs/46d046a8-eec4-4ee5-b140-3b679a37555f",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/runs?limit=10&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/subagent-batches?limit=20",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11652,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11653,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/runs/46d046a8-eec4-4ee5-b140-3b679a37555f",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11653,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11653,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11653,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11653,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/runs/46d046a8-eec4-4ee5-b140-3b679a37555f",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11653,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats?_rsc=IQ-psIWgjVD8O18Z",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11653,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11713,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/runs/46d046a8-eec4-4ee5-b140-3b679a37555f",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11713,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/token-usage?include_active=true",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11715,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11715,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11715,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11716,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 22102,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats/new?_rsc=56J-ztniHWxo9Max",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 22102,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats?_rsc=56J-ztniHWxo9Max",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 22102,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/scheduled-tasks?_rsc=56J-ztniHWxo9Max",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 22571,
+        "step": "rapid-without-bots",
+        "method": "POST",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/runs/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 22577,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace?_rsc=c5a7egrdPfC0xswg",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 22824,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/runs/4fc2b949-d55c-4464-b66c-6a80b74704dc/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23030,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats?_rsc=IQ-psIWgjVD8O18Z",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23037,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23037,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23254,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23254,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/token-usage?include_active=true",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23254,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23467,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23467,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/token-usage?include_active=true",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23467,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23689,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23915,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23915,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/runs/4fc2b949-d55c-4464-b66c-6a80b74704dc",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23915,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/capabilities/installations/lark?scope=all",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23915,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23915,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/runs?limit=10&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23915,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/capabilities/installations/business?scope=all",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23915,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/scheduled-tasks",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23915,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/mcp/personal/config",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23915,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23915,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/skills",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/mcp/user-oauth",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/runs/4fc2b949-d55c-4464-b66c-6a80b74704dc",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats/33377c47-ba3d-4c03-9d14-7473f331b7fa?_rsc=75_EU8PTk1pouLSK",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/scheduled-tasks",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/mcp/user-oauth",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/mcp/config",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/mcp/user-oauth",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/subagent-batches?limit=20",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/capabilities/installations/mcp?scope=all",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/capabilities/installations/computer_use?scope=all",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/runs/4fc2b949-d55c-4464-b66c-6a80b74704dc",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23916,
+        "step": "rapid-without-bots",
+        "method": "POST",
+        "url": "http://localhost:58276/api/threads/search",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23969,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa/runs/4fc2b949-d55c-4464-b66c-6a80b74704dc/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23970,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/mcp/user-oauth",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34366,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/langgraph/threads/33377c47-ba3d-4c03-9d14-7473f331b7fa",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34366,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34372,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/scheduled-tasks?_rsc=dDEe2W1bJ3cnsxdp",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34372,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace?_rsc=dDEe2W1bJ3cnsxdp",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34372,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/trash?_rsc=dDEe2W1bJ3cnsxdp",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34372,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/capabilities?_rsc=dDEe2W1bJ3cnsxdp",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34377,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats/new?_rsc=c5a7egrdPfC0xswg",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34377,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/scheduled-tasks?_rsc=c5a7egrdPfC0xswg",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34377,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/usage?_rsc=c5a7egrdPfC0xswg",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34377,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace?_rsc=c5a7egrdPfC0xswg",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34379,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/capabilities?_rsc=c5a7egrdPfC0xswg",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34379,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/trash?_rsc=c5a7egrdPfC0xswg",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 49495,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/trash?_rsc=zBHq-LwxCtq7Axle",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 49495,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace?_rsc=zBHq-LwxCtq7Axle",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 49498,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats/new?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 49501,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 49502,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/chats/33377c47-ba3d-4c03-9d14-7473f331b7fa?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 49502,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/usage?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 49502,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/scheduled-tasks?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 49507,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/capabilities?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 49507,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace/trash?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 49507,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58276/workspace?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      }
+    ],
+    "page_loads": [
+      278,
+      2676,
+      8938,
+      9027,
+      9694,
+      10386,
+      21781,
+      21933,
+      34025,
+      34196,
+      49410
+    ],
+    "counts": {
+      "requests": 1831,
+      "classic_api": 976,
+      "bot_host": 0,
+      "bot_host_paths": {},
+      "observed_calls_api": 1019,
+      "observed_calls_bot_host": 0,
+      "aborted_before_send": 43,
+      "shell_feed_with_thread_cursor_from_other_views": 1,
+      "classic_calls_after_leaving": [],
+      "cache_writes": 401,
+      "cache_keys": 47,
+      "storage_writes": 152,
+      "screens": 135,
+      "documents": 11,
+      "violations": 0
+    },
+    "server": {
+      "classic_runs": [
+        [
+          "33377c47-ba3d-4c03-9d14-7473f331b7fa",
+          "61547a60-6d63-4d78-8a50-1e25d6d12427",
+          "success"
+        ],
+        [
+          "33377c47-ba3d-4c03-9d14-7473f331b7fa",
+          "ac2ae23b-1ebf-4496-a7da-72eddc61b466",
+          "success"
+        ],
+        [
+          "33377c47-ba3d-4c03-9d14-7473f331b7fa",
+          "0e13b2e9-8b3b-4139-a349-8874adc243b0",
+          "success"
+        ],
+        [
+          "33377c47-ba3d-4c03-9d14-7473f331b7fa",
+          "d8fb0978-ef64-4aa5-909a-f571973b7193",
+          "success"
+        ],
+        [
+          "33377c47-ba3d-4c03-9d14-7473f331b7fa",
+          "5fd8a0ab-57d9-4f2c-81ca-e669df50ece9",
+          "success"
+        ],
+        [
+          "33377c47-ba3d-4c03-9d14-7473f331b7fa",
+          "65c073be-c689-47d3-a492-6f447b3f4e67",
+          "success"
+        ],
+        [
+          "33377c47-ba3d-4c03-9d14-7473f331b7fa",
+          "65212f14-79c6-4adc-b14c-72352e3924ff",
+          "success"
+        ],
+        [
+          "33377c47-ba3d-4c03-9d14-7473f331b7fa",
+          "8146b451-c176-48b3-84cf-8819ca555777",
+          "success"
+        ],
+        [
+          "33377c47-ba3d-4c03-9d14-7473f331b7fa",
+          "46d046a8-eec4-4ee5-b140-3b679a37555f",
+          "success"
+        ],
+        [
+          "33377c47-ba3d-4c03-9d14-7473f331b7fa",
+          "4fc2b949-d55c-4464-b66c-6a80b74704dc",
+          "success"
+        ]
+      ],
+      "classic_log_mentions_bot": 0,
+      "classic_log_control_probe": 0,
+      "bots": {}
+    },
+    "server_problems": []
+  },
+  "enabled": {
+    "variant": "enabled",
+    "ports": {
+      "disabled": {
+        "gateway": 58275,
+        "frontend": 58276,
+        "desk": 58277
+      },
+      "enabled": {
+        "gateway": 58278,
+        "frontend": 58279,
+        "desk": 58280
+      },
+      "crossed": {
+        "gateway": 58281,
+        "frontend": 58282,
+        "desk": 58283
+      }
+    },
+    "frontend_revision": "7961d4ac8994644726bbda001a2ef8d2def222e7",
+    "host_revision": "0e56619cc5d5cbb8b33b06f430d8eec195b435a2",
+    "unit_revision": "86e0427604daef8e6b55294729a285aa522bf201",
+    "browser_exit": 0,
+    "browser": "151.0.7922.34",
+    "violations": [],
+    "negative_control": {
+      "rules": [
+        "bot-call-from-other-view",
+        "bot-data-to-classic",
+        "cache-foreign-data",
+        "cache-key-shared",
+        "foreign-text-on-screen",
+        "storage-bot-data"
+      ],
+      "missed": [],
+      "classic_probe": "/api/threads/bot-bot-1a5e4391ceb45d5814eda4354b9f8fae/state"
+    },
+    "classic": {
+      "threads": [
+        "b28c37ba-99b9-4a1b-aa35-ffa3bc04b500"
+      ],
+      "runs": 14,
+      "contract": {
+        "create": {
+          "status": 200,
+          "type": "text/event-stream; charset=utf-8",
+          "request": [
+            "assistant_id",
+            "config",
+            "context",
+            "input",
+            "on_disconnect",
+            "stream_mode"
+          ]
+        },
+        "stream": {
+          "status": 200,
+          "partial": true,
+          "pointer": true
+        },
+        "inputs": {
+          "status": 200,
+          "target": true,
+          "mode": "queue",
+          "response": [
+            "context",
+            "created_at",
+            "id",
+            "message_id",
+            "mode",
+            "source",
+            "status",
+            "target_run_id",
+            "text"
+          ],
+          "followed": 200
+        },
+        "resume_stream": {
+          "status": 200,
+          "type": "text/event-stream; charset=utf-8"
+        },
+        "runs_after_inputs": 3,
+        "wait": {
+          "status": 200,
+          "reply": true,
+          "response": [
+            "artifacts",
+            "background_tasks",
+            "delegations",
+            "messages",
+            "skill_context",
+            "thread_data",
+            "tool_artifact_processed",
+            "tool_artifacts",
+            "uploaded_files",
+            "viewed_images"
+          ]
+        },
+        "command_resume": {
+          "without_pause": 409,
+          "pause": 200,
+          "reply_before": false,
+          "statuses_while_paused": [
+            "success",
+            "success",
+            "success",
+            "success",
+            "success"
+          ],
+          "status": 200,
+          "reply": true
+        },
+        "run_statuses": [
+          "success",
+          "success",
+          "success",
+          "success",
+          "success",
+          "success"
+        ]
+      }
+    },
+    "bots": {
+      "Alder": {
+        "bot": "bot-1a5e4391ceb45d5814eda4354b9f8fae",
+        "route": "desk-5f4492768774d756b448c42f8451f4e5",
+        "sent": [
+          "alder-first",
+          "hold-alder-rapid"
+        ]
+      },
+      "Birch": {
+        "bot": "bot-5614c17a852a84053270fa6059b95d2a",
+        "route": "desk-4d0a05f21f0cdbc937f6eccfa672bda9",
+        "sent": [
+          "birch-first",
+          "hold-birch-rapid"
+        ]
+      }
+    },
+    "switches": [
+      {
+        "to": "classic",
+        "milliseconds": 29
+      },
+      {
+        "to": "classic",
+        "milliseconds": 35
+      },
+      {
+        "to": "classic",
+        "milliseconds": 31
+      },
+      {
+        "to": "classic",
+        "milliseconds": 36
+      },
+      {
+        "to": "classic",
+        "milliseconds": 35
+      },
+      {
+        "to": "classic",
+        "milliseconds": 37
+      },
+      {
+        "to": "classic",
+        "milliseconds": 45
+      },
+      {
+        "to": "classic",
+        "milliseconds": 35
+      },
+      {
+        "to": "classic",
+        "milliseconds": 36
+      },
+      {
+        "to": "classic",
+        "milliseconds": 35
+      },
+      {
+        "to": "classic",
+        "milliseconds": 52
+      },
+      {
+        "to": "classic",
+        "milliseconds": 19
+      },
+      {
+        "to": "classic",
+        "milliseconds": 30
+      },
+      {
+        "to": "classic",
+        "milliseconds": 70
+      },
+      {
+        "to": "classic",
+        "milliseconds": 44
+      },
+      {
+        "to": "classic",
+        "milliseconds": 66
+      },
+      {
+        "to": "classic",
+        "milliseconds": 35
+      },
+      {
+        "to": "classic",
+        "milliseconds": 57
+      },
+      {
+        "to": "classic",
+        "milliseconds": 37
+      },
+      {
+        "to": "classic",
+        "milliseconds": 53
+      },
+      {
+        "to": "classic",
+        "milliseconds": 35
+      },
+      {
+        "to": "classic",
+        "milliseconds": 56
+      },
+      {
+        "to": "classic",
+        "milliseconds": 38
+      },
+      {
+        "to": "classic",
+        "milliseconds": 118
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 76
+      },
+      {
+        "to": "classic",
+        "milliseconds": 25
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 66
+      },
+      {
+        "to": "classic",
+        "milliseconds": 29
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 179
+      },
+      {
+        "to": "classic",
+        "milliseconds": 32
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 67
+      },
+      {
+        "to": "classic",
+        "milliseconds": 30
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 154
+      },
+      {
+        "to": "classic",
+        "milliseconds": 29
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 112
+      },
+      {
+        "to": "classic",
+        "milliseconds": 29
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 105
+      },
+      {
+        "to": "classic",
+        "milliseconds": 29
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 104
+      },
+      {
+        "to": "classic",
+        "milliseconds": 31
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 120
+      },
+      {
+        "to": "classic",
+        "milliseconds": 27
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 105
+      },
+      {
+        "to": "classic",
+        "milliseconds": 30
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 104
+      },
+      {
+        "to": "classic",
+        "milliseconds": 28
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 68
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 62
+      },
+      {
+        "to": "classic",
+        "milliseconds": 25
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 138
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 56
+      },
+      {
+        "to": "classic",
+        "milliseconds": 29
+      },
+      {
+        "to": "classic",
+        "milliseconds": 56
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 91
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 67
+      },
+      {
+        "to": "classic",
+        "milliseconds": 28
+      },
+      {
+        "to": "classic",
+        "milliseconds": 56
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 132
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 66
+      },
+      {
+        "to": "classic",
+        "milliseconds": 29
+      },
+      {
+        "to": "classic",
+        "milliseconds": 55
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 133
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 67
+      },
+      {
+        "to": "classic",
+        "milliseconds": 29
+      },
+      {
+        "to": "classic",
+        "milliseconds": 72
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 90
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 67
+      },
+      {
+        "to": "classic",
+        "milliseconds": 29
+      },
+      {
+        "to": "classic",
+        "milliseconds": 54
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 75
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 67
+      },
+      {
+        "to": "classic",
+        "milliseconds": 28
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 86
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 68
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 66
+      },
+      {
+        "to": "classic",
+        "milliseconds": 30
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 65
+      }
+    ],
+    "phases": {
+      "return_without_bots": [
+        {
+          "crossings": 1,
+          "reply_shown": true,
+          "milliseconds": 204,
+          "still_working": false
+        },
+        {
+          "crossings": 2,
+          "reply_shown": true,
+          "milliseconds": 207,
+          "still_working": false
+        },
+        {
+          "crossings": 8,
+          "reply_shown": false,
+          "milliseconds": 10002,
+          "still_working": true,
+          "shown_after_reload": true
+        }
+      ],
+      "return_after_plain_switching": {
+        "reply_shown": false,
+        "milliseconds": 10002,
+        "still_working": true,
+        "shown_after_reload": true
+      },
+      "return_via_bot": [
+        {
+          "crossings": 1,
+          "reply_shown": true,
+          "milliseconds": 203,
+          "still_working": false
+        },
+        {
+          "crossings": 2,
+          "reply_shown": true,
+          "milliseconds": 116,
+          "still_working": false
+        },
+        {
+          "crossings": 8,
+          "reply_shown": false,
+          "milliseconds": 10000,
+          "still_working": true,
+          "shown_after_reload": true
+        }
+      ],
+      "held_before_switching": {
+        "classic": true,
+        "bots": true
+      },
+      "same_query_client": true,
+      "held_after_switching": {
+        "classic": true,
+        "bots": true
+      },
+      "return_from_bots": {
+        "reply_shown": false,
+        "milliseconds": 10004,
+        "still_working": true,
+        "shown_after_reload": true
+      }
+    },
+    "page_errors": [
+      {
+        "at": 66952,
+        "step": "rapid",
+        "message": "Unable to connect to LangGraph server. Please ensure the server is running and accessible. Original error: Failed to fetch",
+        "url": "http://localhost:58279/workspace/chats/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+        "stack": "ConnectionError: Unable to connect to LangGraph server. Please ensure the server is running and accessible. Original error: Failed to fetch\n    at Object.onFailedAttempt (http://localhost:58279/_next/static/chunks/0_vhcuvwa8qkj.js:1:29059)\n    at l (http://localhost:58279/_next/static/chunks/0_vhcuvwa8qkj.js:1:17934)\n    at u (http://localhost:58279/_next/static/chunks/0_vhcuvwa8qkj.js:1:20023)\n    at async http://localhost:58279/_next/static/chunks/0_vhcuvwa8qkj.js:1:25890"
+      }
+    ],
+    "failed_requests": [
+      {
+        "at": 477,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/chats?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 486,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/agents?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 487,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/scheduled-tasks?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 489,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/usage?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 515,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/capabilities?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 516,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/trash?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 525,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/usage?_rsc=vmV3YEvdiF-J1ip9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 527,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/capabilities?_rsc=vmV3YEvdiF-J1ip9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 527,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/trash?_rsc=vmV3YEvdiF-J1ip9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 527,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/scheduled-tasks?_rsc=vmV3YEvdiF-J1ip9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2672,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/usage?_rsc=QkmadRAplO323gzX",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2684,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/chats/new?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2686,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/chats?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2687,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/scheduled-tasks?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2689,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/usage?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2691,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/capabilities?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2691,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/trash?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2691,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9057,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/usage?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9057,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/capabilities?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9057,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/trash?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9268,
+        "step": "away-chats",
+        "method": "POST",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9276,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace?_rsc=c5a7egrdPfC0xswg",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9445,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9704,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/chats/new?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9705,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/chats?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9708,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/capabilities?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9725,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/trash?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9725,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9913,
+        "step": "away-chats",
+        "method": "POST",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9918,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace?_rsc=c5a7egrdPfC0xswg",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10020,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10020,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage?include_active=true",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10020,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10258,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10577,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/usage?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10578,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/scheduled-tasks?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10754,
+        "step": "away-chats",
+        "method": "POST",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10757,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace?_rsc=dDEe2W1bJ3cnsxdp",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10759,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace?_rsc=c5a7egrdPfC0xswg",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10872,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10970,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10970,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10970,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage?include_active=true",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 10970,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11083,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11083,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11197,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11624,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/skills",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11624,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11624,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/6bf990b5-aaf6-450d-b0fa-a6d379cc9155",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11624,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11624,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11624,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11624,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11624,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/chats?_rsc=Ar_7P9_ReWFfRTFe",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11624,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/6bf990b5-aaf6-450d-b0fa-a6d379cc9155",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11624,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11624,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "POST",
+        "url": "http://localhost:58279/api/threads/search",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/subagent-batches?limit=20",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/scheduled-tasks",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/6bf990b5-aaf6-450d-b0fa-a6d379cc9155",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11625,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs?limit=10&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11685,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/6bf990b5-aaf6-450d-b0fa-a6d379cc9155",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11685,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage?include_active=true",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11688,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11688,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11688,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 11688,
+        "step": "away-chats",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 22064,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/scheduled-tasks?_rsc=SrLvCBdX1evNLQV9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 22493,
+        "step": "rapid-without-bots",
+        "method": "POST",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 22498,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace?_rsc=c5a7egrdPfC0xswg",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 22687,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/chats/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500?_rsc=zNdGYBdEZQV59MT-",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 22739,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/5823f0aa-ee12-479d-ae56-3bd81d157906/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 22969,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/5823f0aa-ee12-479d-ae56-3bd81d157906/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23081,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/chats/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500?_rsc=8fjXzLD5cq-6hI7v",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23170,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/chats?_rsc=Ar_7P9_ReWFfRTFe",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23387,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23388,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage?include_active=true",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23388,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23611,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23611,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage?include_active=true",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23611,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/mcp/personal/config",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/scheduled-tasks",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "POST",
+        "url": "http://localhost:58279/api/threads/search",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/capabilities/installations/computer_use?scope=all",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/mcp/user-oauth",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/chats/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500?_rsc=8fjXzLD5cq-6hI7v",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/5823f0aa-ee12-479d-ae56-3bd81d157906",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/skills",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23837,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/mcp/config",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/scheduled-tasks",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/capabilities/installations/lark?scope=all",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/5823f0aa-ee12-479d-ae56-3bd81d157906",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/subagent-batches?limit=20",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "POST",
+        "url": "http://localhost:58279/api/langgraph/threads/search",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs?limit=10&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/capabilities/installations/business?scope=all",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/capabilities/installations/mcp?scope=all",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/mcp/user-oauth",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23838,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/mcp/user-oauth",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23890,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/5823f0aa-ee12-479d-ae56-3bd81d157906",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 23891,
+        "step": "rapid-without-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/api/mcp/user-oauth",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34260,
+        "step": "create-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/trash?_rsc=QkmadRAplO323gzX",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34263,
+        "step": "create-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?_rsc=QkmadRAplO323gzX",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34373,
+        "step": "create-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/capabilities?tab=skills&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 34388,
+        "step": "create-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-1a5e4391ceb45d5814eda4354b9f8fae&edit=1&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 42354,
+        "step": "create-bots",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-5614c17a852a84053270fa6059b95d2a&_rsc=EEjyUxPYADqPn-KS",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 49627,
+        "step": "create-bots",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 50310,
+        "step": "away-bot",
+        "method": "POST",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 50315,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 50323,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?create=1&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 50324,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-1a5e4391ceb45d5814eda4354b9f8fae&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 50324,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-5614c17a852a84053270fa6059b95d2a&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 50360,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-1a5e4391ceb45d5814eda4354b9f8fae&edit=1&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 50637,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 51043,
+        "step": "away-bot",
+        "method": "POST",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 51048,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 51057,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?create=1&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 51057,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-1a5e4391ceb45d5814eda4354b9f8fae&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 51057,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-5614c17a852a84053270fa6059b95d2a&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 51088,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-1a5e4391ceb45d5814eda4354b9f8fae&edit=1&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 51210,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/5862487c-950c-4524-9157-22f9707da903/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 51488,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 51907,
+        "step": "away-bot",
+        "method": "POST",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 51913,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 51923,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?create=1&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 51923,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-1a5e4391ceb45d5814eda4354b9f8fae&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 51924,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-5614c17a852a84053270fa6059b95d2a&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 51954,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-1a5e4391ceb45d5814eda4354b9f8fae&edit=1&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 52083,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/526f06fb-e461-4967-a99a-fb35123e1f55/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 52236,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 52236,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage?include_active=true",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 52236,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 52367,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 52367,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage?include_active=true",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 52367,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 52503,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 52503,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage?include_active=true",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 52503,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 52644,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/scheduled-tasks",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/bots",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/526f06fb-e461-4967-a99a-fb35123e1f55",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/bots",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs?limit=10&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/526f06fb-e461-4967-a99a-fb35123e1f55",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/526f06fb-e461-4967-a99a-fb35123e1f55",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53061,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-1a5e4391ceb45d5814eda4354b9f8fae&_rsc=EEjyUxPYADqPn-KS",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53062,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/subagent-batches?limit=20",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53062,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/skills",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53113,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/526f06fb-e461-4967-a99a-fb35123e1f55/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53114,
+        "step": "away-bot",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/bots",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53114,
+        "step": "away-bot",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53116,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53117,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53117,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 53117,
+        "step": "away-bot",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 64001,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 64006,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 64015,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-5614c17a852a84053270fa6059b95d2a&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 64015,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-1a5e4391ceb45d5814eda4354b9f8fae&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 64015,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?create=1&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 64631,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 64679,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-5614c17a852a84053270fa6059b95d2a&edit=1&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 65306,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 65372,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/f2d5a985-6e72-4c89-95e5-15dda80df822/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 65439,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 65528,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 65596,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/f2d5a985-6e72-4c89-95e5-15dda80df822/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 65673,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 65769,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 65853,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/f2d5a985-6e72-4c89-95e5-15dda80df822/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 65957,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66054,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66137,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/f2d5a985-6e72-4c89-95e5-15dda80df822/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66238,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66338,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66419,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/f2d5a985-6e72-4c89-95e5-15dda80df822/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66497,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66596,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66660,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/f2d5a985-6e72-4c89-95e5-15dda80df822/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66722,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/bots",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/subagent-batches?limit=20",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://localhost:58279/api/langgraph/threads/search",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/chats/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500?_rsc=e8j4Rj2vjSaItgyz",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://localhost:58279/api/langgraph/threads/search",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/bots",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/skills",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/scheduled-tasks",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/f2d5a985-6e72-4c89-95e5-15dda80df822",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/f2d5a985-6e72-4c89-95e5-15dda80df822",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs?limit=10&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66893,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/f2d5a985-6e72-4c89-95e5-15dda80df822",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66953,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66953,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/messages/page",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66953,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/runs/f2d5a985-6e72-4c89-95e5-15dda80df822/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66953,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58279/api/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66953,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66953,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/bots",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 66953,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 67013,
+        "step": "finish",
+        "method": "GET",
+        "url": "http://localhost:58279/api/langgraph/threads/b28c37ba-99b9-4a1b-aa35-ffa3bc04b500/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 67089,
+        "step": "finish",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 67145,
+        "step": "finish",
+        "method": "POST",
+        "url": "http://127.0.0.1:58280/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 77460,
+        "step": "finish",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/chats?_rsc=QkmadRAplO323gzX",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 77790,
+        "step": "negative-control",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 77798,
+        "step": "negative-control",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?create=1&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 77799,
+        "step": "negative-control",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-1a5e4391ceb45d5814eda4354b9f8fae&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 77799,
+        "step": "negative-control",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-5614c17a852a84053270fa6059b95d2a&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 77829,
+        "step": "negative-control",
+        "method": "GET",
+        "url": "http://localhost:58279/workspace/bots?bot=bot-5614c17a852a84053270fa6059b95d2a&edit=1&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      }
+    ],
+    "page_loads": [
+      171,
+      2450,
+      8700,
+      8791,
+      9538,
+      10334,
+      21720,
+      21868,
+      33930,
+      34096,
+      49701,
+      50657,
+      51504,
+      63190,
+      63344,
+      77284
+    ],
+    "counts": {
+      "requests": 3244,
+      "classic_api": 1726,
+      "bot_host": 134,
+      "bot_host_paths": {
+        "POST /bots": 32,
+        "POST /options": 2,
+        "POST /create": 2,
+        "POST /history": 77,
+        "POST /send": 4,
+        "POST /stream": 17
+      },
+      "observed_calls_api": 1807,
+      "observed_calls_bot_host": 134,
+      "aborted_before_send": 81,
+      "shell_feed_with_thread_cursor_from_other_views": 1,
+      "classic_calls_after_leaving": [],
+      "cache_writes": 712,
+      "cache_keys": 55,
+      "storage_writes": 269,
+      "screens": 260,
+      "documents": 16,
+      "violations": 0
+    },
+    "server": {
+      "classic_runs": [
+        [
+          "b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+          "7b1d52f8-5a93-462d-90ed-4a6e32917af3",
+          "success"
+        ],
+        [
+          "b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+          "894fcd7b-fb04-48f6-b73d-24f3091c4577",
+          "success"
+        ],
+        [
+          "b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+          "1733c043-3268-4383-91f6-f7445a97fc57",
+          "success"
+        ],
+        [
+          "b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+          "35b5737f-1e65-40a1-8bb9-937255acd65e",
+          "success"
+        ],
+        [
+          "b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+          "804e5fe7-7f01-4a08-83e3-45b7132a9dac",
+          "success"
+        ],
+        [
+          "b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+          "e50e4a98-8cf5-4977-9bb4-1d51ad249436",
+          "success"
+        ],
+        [
+          "b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+          "f0b34062-67da-4eea-83fc-4bba1ad204ad",
+          "success"
+        ],
+        [
+          "b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+          "f2416832-2476-43a0-9c15-ff5f61519754",
+          "success"
+        ],
+        [
+          "b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+          "6bf990b5-aaf6-450d-b0fa-a6d379cc9155",
+          "success"
+        ],
+        [
+          "b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+          "5823f0aa-ee12-479d-ae56-3bd81d157906",
+          "success"
+        ],
+        [
+          "b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+          "36113834-0b76-4e07-920a-70b7b31f5637",
+          "success"
+        ],
+        [
+          "b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+          "5862487c-950c-4524-9157-22f9707da903",
+          "success"
+        ],
+        [
+          "b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+          "526f06fb-e461-4967-a99a-fb35123e1f55",
+          "success"
+        ],
+        [
+          "b28c37ba-99b9-4a1b-aa35-ffa3bc04b500",
+          "f2d5a985-6e72-4c89-95e5-15dda80df822",
+          "success"
+        ]
+      ],
+      "classic_log_mentions_bot": 0,
+      "classic_log_control_probe": 1,
+      "bots": {
+        "Alder": {
+          "mail": [
+            [
+              1,
+              "alder-first",
+              "3f07bfed-b245-4afe-b582-b5caee2041a6",
+              "Alder: alder-first"
+            ],
+            [
+              2,
+              "hold-alder-rapid",
+              "c0248023-a37f-4154-90df-3d628435cf45",
+              "Alder: hold-alder-rapid"
+            ]
+          ],
+          "runs": [
+            [
+              "bot-bot-1a5e4391ceb45d5814eda4354b9f8fae",
+              "3f07bfed-b245-4afe-b582-b5caee2041a6",
+              "success"
+            ],
+            [
+              "bot-bot-1a5e4391ceb45d5814eda4354b9f8fae",
+              "c0248023-a37f-4154-90df-3d628435cf45",
+              "success"
+            ]
+          ],
+          "log_mentions_other_bot": 0
+        },
+        "Birch": {
+          "mail": [
+            [
+              1,
+              "birch-first",
+              "268a517e-7ca9-4959-a52e-9f71210d8229",
+              "Birch: birch-first"
+            ],
+            [
+              2,
+              "hold-birch-rapid",
+              "3bd2314b-9363-46fb-a5c4-cfdd4af7438b",
+              "Birch: hold-birch-rapid"
+            ]
+          ],
+          "runs": [
+            [
+              "bot-bot-5614c17a852a84053270fa6059b95d2a",
+              "268a517e-7ca9-4959-a52e-9f71210d8229",
+              "success"
+            ],
+            [
+              "bot-bot-5614c17a852a84053270fa6059b95d2a",
+              "3bd2314b-9363-46fb-a5c4-cfdd4af7438b",
+              "success"
+            ]
+          ],
+          "log_mentions_other_bot": 0
+        }
+      }
+    },
+    "server_problems": [],
+    "host_files": {
+      "committed_revision": "0e56619cc5d5cbb8b33b06f430d8eec195b435a2",
+      "own": [
+        "native_browser_host.py",
+        "native_browser_model.py"
+      ]
+    }
+  },
+  "crossed": {
+    "variant": "crossed",
+    "ports": {
+      "disabled": {
+        "gateway": 58275,
+        "frontend": 58276,
+        "desk": 58277
+      },
+      "enabled": {
+        "gateway": 58278,
+        "frontend": 58279,
+        "desk": 58280
+      },
+      "crossed": {
+        "gateway": 58281,
+        "frontend": 58282,
+        "desk": 58283
+      }
+    },
+    "frontend_revision": "7961d4ac8994644726bbda001a2ef8d2def222e7",
+    "host_revision": "0e56619cc5d5cbb8b33b06f430d8eec195b435a2",
+    "unit_revision": "86e0427604daef8e6b55294729a285aa522bf201",
+    "browser_exit": 0,
+    "browser": "151.0.7922.34",
+    "violations": [
+      {
+        "rule": "cache-foreign-data",
+        "view": "Alder",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "data": "[{\"seq\":1,\"text\":\"alder-first\",\"reply\":null}]"
+      },
+      {
+        "rule": "cache-foreign-data",
+        "view": "Alder",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "data": "[{\"seq\":1,\"text\":\"alder-first\",\"reply\":null,\"run_id\":\"807cb457-671c-4905-ac51-ad5a94a9c083\"}]"
+      },
+      {
+        "rule": "cache-foreign-data",
+        "view": "Alder",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "data": "[{\"seq\":1,\"text\":\"alder-first\",\"reply\":\"Alder: alder-first\"}]"
+      },
+      {
+        "rule": "cache-foreign-data",
+        "view": "Birch",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "data": "[{\"seq\":1,\"text\":\"birch-first\",\"reply\":null}]"
+      },
+      {
+        "rule": "cache-foreign-data",
+        "view": "Birch",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "data": "[{\"seq\":1,\"text\":\"birch-first\",\"reply\":\"Birch: birch-first\"}]"
+      },
+      {
+        "rule": "cache-foreign-data",
+        "view": "Alder",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "data": "[{\"seq\":1,\"text\":\"alder-first\",\"reply\":\"Alder: alder-first\"}]"
+      },
+      {
+        "rule": "cache-foreign-data",
+        "view": "Alder",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "data": "[{\"seq\":1,\"text\":\"alder-first\",\"reply\":\"Alder: alder-first\"},{\"seq\":2,\"text\":\"hold-alder-rapid\",\"reply\":null}]"
+      },
+      {
+        "rule": "cache-foreign-data",
+        "view": "Alder",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "data": "[{\"seq\":1,\"text\":\"alder-first\",\"reply\":\"Alder: alder-first\"},{\"seq\":2,\"text\":\"hold-alder-rapid\",\"reply\":null,\"run_id\":\"4657513c-64ef-42aa-849d-ab9f6dc81aca\"}]"
+      },
+      {
+        "rule": "cache-foreign-data",
+        "view": "Birch",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "data": "[{\"seq\":1,\"text\":\"birch-first\",\"reply\":\"Birch: birch-first\"}]"
+      },
+      {
+        "rule": "cache-foreign-data",
+        "view": "Birch",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "data": "[{\"seq\":1,\"text\":\"birch-first\",\"reply\":\"Birch: birch-first\"},{\"seq\":2,\"text\":\"hold-birch-rapid\",\"reply\":null}]"
+      },
+      {
+        "rule": "cache-foreign-data",
+        "view": "Birch",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "data": "[{\"seq\":1,\"text\":\"birch-first\",\"reply\":\"Birch: birch-first\"},{\"seq\":2,\"text\":\"hold-birch-rapid\",\"reply\":null,\"run_id\":\"4ceff2fa-b227-4f61-b015-a4c9da3ab310\"}]"
+      },
+      {
+        "rule": "cache-foreign-data",
+        "view": "bots",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "data": "[{\"seq\":1,\"text\":\"birch-first\",\"reply\":\"Birch: birch-first\"},{\"seq\":2,\"text\":\"hold-birch-rapid\",\"reply\":null,\"run_id\":\"4ceff2fa-b227-4f61-b015-a4c9da3ab310\"}]"
+      },
+      {
+        "rule": "cache-foreign-data",
+        "view": "Alder",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "data": "[{\"seq\":1,\"text\":\"birch-first\",\"reply\":\"Birch: birch-first\"},{\"seq\":2,\"text\":\"hold-birch-rapid\",\"reply\":null,\"run_id\":\"4ceff2fa-b227-4f61-b015-a4c9da3ab310\"}]"
+      },
+      {
+        "rule": "cache-foreign-data",
+        "view": "classic",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "data": "[{\"seq\":1,\"text\":\"birch-first\",\"reply\":\"Birch: birch-first\"},{\"seq\":2,\"text\":\"hold-birch-rapid\",\"reply\":null,\"run_id\":\"4ceff2fa-b227-4f61-b015-a4c9da3ab310\"}]"
+      },
+      {
+        "rule": "cache-foreign-data",
+        "view": "Birch",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "data": "[{\"seq\":1,\"text\":\"birch-first\",\"reply\":\"Birch: birch-first\"},{\"seq\":2,\"text\":\"hold-birch-rapid\",\"reply\":\"Birch: hold-birch-rapid\"}]"
+      },
+      {
+        "rule": "cache-key-shared",
+        "key": "[\"bot-history\",\"http://127.0.0.1:58283\"]",
+        "owners": [
+          "Alder",
+          "Birch"
+        ]
+      }
+    ],
+    "classic": {
+      "threads": [
+        "60d26918-490a-4496-984b-5db1d328227c"
+      ],
+      "runs": 7,
+      "contract": {
+        "create": {
+          "status": 200,
+          "type": "text/event-stream; charset=utf-8",
+          "request": [
+            "assistant_id",
+            "config",
+            "context",
+            "input",
+            "on_disconnect",
+            "stream_mode"
+          ]
+        },
+        "stream": {
+          "status": 200,
+          "partial": true,
+          "pointer": true
+        },
+        "inputs": {
+          "status": 200,
+          "target": true,
+          "mode": "queue",
+          "response": [
+            "context",
+            "created_at",
+            "id",
+            "message_id",
+            "mode",
+            "source",
+            "status",
+            "target_run_id",
+            "text"
+          ],
+          "followed": 200
+        },
+        "resume_stream": {
+          "status": 200,
+          "type": "text/event-stream; charset=utf-8"
+        },
+        "runs_after_inputs": 3,
+        "wait": {
+          "status": 200,
+          "reply": true,
+          "response": [
+            "artifacts",
+            "background_tasks",
+            "delegations",
+            "messages",
+            "skill_context",
+            "thread_data",
+            "tool_artifact_processed",
+            "tool_artifacts",
+            "uploaded_files",
+            "viewed_images"
+          ]
+        },
+        "command_resume": {
+          "without_pause": 409,
+          "pause": 200,
+          "reply_before": false,
+          "statuses_while_paused": [
+            "success",
+            "success",
+            "success",
+            "success",
+            "success"
+          ],
+          "status": 200,
+          "reply": true
+        },
+        "run_statuses": [
+          "success",
+          "success",
+          "success",
+          "success",
+          "success",
+          "success"
+        ]
+      }
+    },
+    "bots": {
+      "Alder": {
+        "bot": "bot-cae5a654fec9f7d9049e22beb0148a5c",
+        "route": "desk-ad3c15014e53b9abaf894000ac8ec4c3",
+        "sent": [
+          "alder-first",
+          "hold-alder-rapid"
+        ]
+      },
+      "Birch": {
+        "bot": "bot-63a0a345550b932d1fa1489e2ee240d0",
+        "route": "desk-253fd9aa469f8e42e542eec2f7e82c41",
+        "sent": [
+          "birch-first",
+          "hold-birch-rapid"
+        ]
+      }
+    },
+    "switches": [
+      {
+        "to": "Alder",
+        "milliseconds": 70
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 69
+      },
+      {
+        "to": "classic",
+        "milliseconds": 32
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 104
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 68
+      },
+      {
+        "to": "classic",
+        "milliseconds": 27
+      },
+      {
+        "to": "classic",
+        "milliseconds": 47
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 84
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 67
+      },
+      {
+        "to": "classic",
+        "milliseconds": 27
+      },
+      {
+        "to": "classic",
+        "milliseconds": 48
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 76
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 58
+      },
+      {
+        "to": "classic",
+        "milliseconds": 34
+      },
+      {
+        "to": "classic",
+        "milliseconds": 49
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 73
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 59
+      },
+      {
+        "to": "classic",
+        "milliseconds": 27
+      },
+      {
+        "to": "classic",
+        "milliseconds": 48
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 75
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 67
+      },
+      {
+        "to": "classic",
+        "milliseconds": 26
+      },
+      {
+        "to": "classic",
+        "milliseconds": 48
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 76
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 66
+      },
+      {
+        "to": "classic",
+        "milliseconds": 28
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 71
+      },
+      {
+        "to": "Birch",
+        "milliseconds": 66
+      },
+      {
+        "to": "Alder",
+        "milliseconds": 65
+      },
+      {
+        "to": "classic",
+        "milliseconds": 29
+      }
+    ],
+    "phases": {
+      "return_without_bots": [],
+      "held_before_switching": {
+        "classic": true,
+        "bots": true
+      },
+      "same_query_client": true,
+      "held_after_switching": {
+        "classic": true,
+        "bots": true
+      },
+      "return_from_bots": {
+        "reply_shown": false,
+        "milliseconds": 10002,
+        "still_working": true,
+        "shown_after_reload": true
+      }
+    },
+    "page_errors": [
+      {
+        "at": 28337,
+        "step": "rapid",
+        "message": "Unable to connect to LangGraph server. Please ensure the server is running and accessible. Original error: Failed to fetch",
+        "url": "http://localhost:58282/workspace/chats/60d26918-490a-4496-984b-5db1d328227c",
+        "stack": "ConnectionError: Unable to connect to LangGraph server. Please ensure the server is running and accessible. Original error: Failed to fetch\n    at Object.onFailedAttempt (http://localhost:58282/_next/static/chunks/0_vhcuvwa8qkj.js:1:29059)\n    at l (http://localhost:58282/_next/static/chunks/0_vhcuvwa8qkj.js:1:17934)\n    at u (http://localhost:58282/_next/static/chunks/0_vhcuvwa8qkj.js:1:20023)\n    at async http://localhost:58282/_next/static/chunks/0_vhcuvwa8qkj.js:1:25890"
+      }
+    ],
+    "failed_requests": [
+      {
+        "at": 468,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/chats?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 482,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/agents?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 487,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/scheduled-tasks?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 512,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/usage?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 513,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/capabilities?_rsc=egVPwwAlfySFcRUm",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 524,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/chats?_rsc=vmV3YEvdiF-J1ip9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 525,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/scheduled-tasks?_rsc=vmV3YEvdiF-J1ip9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 525,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/usage?_rsc=vmV3YEvdiF-J1ip9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 525,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/capabilities?_rsc=vmV3YEvdiF-J1ip9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 529,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/bots?_rsc=vmV3YEvdiF-J1ip9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 529,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/trash?_rsc=vmV3YEvdiF-J1ip9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 923,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/chats/60d26918-490a-4496-984b-5db1d328227c?_rsc=vmV3YEvdiF-J1ip9",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2667,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/scheduled-tasks?_rsc=VxKyG_KWz7lpl3p8",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2687,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/chats?_rsc=scsUbRHDVZhg4tsW",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2687,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/chats/new?_rsc=scsUbRHDVZhg4tsW",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2688,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/scheduled-tasks?_rsc=scsUbRHDVZhg4tsW",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2689,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/usage?_rsc=scsUbRHDVZhg4tsW",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2692,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/capabilities?_rsc=scsUbRHDVZhg4tsW",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2692,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/trash?_rsc=scsUbRHDVZhg4tsW",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 2692,
+        "step": "classic",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/bots?_rsc=scsUbRHDVZhg4tsW",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 8984,
+        "step": "create-bots",
+        "method": "GET",
+        "url": "http://localhost:58282/api/langgraph/threads/60d26918-490a-4496-984b-5db1d328227c",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 8995,
+        "step": "create-bots",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/trash?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 8995,
+        "step": "create-bots",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/capabilities?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 8999,
+        "step": "create-bots",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/bots?create=1&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 8999,
+        "step": "create-bots",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9078,
+        "step": "create-bots",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/capabilities?tab=skills&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9079,
+        "step": "create-bots",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/capabilities?tab=plugins&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9080,
+        "step": "create-bots",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/bots?bot=bot-cae5a654fec9f7d9049e22beb0148a5c&_rsc=EEjyUxPYADqPn-KS",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 9093,
+        "step": "create-bots",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/bots?bot=bot-cae5a654fec9f7d9049e22beb0148a5c&edit=1&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 16719,
+        "step": "create-bots",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 17051,
+        "step": "create-bots",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/bots?bot=bot-63a0a345550b932d1fa1489e2ee240d0&_rsc=EEjyUxPYADqPn-KS",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 25553,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://localhost:58282/api/langgraph/threads/60d26918-490a-4496-984b-5db1d328227c/runs/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 25556,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace?_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 25566,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/bots?create=1&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 25566,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/bots?bot=bot-cae5a654fec9f7d9049e22beb0148a5c&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 25566,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/bots?bot=bot-63a0a345550b932d1fa1489e2ee240d0&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 26273,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 26323,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/bots?bot=bot-63a0a345550b932d1fa1489e2ee240d0&edit=1&_rsc=njzwCwyo4ZfBx8Bk",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 26946,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 26993,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/threads/60d26918-490a-4496-984b-5db1d328227c/token-usage?include_active=true",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 26993,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 27056,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 27145,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 27210,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/langgraph/threads/60d26918-490a-4496-984b-5db1d328227c/runs/561b8ace-0cc4-4297-a070-ae157e91ec45/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 27281,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 27369,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 27425,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/langgraph/threads/60d26918-490a-4496-984b-5db1d328227c/runs/561b8ace-0cc4-4297-a070-ae157e91ec45/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 27498,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 27586,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 27647,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/langgraph/threads/60d26918-490a-4496-984b-5db1d328227c/runs/561b8ace-0cc4-4297-a070-ae157e91ec45/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 27713,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 27802,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 27863,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/langgraph/threads/60d26918-490a-4496-984b-5db1d328227c/runs/561b8ace-0cc4-4297-a070-ae157e91ec45/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 27922,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28009,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28062,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/bots?_rsc=WXg9ABmvuYMloCgC",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28066,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/langgraph/threads/60d26918-490a-4496-984b-5db1d328227c/runs/561b8ace-0cc4-4297-a070-ae157e91ec45/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28139,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28287,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28287,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28287,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/threads/60d26918-490a-4496-984b-5db1d328227c/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28287,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28287,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/langgraph/threads/60d26918-490a-4496-984b-5db1d328227c/runs?limit=10&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28287,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/threads/60d26918-490a-4496-984b-5db1d328227c/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/langgraph/threads/60d26918-490a-4496-984b-5db1d328227c/runs/561b8ace-0cc4-4297-a070-ae157e91ec45",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://localhost:58282/api/langgraph/threads/search",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/threads/60d26918-490a-4496-984b-5db1d328227c/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/langgraph/threads/60d26918-490a-4496-984b-5db1d328227c",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/bots",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/skills",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/threads/60d26918-490a-4496-984b-5db1d328227c/subagent-batches?limit=20",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/threads/60d26918-490a-4496-984b-5db1d328227c/scheduled-tasks",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/bots",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/threads/60d26918-490a-4496-984b-5db1d328227c/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/threads/60d26918-490a-4496-984b-5db1d328227c/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/threads/60d26918-490a-4496-984b-5db1d328227c/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://localhost:58282/api/langgraph/threads/60d26918-490a-4496-984b-5db1d328227c/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/threads/60d26918-490a-4496-984b-5db1d328227c/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://localhost:58282/api/langgraph/threads/search",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/langgraph/threads/60d26918-490a-4496-984b-5db1d328227c/runs/561b8ace-0cc4-4297-a070-ae157e91ec45",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/langgraph/threads/60d26918-490a-4496-984b-5db1d328227c/runs/561b8ace-0cc4-4297-a070-ae157e91ec45",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/threads/60d26918-490a-4496-984b-5db1d328227c/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/chats/60d26918-490a-4496-984b-5db1d328227c?_rsc=srdiA0BDxRKI_wjH",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/features",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28288,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/threads/60d26918-490a-4496-984b-5db1d328227c/coordination-tasks?limit=100&offset=0",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28337,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/threads/60d26918-490a-4496-984b-5db1d328227c/token-usage",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28337,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/threads/60d26918-490a-4496-984b-5db1d328227c/messages/page",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28337,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/langgraph/threads/60d26918-490a-4496-984b-5db1d328227c/runs/561b8ace-0cc4-4297-a070-ae157e91ec45/stream?cancel_on_disconnect=0&stream_mode=%5B%22messages-tuple%22%2C%22updates%22%2C%22custom%22%5D",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28337,
+        "step": "rapid",
+        "method": "GET",
+        "url": "http://localhost:58282/api/threads/60d26918-490a-4496-984b-5db1d328227c/inputs",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28338,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28338,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/bots",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28338,
+        "step": "rapid",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/history",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28392,
+        "step": "finish",
+        "method": "GET",
+        "url": "http://localhost:58282/api/langgraph/threads/60d26918-490a-4496-984b-5db1d328227c/state",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28454,
+        "step": "finish",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 28603,
+        "step": "finish",
+        "method": "POST",
+        "url": "http://127.0.0.1:58283/stream",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 38826,
+        "step": "finish",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/chats?_rsc=scsUbRHDVZhg4tsW",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 38827,
+        "step": "finish",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/scheduled-tasks?_rsc=scsUbRHDVZhg4tsW",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 38828,
+        "step": "finish",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/chats/new?_rsc=scsUbRHDVZhg4tsW",
+        "failure": "net::ERR_ABORTED"
+      },
+      {
+        "at": 38833,
+        "step": "finish",
+        "method": "GET",
+        "url": "http://localhost:58282/workspace/capabilities?_rsc=scsUbRHDVZhg4tsW",
+        "failure": "net::ERR_ABORTED"
+      }
+    ],
+    "page_loads": [
+      174,
+      2451,
+      8732,
+      24909,
+      38645
+    ],
+    "counts": {
+      "requests": 987,
+      "classic_api": 440,
+      "bot_host": 103,
+      "bot_host_paths": {
+        "POST /bots": 16,
+        "POST /options": 2,
+        "POST /create": 2,
+        "POST /history": 62,
+        "POST /send": 4,
+        "POST /stream": 17
+      },
+      "observed_calls_api": 460,
+      "observed_calls_bot_host": 103,
+      "aborted_before_send": 20,
+      "shell_feed_with_thread_cursor_from_other_views": 1,
+      "classic_calls_after_leaving": [],
+      "cache_writes": 236,
+      "cache_keys": 38,
+      "storage_writes": 74,
+      "screens": 96,
+      "documents": 5,
+      "violations": 16
+    },
+    "server": {
+      "classic_runs": [
+        [
+          "60d26918-490a-4496-984b-5db1d328227c",
+          "4c74985d-12f6-48e4-ac32-174923757a56",
+          "success"
+        ],
+        [
+          "60d26918-490a-4496-984b-5db1d328227c",
+          "c1d392e2-88bb-41f7-b5a1-6a65ab9b3bb2",
+          "success"
+        ],
+        [
+          "60d26918-490a-4496-984b-5db1d328227c",
+          "957daa4a-9e97-4b39-8d41-a5d1ae95e4ec",
+          "success"
+        ],
+        [
+          "60d26918-490a-4496-984b-5db1d328227c",
+          "e9068b6a-eb32-4b02-a4a7-13c3d47630c1",
+          "success"
+        ],
+        [
+          "60d26918-490a-4496-984b-5db1d328227c",
+          "e0facb05-7e35-4c69-9205-e072c08b073c",
+          "success"
+        ],
+        [
+          "60d26918-490a-4496-984b-5db1d328227c",
+          "d8d048c0-ecd7-4abc-bfef-ce1dd0a4eb45",
+          "success"
+        ],
+        [
+          "60d26918-490a-4496-984b-5db1d328227c",
+          "561b8ace-0cc4-4297-a070-ae157e91ec45",
+          "success"
+        ]
+      ],
+      "classic_log_mentions_bot": 0,
+      "classic_log_control_probe": 0,
+      "bots": {
+        "Alder": {
+          "mail": [
+            [
+              1,
+              "alder-first",
+              "807cb457-671c-4905-ac51-ad5a94a9c083",
+              "Alder: alder-first"
+            ],
+            [
+              2,
+              "hold-alder-rapid",
+              "4657513c-64ef-42aa-849d-ab9f6dc81aca",
+              "Alder: hold-alder-rapid"
+            ]
+          ],
+          "runs": [
+            [
+              "bot-bot-cae5a654fec9f7d9049e22beb0148a5c",
+              "807cb457-671c-4905-ac51-ad5a94a9c083",
+              "success"
+            ],
+            [
+              "bot-bot-cae5a654fec9f7d9049e22beb0148a5c",
+              "4657513c-64ef-42aa-849d-ab9f6dc81aca",
+              "success"
+            ]
+          ],
+          "log_mentions_other_bot": 0
+        },
+        "Birch": {
+          "mail": [
+            [
+              1,
+              "birch-first",
+              "031364dc-6106-4173-9f47-a819e3128a40",
+              "Birch: birch-first"
+            ],
+            [
+              2,
+              "hold-birch-rapid",
+              "4ceff2fa-b227-4f61-b015-a4c9da3ab310",
+              "Birch: hold-birch-rapid"
+            ]
+          ],
+          "runs": [
+            [
+              "bot-bot-63a0a345550b932d1fa1489e2ee240d0",
+              "031364dc-6106-4173-9f47-a819e3128a40",
+              "success"
+            ],
+            [
+              "bot-bot-63a0a345550b932d1fa1489e2ee240d0",
+              "4ceff2fa-b227-4f61-b015-a4c9da3ab310",
+              "success"
+            ]
+          ],
+          "log_mentions_other_bot": 0
+        }
+      }
+    },
+    "server_problems": [],
+    "host_files": {
+      "committed_revision": "0e56619cc5d5cbb8b33b06f430d8eec195b435a2",
+      "own": [
+        "native_browser_host.py",
+        "native_browser_model.py"
+      ]
+    }
+  },
+  "classic_difference": []
+}
