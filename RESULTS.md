@@ -25,9 +25,25 @@ With Python 3.12, install requirements-cloud.txt plus `moto[s3]==5.2.7`. Run:
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_control.py test_host.py test_model_proxy.py test_sentinel.py test_object_store.py test_cloud.py
 ~~~
 
-117 passed. The Kubernetes SDK talked to a loopback API fixture; port-forward was mocked. Tests cover boot, pause, orphan deletion, ownership mismatch, namespace replacement and a PV that outlives its claim. Moto simulated a versioned bucket with an incomplete upload, a delete marker and a neighbouring prefix. A rejected batch left the route fenced; restarting with the original target cleared the retired prefix and preserved the neighbour.
+286 passed on 2026-12-27, run as separate parts of these suites. The Kubernetes SDK talked to a loopback API fixture; port-forward was mocked. Tests cover boot, pause, orphan deletion, ownership mismatch, namespace replacement and a PV that outlives its claim. Moto simulated a versioned bucket with an incomplete upload, a delete marker and a neighbouring prefix. A rejected batch left the route fenced; restarting with the original target cleared the retired prefix and preserved the neighbour.
 
 The cloud image also started locally under UID 10001 with a read-only root, temporary writable mounts, no network and all capabilities dropped. Gateway readiness returned HTTP 200 inside the container. This does not test a real scheduler, port-forward, CSI detach/reclaim or a provider bucket.
+
+### Host-loss fence and manual release (2026-12-27, offline)
+
+~~~sh
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_cloud.py
+~~~
+
+142 passed. The tests drive the Kubernetes SDK against a loopback API fixture that plays the scheduler, the kubelet and the attach controller. Port-forward is mocked and Moto simulates the bucket. They cover:
+
+- **Stop evidence:** a Pod that is missing, still running, on a silent node, ended as unknown, or reported with an incomplete, duplicated or malformed status does not count as stopped.
+- **Boot record:** a wrong type, a contradiction, an unknown form of evidence or another volume blocks boot, delete, `inspect` and `release`, and leaves the file and the claim in place. Settled records and a Pod from before the upgrade still pass.
+- **Release:** it needs the exact boot and node, a Pod that is being deleted and a volume with no attachment. A Pod that appears after a release needs its own evidence.
+- **Exclusive attach:** a volume that is missing or malformed on the second read, a driver without an attach step, and a denied or malformed attachment list block the boot.
+- **Acceptance script:** a rehearsal against the same fixtures passes all six steps. Unmarked, used or unconfirmed targets are refused.
+
+**Not shown:** nothing here ran against a real cluster, scheduler, kubelet, CSI driver, node failure or provider bucket. The fixture returns the answers that this code expects from Kubernetes, so these tests check the decisions of the host, not the behavior of a cluster. The [acceptance run](CLOUD.md#acceptance-run) is still open, and it does not break a node either.
 2026-12-15, Apple M4 Pro, Darwin 27 arm64, Python 3.12.16 host, Docker Engine 28.3.0 linux/arm64. Unmodified DeerFlow `41e7a836c246981df7ebd7d0ee2cc9156f782ae9`, `deerflow-extension-api` 0.2.14. Commands and layout in [README](README.md). Local synthetic input only.
 
 **Result:** A–D and K0–K3 pass on both backends. One key suffices for a **consumer** crash. After **Gateway** SIGKILL, reusing that key returned the orphan as an error: the old pump stalled, not silently ACKed. A new persisted attempt only for a proven orphan recovered all six interrupted turns; both already-successful turns reused their original Run. One local reply each, not exactly-once tool execution. The host can drain its managed queue, **not all native writers**. The negative control below admitted a second Run during host drain. **Graceful SIGTERM can also lose a successful native Run's queued extraction** during another extraction's flush. No successful `memory_add` disappeared.

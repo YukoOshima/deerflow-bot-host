@@ -62,7 +62,7 @@ class Delivery:
 
 
 class Control:
-    def __init__(self, root, *, cloud=None):
+    def __init__(self, root, *, cloud=None, owned=False):
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.owner = exclusive(root / '.control.lock')
         self.lock = threading.Lock()
@@ -107,6 +107,7 @@ class Control:
             CREATE TABLE IF NOT EXISTS intents(
                 bot TEXT, intent TEXT, seq INTEGER, resource TEXT, content TEXT, state TEXT NOT NULL, detail TEXT,
                 PRIMARY KEY(bot, intent));
+            CREATE TABLE IF NOT EXISTS owners(account TEXT PRIMARY KEY, token_file TEXT NOT NULL);
         ''')
         if not any(row['name'] == 'attempt' for row in self.db.execute('PRAGMA table_info(mail)')):
             self.db.execute('ALTER TABLE mail ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0')
@@ -121,6 +122,18 @@ class Control:
             self.db.execute('ALTER TABLE bots ADD COLUMN boot TEXT')
         if not any(row['name'] == 'policy' for row in self.db.execute('PRAGMA table_info(profiles)')):
             self.db.execute('ALTER TABLE profiles ADD COLUMN policy TEXT')
+        if not any(row['name'] == 'account' for row in self.db.execute('PRAGMA table_info(bots)')):
+            self.db.execute('ALTER TABLE bots ADD COLUMN account TEXT')
+        if self.db.execute('SELECT 1 FROM bots WHERE (account IS NOT NULL) != ?', (owned,)).fetchone():
+            self.close()
+            raise ValueError('registered Bots belong to the other mode: use a separate state directory for owner mode')
+        if not any(row['name'] == 'registration_id' for row in self.db.execute('PRAGMA table_info(bots)')):
+            self.db.execute('ALTER TABLE bots ADD COLUMN registration_id TEXT')
+        self.db.execute('''CREATE TRIGGER IF NOT EXISTS immutable_registration BEFORE UPDATE OF registration_id ON bots
+                           WHEN OLD.registration_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'registration_id is immutable'); END''')
+        for row in self.db.execute('SELECT bot FROM bots WHERE registration_id IS NULL').fetchall():
+            self.db.execute('UPDATE bots SET registration_id=? WHERE bot=?', (secrets.token_hex(32), row['bot']))
+        self.owned = owned
         self.cloud = cloud
         if self.db.execute('''SELECT 1 FROM bots LEFT JOIN cloud_units USING(bot)
                               WHERE cloud_units.target IS NOT ?''', (cloud,)).fetchone():
@@ -167,13 +180,52 @@ class Control:
             return [dict(row) for row in self.db.execute('''SELECT revision,display_name,instructions FROM personas
                                                            WHERE bot=? ORDER BY revision''', (bot,))]
 
-    def register(self, bot, route, display_name=None, instructions='', policy=None):
+    def enroll(self, account, token_file):
+        """Let an account own Bots. The token stays in its file, outside control.db."""
+        with self.transaction() as db:
+            db.execute('INSERT OR REPLACE INTO owners VALUES(?,?)', (account, token_file))
+
+    def token_file(self, account):
+        with self.lock:
+            row = self.db.execute('SELECT token_file FROM owners WHERE account=?', (account,)).fetchone()
+            return row['token_file'] if row else None
+
+    def account(self, bot):
+        with self.lock:
+            row = self.db.execute('SELECT account FROM bots WHERE bot=?', (bot,)).fetchone()
+            return row['account'] if row else None
+
+    @staticmethod
+    def _bound(db, bot, route, registration_id):
+        """The one registration that an adapter bound to. A Bot registered again under the same names is another one."""
+        if not all(isinstance(field, str) and field for field in (bot, route, registration_id)) or not db.execute(
+                'SELECT 1 FROM bots WHERE bot=? AND route=? AND registration_id=? AND NOT deleting',
+                (bot, route, registration_id)).fetchone():
+            raise ValueError('unknown binding')
+
+    def check_binding(self, bot, route, registration_id):
+        with self.lock:
+            self._bound(self.db, bot, route, registration_id)
+
+    def binding(self, bot, route):
+        with self.lock:
+            row = self.db.execute('SELECT registration_id FROM bots WHERE bot=? AND route=? AND NOT deleting', (bot, route)).fetchone()
+            if not row:
+                raise ValueError('unknown binding')
+            return dict(row)
+
+    def register(self, bot, route, display_name=None, instructions='', policy=None, *, account=None):
         if not re.fullmatch('[a-z][a-z0-9-]{0,39}', bot) or not isinstance(route, str) or not route:
             raise ValueError('bad bot or route')
         if display_name is None and (instructions or policy is not None):
             raise ValueError('missing display name')
+        if self.owned != (account is not None):
+            raise ValueError('owner mode registers a Bot for an account, and local mode never does')
         with self.transaction() as db:
-            db.execute('INSERT INTO bots(bot,route) VALUES(?,?)', (bot, route))
+            if account is not None and not db.execute('SELECT 1 FROM owners WHERE account=?', (account,)).fetchone():
+                raise PermissionError('the owner is not enrolled')
+            db.execute('INSERT INTO bots(bot,route,account,registration_id) VALUES(?,?,?,?)',
+                       (bot, route, account, secrets.token_hex(32)))
             if display_name is not None:
                 self._profile(db, bot, display_name, instructions, policy)
             if self.cloud is not None:
@@ -284,10 +336,12 @@ class Control:
                    (bot, seq, source, event_id, text))
         return seq
 
-    def accept(self, route, event_id, text, *, source='im', target=None, expected_bot=None):
+    def accept(self, route, event_id, text, *, source='im', target=None, expected_bot=None, registration_id=None):
         if source not in ('im', 'web'):
             raise ValueError('unknown ingress source')
         with self.transaction() as db:
+            if registration_id is not None:
+                self._bound(db, expected_bot, route, registration_id)
             row = db.execute('''SELECT bot,coalesce(display_name,'') AS display_name FROM bots
                                 LEFT JOIN profiles USING(bot) WHERE route=? AND NOT deleting''', (route,)).fetchone()
             if (not row or (expected_bot is not None and row['bot'] != expected_bot)
@@ -329,8 +383,10 @@ class Control:
                     del turn['run_id']
             return turns
 
-    def receipt(self, bot, seq):
+    def receipt(self, bot, seq, *, route=None, registration_id=None):
         with self.lock:
+            if route is not None or registration_id is not None:
+                self._bound(self.db, bot, route, registration_id)
             row = self.db.execute('SELECT * FROM mail WHERE bot=? AND seq=?', (bot, seq)).fetchone()
             if not row:
                 raise ValueError('unknown receipt')

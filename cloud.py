@@ -7,8 +7,25 @@ import time
 
 import httpx
 
+from cloud_journal import BootJournal, WriterFence, is_name, stop_evidence
 from object_store import Snapshots
 from runtime import ProcessRuntime
+
+BOOT_LABEL = 'deerflow.io/boot'
+STOP_FINALIZER = 'deerflow.io/writer-stop'
+STORAGE_API = '/apis/storage.k8s.io/v1'
+
+
+class Rejected(RuntimeError):
+    """The API server answered that it did not apply the request."""
+
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.status = status
+
+
+class Unconfirmed(RuntimeError):
+    """The cluster answered, but did not reach the expected state in time."""
 
 
 def required(key):
@@ -22,8 +39,16 @@ def wait_for(read, timeout=120):
     deadline = time.monotonic() + timeout
     while not read():
         if time.monotonic() >= deadline:
-            raise RuntimeError('Kubernetes transition unconfirmed; retry after checking the cluster')
+            raise Unconfirmed('Kubernetes transition unconfirmed; retry after checking the cluster')
         time.sleep(1)
+
+
+def section(found, key, resource):
+    """One object inside an API answer. Without it the answer is no evidence, so the caller must stop."""
+    value = found.get(key) if isinstance(found, dict) else None
+    if isinstance(value, dict):
+        return value
+    raise RuntimeError(f'the {resource} is missing or malformed')
 
 
 class Cluster:
@@ -44,8 +69,7 @@ class Cluster:
             Snapshots(self.bucket, 'bots/check/', self.endpoint)
         self.api = config.new_client_from_config(context=self.context)
         try:
-            namespace = self.request(f'/api/v1/namespaces/{self.namespace}')
-            self.namespace_uid = namespace['metadata']['uid']
+            self.namespace_uid = self._read_namespace_uid()
             self.target = json.dumps([self.namespace_uid, self.namespace, self.storage, self.bucket, self.endpoint])
         except Exception:
             self.close()
@@ -55,26 +79,53 @@ class Cluster:
         from kubernetes.client.exceptions import ApiException
         from urllib3.exceptions import HTTPError
 
+        content = 'application/merge-patch+json' if method == 'PATCH' else 'application/json'
         try:
             result = self.api.call_api(path, method, body=body, auth_settings=['BearerToken'],
-                                       header_params={'Content-Type': 'application/json', 'Accept': 'application/json'},
+                                       header_params={'Content-Type': content, 'Accept': 'application/json'},
                                        response_type='object', _return_http_data_only=True, _request_timeout=(5, 30))
         except ApiException as error:
             if missing and error.status == 404:
                 return None
-            raise RuntimeError(f'Kubernetes {method} {path} returned {error.status}') from None
+            message = f'Kubernetes {method} {path} returned {error.status}'
+            if error.status in (400, 401, 403, 404, 409, 422, 429):
+                raise Rejected(message, error.status) from None
+            raise RuntimeError(message) from None
         except HTTPError:
             raise RuntimeError(f'Kubernetes {method} {path} failed') from None
         if not isinstance(result, dict) or not result:
             raise RuntimeError('invalid Kubernetes response')
         return result
 
+    def listing(self, path):
+        """Every item of a collection. A partial or malformed answer raises, because callers prove absence with it."""
+        found = self.request(path)
+        metadata = section(found, 'metadata', f'listing of {path}')
+        if (not isinstance(found.get('items'), list) or metadata.get('continue') not in (None, '')
+                or metadata.get('remainingItemCount') is not None):
+            raise RuntimeError(f'incomplete Kubernetes listing of {path}')
+        return found['items']
+
+    def verify_driver(self, driver):
+        """Without an attach step no VolumeAttachment exists, so a volume could not be shown to be detached."""
+        found = self.request(f'{STORAGE_API}/csidrivers/{driver}', missing=True)
+        spec = found.get('spec') if found else None
+        if not isinstance(spec, dict) or spec.get('attachRequired') is not True:
+            raise RuntimeError(f'CSI driver {driver} must be registered and require attachment')
+
     def runtime(self, root, store):
         return KubernetesRuntime(root, self, store)
 
+    def _read_namespace_uid(self):
+        """The identity of the namespace. Two answers without one must not compare as the same namespace."""
+        found = self.request(f'/api/v1/namespaces/{self.namespace}')
+        uid = section(found, 'metadata', 'cloud namespace').get('uid')
+        if not is_name(uid):
+            raise RuntimeError('the cloud namespace has a missing or malformed uid')
+        return uid
+
     def verify_namespace(self):
-        current = self.request(f'/api/v1/namespaces/{self.namespace}')
-        if current['metadata']['uid'] != self.namespace_uid:
+        if self._read_namespace_uid() != self.namespace_uid:
             raise RuntimeError('cloud namespace replaced')
 
     def close(self):
@@ -93,57 +144,135 @@ class KubernetesRuntime(ProcessRuntime):
         self.owns_boot = False
         self.pod_uid = None
         self.reconnected_run = None
+        self.journal = BootJournal(self._beside('.boot'), self.unit, lambda: self.volume)
 
     def _get(self, resource):
+        """This unit's resource, or None when the API server has none. Callers rely on the shape checked here."""
         found = self.cluster.request(f'{self.base}/{resource}/{self.name}', missing=True)
-        if found is not None and found['metadata'].get('labels', {}).get('deerflow.io/unit') != self.unit:
+        if found is None:
+            return None
+        metadata = section(found, 'metadata', resource)
+        labels = metadata.get('labels')
+        if not isinstance(labels, dict) or labels.get('deerflow.io/unit') != self.unit:
             raise RuntimeError(f'refusing foreign {resource} resource')
-        if resource == 'pods' and found and self.pod_uid and found['metadata'].get('uid') != self.pod_uid:
+        if (not all(is_name(metadata.get(key)) for key in ('uid', 'resourceVersion'))
+                or not isinstance(metadata.get('finalizers', []), list)):
+            raise RuntimeError(f'malformed {resource} metadata')
+        if resource != 'secrets':
+            section(found, 'spec', resource)
+            section({'status': {}, **found}, 'status', resource)
+        if resource == 'pods' and self.pod_uid and metadata['uid'] != self.pod_uid:
             raise RuntimeError('Gateway Pod replaced')
         return found
 
-    def _create(self, resource, kind, **fields):
-        body = {'apiVersion': 'v1', 'kind': kind, 'metadata': self.metadata, **fields}
+    def _create(self, resource, kind, *, metadata=None, **fields):
+        body = {'apiVersion': 'v1', 'kind': kind, 'metadata': metadata or self.metadata, **fields}
         return self.cluster.request(f'{self.base}/{resource}', 'POST', body)
+
+    def _delete(self, resource, current):
+        options = {'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': current['metadata']['uid']}}
+        self.cluster.request(f'{self.base}/{resource}/{self.name}', 'DELETE', options, missing=True)
 
     def _remove(self, resource, current=None):
         if current is None:
             current = self._get(resource)
         if current is None:
             return
-        options = {'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {'uid': current['metadata']['uid']}}
-        self.cluster.request(f'{self.base}/{resource}/{self.name}', 'DELETE', options, missing=True)
+        self._delete(resource, current)
         wait_for(lambda: self._get(resource) is None)
 
-    def _volume(self):
-        return self.cluster.request('/api/v1/persistentvolumes/' + self.volume, missing=True) if self.volume else None
+    def _volume(self, name=None):
+        name = name or self.volume
+        return self.cluster.request('/api/v1/persistentvolumes/' + name, missing=True) if name else None
+
+    def _claimed_volumes(self):
+        """Volumes whose claimRef names this unit's claim. The claim name is unique to the registration.
+
+        The names serve as proof of absence and for the operator. They are never registered or deleted.
+        """
+        claimed = []
+        for item in self.cluster.listing('/api/v1/persistentvolumes'):
+            name = section(item, 'metadata', 'listed volume').get('name')
+            if not is_name(name):
+                raise RuntimeError('a listed volume has a missing or malformed name')
+            details = section(item, 'spec', f'listed volume {name}')
+            if 'claimRef' not in details:
+                continue
+            owner = section(details, 'claimRef', f'claimRef of volume {name}')
+            if not all(is_name(owner.get(key)) for key in ('namespace', 'name')):
+                raise RuntimeError(f'the claimRef of volume {name} is malformed; cannot show that no volume is left')
+            if (owner['namespace'], owner['name']) == (self.cluster.namespace, self.name):
+                claimed.append(name)
+        return claimed
+
+    def _volumes_left(self):
+        """The registered volume, or else any that the cluster still ties to the claim.
+
+        A missing registered volume is not enough: a claim that vanished before its volume was registered
+        leaves that volume behind, and a later boot can register another one.
+        """
+        return [self.volume] if self._volume() else self._claimed_volumes()
+
+    def attachments(self):
+        """Nodes that the cluster still lists for the volume."""
+        if not self.volume:
+            return []
+        found = self.cluster.listing(STORAGE_API + '/volumeattachments')
+        try:
+            return [item['spec']['nodeName'] for item in found
+                    if item['spec']['source'].get('persistentVolumeName') == self.volume]
+        except (AttributeError, KeyError, TypeError) as error:
+            raise RuntimeError('malformed volume attachment; cannot show that the volume is detached') from error
+
+    def _verify_exclusive(self):
+        spec = section(self._volume(), 'spec', 'volume')
+        if spec.get('accessModes') != ['ReadWriteOncePod']:
+            raise RuntimeError('the volume itself must be ReadWriteOncePod')
+        source = spec.get('csi')
+        if not isinstance(source, dict) or not is_name(source.get('driver')):
+            raise RuntimeError('the volume names no CSI driver')
+        self.cluster.verify_driver(source['driver'])
+        wait_for(lambda: not self.attachments())
 
     def _bound(self, claim=None):
+        """Whether the claim is bound. The volume is registered only after claim and volume prove that they match."""
         if claim is None:
             claim = self._get('persistentvolumeclaims')
         if not claim or claim['metadata'].get('deletionTimestamp'):
             raise RuntimeError('exclusive claim unavailable')
         spec = claim['spec']
-        if spec['accessModes'] != ['ReadWriteOncePod'] or spec['storageClassName'] != self.cluster.storage:
+        if spec.get('accessModes') != ['ReadWriteOncePod'] or spec.get('storageClassName') != self.cluster.storage:
             raise RuntimeError('expected exclusive storage class and ReadWriteOncePod')
-        if not spec.get('volumeName'):
+        name = spec.get('volumeName')
+        if name is None or name == '':
             return False
-        self.store.bind_volume(self.unit, spec['volumeName'])
-        self.volume = spec['volumeName']
-        volume = self._volume()
-        if not volume or volume['spec'].get('claimRef', {}).get('uid') != claim['metadata']['uid']:
+        phase = section(claim, 'status', 'claim').get('phase')
+        if not is_name(name) or not is_name(phase):
+            raise RuntimeError('the claim names a malformed volume or phase')
+        volume = self._volume(name)
+        pins = section(volume, 'metadata', 'volume').get('finalizers')
+        details = section(volume, 'spec', 'volume')
+        owner, source = details.get('claimRef'), details.get('csi')
+        if not isinstance(owner, dict) or owner.get('uid') != claim['metadata']['uid']:
             raise RuntimeError('volume does not belong to this claim')
-        if volume['spec'].get('persistentVolumeReclaimPolicy') != 'Delete' or not volume['spec'].get('csi'):
+        if (details.get('persistentVolumeReclaimPolicy') != 'Delete' or not isinstance(source, dict)
+                or not is_name(source.get('driver'))):
             raise RuntimeError('a CSI volume with Delete reclaim policy is required')
-        if 'external-provisioner.volume.kubernetes.io/finalizer' not in volume['metadata'].get('finalizers', []):
+        if not isinstance(pins, list) or 'external-provisioner.volume.kubernetes.io/finalizer' not in pins:
             raise RuntimeError('CSI deletion protection is required')
-        return claim['status']['phase'] == 'Bound'
+        self.store.bind_volume(self.unit, name)
+        self.volume = name
+        return phase == 'Bound'
 
     def provision(self):
         self.cluster.verify_namespace()
         super().provision()
-        if self._get('pods') or self._get('secrets'):
-            raise RuntimeError('earlier cloud boot still present; reconcile before restarting')
+        record = self.journal.read()
+        if self._get('pods') or self._get('secrets') or (record and record['requested'] and not record['stopped']):
+            raise WriterFence('earlier cloud boot still present or not proven stopped; '
+                              'stop the host and use cloud_recovery.py')
+        if record:
+            self.journal.clear()
         if not self._get('persistentvolumeclaims'):
             if self.volume:
                 raise RuntimeError('registered cloud volume missing')
@@ -152,6 +281,7 @@ class KubernetesRuntime(ProcessRuntime):
                 'resources': {'requests': {'storage': '10Gi'}},
             })
         wait_for(self._bound)
+        self._verify_exclusive()
 
     def _brokered(self, env):
         if self.policy is not None and self.policy['model'] == 'host':
@@ -164,6 +294,8 @@ class KubernetesRuntime(ProcessRuntime):
             return False
         if not pod or pod['metadata'].get('deletionTimestamp') or pod.get('status', {}).get('phase') in ('Failed', 'Succeeded'):
             raise RuntimeError('Gateway Pod exited before the port-forward was ready')
+        if node := pod['spec'].get('nodeName'):
+            self.journal.update(node=node)
         return pod.get('status', {}).get('phase') == 'Running'
 
     def _launch(self, env, port, log):
@@ -174,9 +306,26 @@ class KubernetesRuntime(ProcessRuntime):
             credentials.update(BOT_DISPLAY_NAME=env['BOT_DISPLAY_NAME'], BOT_INSTRUCTIONS=env['BOT_INSTRUCTIONS'])
         if 'BOT_POLICY' in env:
             credentials['BOT_POLICY'] = env['BOT_POLICY']
-        self._create('secrets', 'Secret', immutable=True, stringData=credentials)
+        boot = self.journal.open()['boot']
         self.owns_boot = True
-        pod = self._create('pods', 'Pod', spec={
+        self._create('secrets', 'Secret', immutable=True, stringData=credentials)
+        self.journal.update(requested=True)
+        try:
+            pod = self._create_gateway(boot)
+        except Rejected:
+            self.journal.update(requested=False)
+            raise
+        self.pod_uid = pod['metadata']['uid']
+        self.journal.update(pod=self.pod_uid)
+        self.forward_port = port
+        wait_for(self._running)
+        return self._forward(log)
+
+    def _create_gateway(self, boot):
+        """The finalizer keeps a deleted Pod readable until the host has seen how its containers ended."""
+        metadata = {'name': self.name, 'labels': {**self.metadata['labels'], BOOT_LABEL: boot},
+                    'finalizers': [STOP_FINALIZER]}
+        return self._create('pods', 'Pod', metadata=metadata, spec={
             'restartPolicy': 'Never', 'terminationGracePeriodSeconds': 60,
             'automountServiceAccountToken': False, 'enableServiceLinks': False,
             'securityContext': {'runAsNonRoot': True, 'runAsUser': 10001, 'runAsGroup': 10001,
@@ -196,10 +345,6 @@ class KubernetesRuntime(ProcessRuntime):
                         {'name': 'permit', 'secret': {'secretName': self.name, 'defaultMode': 0o440,
                                                       'items': [{'key': 'BOOT_PERMIT', 'path': 'BOOT_PERMIT'}]}}],
         })
-        self.pod_uid = pod['metadata']['uid']
-        self.forward_port = port
-        wait_for(self._running)
-        return self._forward(log)
 
     def _forward(self, log):
         return subprocess.Popen(['kubectl', '--context', self.cluster.context, '-n', self.cluster.namespace,
@@ -237,11 +382,61 @@ class KubernetesRuntime(ProcessRuntime):
             raise RuntimeError('port-forward ended while the Gateway Pod still exists')
 
     def _evict(self):
+        """End the recorded boot. The record goes last, and only after the writer is proven or attested stopped."""
         self.cluster.verify_namespace()
-        self._remove('pods')
+        record, pod = self.journal.read(), self._get('pods')
+        if pod:
+            self._end_writer(record, pod)
+        elif record and record['requested'] and not record['stopped']:
+            raise WriterFence(f'Gateway Pod of boot {record["boot"]} is gone without stop evidence; '
+                              f'node {record["node"]} may still run it; stop the host and use cloud_recovery.py')
         self._remove('secrets')
+        self.journal.clear()
         self.owns_boot = False
         self.pod_uid = None
+
+    def _end_writer(self, record, pod):
+        """Evidence from before this Pod was seen does not cover it, because a lost create request can still land."""
+        identity = pod['metadata']['uid']
+        boot = pod['metadata']['labels'].get(BOOT_LABEL, identity)
+        record = record or self.journal.open(boot)
+        if record['boot'] != boot or record['pod'] not in (None, identity):
+            raise WriterFence('the Gateway Pod does not belong to the recorded boot')
+        self.pod_uid = identity
+        covered = record['stopped'] if record['pod'] == identity else None
+        record = self.journal.update(requested=True, pod=identity, node=pod['spec'].get('nodeName') or record['node'],
+                                     stopped=covered)
+        if not pod['metadata'].get('deletionTimestamp'):
+            self._delete('pods', pod)
+        if not record['stopped']:
+            wait_for(self._writer_stopped)
+        wait_for(self._pod_released)
+
+    def _writer_stopped(self):
+        pod = self._get('pods')
+        if not pod:
+            raise WriterFence('Gateway Pod vanished before its containers were reported stopped; '
+                              'stop the host and use cloud_recovery.py')
+        evidence = stop_evidence(pod)
+        if evidence:
+            seen = {'node': pod['spec']['nodeName']} if pod['spec'].get('nodeName') else {}
+            self.journal.update(stopped=evidence, **seen)
+        return evidence is not None
+
+    def _pod_released(self):
+        """Take off this backend's own finalizer only. The API server and the kubelet still decide on the removal."""
+        pod = self._get('pods')
+        if pod and STOP_FINALIZER in (pins := pod['metadata'].get('finalizers', [])):
+            metadata = {key: pod['metadata'][key] for key in ('uid', 'resourceVersion')}
+            metadata['finalizers'] = [pin for pin in pins if pin != STOP_FINALIZER]
+            try:
+                self.cluster.request(f'{self.base}/pods/{self.name}', 'PATCH', {'metadata': metadata}, missing=True)
+            except Rejected as error:
+                if error.status != 409:
+                    raise
+                return False
+            pod = self._get('pods')
+        return pod is None
 
     def _gone(self):
         if self.owns_boot:
@@ -251,13 +446,17 @@ class KubernetesRuntime(ProcessRuntime):
         super().destroy()
         claim = self._get('persistentvolumeclaims')
         if claim:
-            if claim['metadata'].get('deletionTimestamp') and self.volume:
+            if claim['metadata'].get('deletionTimestamp'):
                 wait_for(lambda: self._get('persistentvolumeclaims') is None)
             elif not self._bound(claim):
                 raise RuntimeError('claim not bound; reconcile storage before deleting')
             else:
                 self._remove('persistentvolumeclaims', claim)
-        wait_for(lambda: self._volume() is None)
+        try:
+            wait_for(lambda: not self._volumes_left())
+        except Unconfirmed as error:
+            raise RuntimeError(f'{error}; volumes {self._volumes_left()} of claim '
+                               f'{self.cluster.namespace}/{self.name} are not reclaimed') from error
         if self.snapshots:
             self.snapshots.purge()
 
@@ -265,8 +464,10 @@ class KubernetesRuntime(ProcessRuntime):
         self.cluster.verify_namespace()
         left = super().residue()
         left.extend(kind for kind in ('pods', 'secrets', 'persistentvolumeclaims') if self._get(kind))
-        if self._volume():
-            left.append(self.volume)
+        if self.journal.path.exists():
+            left.append(str(self.journal.path))
+        left.extend(self._volumes_left())
+        left.extend(f'attachment:{node}' for node in self.attachments())
         if self.snapshots:
             left.extend(self.snapshots.residue())
         return left
