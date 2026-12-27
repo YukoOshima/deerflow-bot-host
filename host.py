@@ -17,6 +17,7 @@ from pathlib import Path
 import httpx
 
 import cells
+import idle_snapshot
 import model_proxy
 import owner
 import sentinel
@@ -28,7 +29,7 @@ from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
 BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime}
 HELD_RETRY = 5
 REVOKE_GRACE = 3
-OPERATOR_ONLY = {'cloud_boot', 'cloud_retry_token'}
+OPERATOR_ONLY = {'cloud_boot', 'cloud_retry_token', 'snapshot'}
 
 
 class Pump(threading.Thread):
@@ -57,6 +58,8 @@ class Pump(threading.Thread):
         self.revocation = threading.Lock()
         self.halted = threading.Event()
         self.watch = None
+        self.snapshots = None
+        self.snapshot = None
 
     def admit_wake(self):
         """Verify the owner right before a wake, and keep verifying until the unit is down."""
@@ -276,6 +279,8 @@ class Pump(threading.Thread):
     def run(self):
         try:
             if not self.store.deleting(self.bot):
+                if clear := getattr(self.runtime, 'clear_scratch', None):
+                    clear()
                 if self.phase == 'draining':
                     if not self.finish_idle_stop():
                         return
@@ -303,6 +308,8 @@ class Pump(threading.Thread):
         self.phase = 'deleting'
         try:
             self.runtime.destroy()
+            if binding := self.store.snapshot(self.bot):
+                idle_snapshot.purge(binding)
             if left := self.runtime.residue():
                 raise RuntimeError(f'delete left {left}')
             self.store.finish_delete(self.bot)
@@ -319,6 +326,12 @@ class Pump(threading.Thread):
             return False
         self.phase = 'stopped'
         return True
+
+    def take_snapshot(self):
+        """Back up the stopped unit. Mail, a delete, a shutdown and a revoked owner end the publication."""
+        self.snapshot = 'publishing'
+        self.snapshot = self.snapshots.take(self.bot, self.runtime, self.drained,
+                                            lambda: self.shutdown.is_set() or self.revoked.is_set())
 
     def loop(self):
         last = time.monotonic()
@@ -379,6 +392,8 @@ class Pump(threading.Thread):
                 self.before_stop()
                 if not self.stop_unit():
                     return
+                if self.snapshots and not self.shutdown.is_set() and not self.revoked.is_set():
+                    self.take_snapshot()
                 self.end_watch()
             else:
                 self.shutdown.wait(.025)
@@ -395,6 +410,7 @@ class Host:
         self.shutdown_grace = int(os.environ.get('BOT_SHUTDOWN_GRACE', '15'))
         if not 0 <= self.shutdown_grace <= 300:
             raise ValueError('BOT_SHUTDOWN_GRACE must be between 0 and 300 seconds')
+        target = idle_snapshot.configured(self.backend)
         # Before the first pump: all units share these, and bad settings must stop the host.
         proxy = model_proxy.shared()
         self.model = proxy.model if proxy else None
@@ -410,7 +426,8 @@ class Host:
         try:
             if not self.cloud and (checkout := os.environ.get('BOT_DEERFLOW_ROOT')):
                 self.catalog = Catalog(Path(checkout).resolve(strict=True))
-            self.store = Control(root, cloud=self.cloud.target if self.cloud else None, owned=gateway is not None)
+            self.store = Control(root, cloud=self.cloud.target if self.cloud else None, owned=gateway is not None,
+                                 snapshots=target)
         except Exception:
             if self.catalog:
                 self.catalog.close()
@@ -419,11 +436,13 @@ class Host:
             raise
         self.sentinel = sentinel.Sentinel(self.store)
         self.owners = owner.Owners(gateway, self.store) if gateway else None
+        self.snapshots = idle_snapshot.IdleSnapshots(self.store, target) if target else None
         self.pumps = {}
         self.tick()
 
     def worker(self, bot, unit):
         worker = self.pump(self.store, bot, unit, self.idle)
+        worker.snapshots = self.snapshots
         if self.owners:
             account = self.store.account(bot)
             worker.refusal = lambda: self.owners.check(account)
@@ -657,6 +676,8 @@ class Host:
                              **({'editable_blocked': True, 'retry_token': pump.retry_token}
                                 if not row['deleting'] and pump.recoverable() else {}),
                              **({'stop_token': pump.stop_token} if not row['deleting'] and pump.stop_token and not pump.is_alive() else {}),
+                             **({'snapshot': {'state': pump.snapshot, 'epoch': binding['epoch'] if binding else None}}
+                                if (binding := self.store.snapshot(row['bot'])) or self.snapshots else {}),
                              **({'cloud_unit': pump.runtime.unit, 'cloud_boot': pump.runtime.boot_summary()} if self.cloud else {}),
                              **({'cloud_retry_token': pump.provision_token}
                                 if self.cloud and not row['deleting'] and pump.provision_token and not pump.is_alive() else {}))

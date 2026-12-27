@@ -1,8 +1,68 @@
 # Epoch snapshots in object storage
 
-`object_store.py` stores one archive file per epoch under the S3 prefix of one Bot registration. `unit_snapshot.py` makes that archive from a stopped unit and restores it into a new staging directory. Together they cover the storage part of the "verified epoch-scoped snapshot" and "`MANIFEST`-last" clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332).
+`object_store.py` stores one archive file per epoch under the S3 prefix of one Bot registration. `unit_snapshot.py` makes that archive from a stopped unit and restores it into a new staging directory. `idle_snapshot.py` lets the host do the first part after an idle stop. Together they cover the storage part of the "verified epoch-scoped snapshot" and "`MANIFEST`-last" clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332).
 
-**Status:** a library and a manual operator command. The host calls neither, so **no Bot is backed up automatically**, and nothing starts a Bot from a snapshot. The code was tested offline against a simulated S3, never against a real bucket, and never on a mounted cloud volume.
+**Status:** a library, a manual operator command and an opt-in for the `process` backend. **By default no Bot is backed up automatically**, and nothing starts a Bot from a snapshot. The code was tested offline against a simulated S3, never against a real bucket, and never on a mounted cloud volume.
+
+## Snapshot at every idle stop
+
+This is for the `process` backend only, which is for development. Set these for `host.py serve`:
+
+```sh
+export BOT_SNAPSHOT_ON_IDLE=1
+export BOT_SNAPSHOT_BUCKET=bot-lab-snapshots
+export BOT_SNAPSHOT_ENDPOINT=https://s3.example.com   # optional
+```
+
+The host needs `boto3` (`requirements-storage.txt`, or a release installed with `--cloud`), AWS credentials and a region. It refuses to start with another backend, without a bucket, without `boto3` or with another value than `0` or `1`. It does not contact the bucket at the start, so wrong credentials show up at the first snapshot. `BOT_SNAPSHOT_BUCKET` alone keeps its old meaning: cleanup on Kubernetes, nothing on local backends.
+
+### Order
+
+1. The queue is empty for the idle time. The host drains the Gateway.
+2. The host stops the Gateway, reaps it and releases its lock.
+3. It checks that the stop was quiet: the drain ended with `drained`, or this DeerFlow has no drain API; the Gateway ended with exit code 0 or by the SIGTERM of the host; and no process of its process group is left.
+4. One `control.db` transaction reads the plan: unit, epoch, `tail` and `alarm_rev`. It continues only if every message is answered, no alarm is due, the boot has ended and the Bot is not being deleted. It also stores the bucket and endpoint for the Bot, **before the first upload**, so that a delete always finds the objects.
+5. A child process publishes the unit as [below](#snapshot-a-stopped-unit), with the host lock and the writer lock held.
+6. One transaction compares the plan with the current state, and records the epoch and the manifest only if they match. `alarm_rev` grows with every alarm that is set or fires.
+
+**The RFC lists the snapshot and the comparison before the stop. Here the stop comes first**, because a snapshot needs a stopped writer. The comparison therefore decides whether the snapshot counts, not whether the unit stops. If only an alarm for later was set meanwhile, the host reads a new plan and compares again, because alarms are not part of the archive.
+
+### What ends a publication
+
+A message, an alarm that fires, a delete, a host stop and a revoked owner end the child at once. The message is then answered first. Owner checks go on until the publication ends. A publication also ends after 30 minutes. The child ends by itself when its host is gone, and the next host waits up to 15 seconds for it before it starts that Bot.
+
+`bot status` shows `snapshot` with the `state` of the last idle stop in this host process and the last recorded `epoch`:
+
+| State | Meaning |
+| --- | --- |
+| `publishing` | In progress. The phase is already `stopped` |
+| `stored` | Verified, and recorded with this epoch |
+| `skipped` | The stop was not quiet, so nothing was uploaded |
+| `superseded` | Work arrived. The objects of this epoch can exist, but the host did not record them |
+| `interrupted` | A message, a delete, a stop or a revoked owner ended it |
+| `failed` | The unit was refused, or storage failed or took too long. The host log has the reason, which can name files of the Bot |
+
+No outcome in this table blocks the Bot or loses its volume. A child that even `SIGKILL` does not end keeps its locks, so the next wake blocks the Bot; so does a child of an earlier host that lives longer than the 15 seconds. Restart the host when that process is gone. There is one attempt per idle stop, and the next one follows the next message.
+
+### Delete
+
+`bot delete` ends a running publication, removes the unit and its scratch copies, and purges `bots/<unit>/`: objects, versions, delete markers and incomplete uploads. It sweeps again after five seconds, for an upload that S3 finished after its publisher ended. The Bot stays listed until the prefix is empty. If the bucket cannot be reached, the delete is blocked; repeat it or restart the host.
+
+The host uses the stored bucket and endpoint, also after `BOT_SNAPSHOT_ON_IDLE` is switched off. It then still needs `boto3` and the credentials. While a Bot has a stored target, the host refuses to start with another bucket or endpoint. To move, delete these Bots first.
+
+### Gaps
+
+- `docker`, `cells` and `kubernetes` are not supported. Their stop needs other evidence, and a free lock is not enough there.
+- Only an idle stop makes a snapshot. A host stop, a crash and a stop confirmed with `confirm-stop` do not. An epoch that was missed is not made up for, so a Bot that sleeps for long can have an older snapshot or none.
+- Every Bot publishes on its own, without a common limit. Many Bots that become idle together upload together.
+- Every epoch is a full archive, and nothing removes old ones before the delete. The bucket grows with every wake.
+- A Bot that is never quiet long enough to finish a publication never gets a snapshot. The time limit is not configurable.
+- Without a drain API, which the default DeerFlow revision does not have, only the graceful stop stands for finished memory jobs.
+- A `process` unit runs as your account and can read the AWS credentials of the host. The host does not pass them to the unit and they are not in the archive, but nothing isolates them.
+- A bucket is known by its name and endpoint. The same name in another account is not detected.
+- After a restore of a [local backup](DEPLOY.md#back-up-upgrade-and-roll-back), epochs repeat. The snapshots fail with a conflict until the epoch passes the highest published one. A Bot whose first snapshot is newer than the backup has no stored target after it. Its prefix is purged only if it makes a snapshot again before its delete. An older release does not know the target either, so delete such Bots before a downgrade.
+- An upload that lands later than the second sweep would remain. S3 cannot rule that out.
+- A `kill -9` of the child or a power loss can leave private copies in `<state>/units/<bot>.snapshot`. The next start of the host removes them, and so does a delete.
 
 ## Snapshot a stopped unit
 
@@ -62,7 +122,7 @@ The unit and epoch in the archive, every path, all sizes and every tar header ar
 
 ### Limits of the command
 
-- Nothing runs on a schedule, at a stop or at a delete. Host integration, a choice of the latest epoch and a fenced boot from a snapshot are not built.
+- The command does not run by itself; see [above](#snapshot-at-every-idle-stop) for the idle stop. A fenced boot from a snapshot is not built.
 - The host's own data is not included: `control.db`, the message ledger, the Sentinel ledger, and the `.login` file that opens the unit's account.
 - Without `.credentials_key`, tokens that DeerFlow encrypted with it cannot be read after a restore. A new `.jwt_secret` ends old sessions.
 - DeerFlow treats `.retrieval` as a derived index. That it rebuilds after a restore was not tested, and no Gateway was started on restored data.
@@ -141,5 +201,7 @@ Beyond the rights for [cleanup](README.md#kubernetes-sandbox), the credentials n
 ## Test
 
 ```sh
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -I -m pytest -q test_object_store.py
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -I -m pytest -q test_object_store.py test_idle_snapshot.py
 ```
+
+`test_idle_snapshot.py` starts the real publisher process, which reaches the simulated S3 over loopback. With the snapshot of `setup.sh` it also backs up one native Gateway.

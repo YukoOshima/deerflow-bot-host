@@ -116,13 +116,30 @@ class ProcessRuntime:
         self.policy = None
         self.catalog = None
         self.generations = None
-        self.lease = self.child = self.client = self.sqlite = None
+        self.lease = self.child = self.client = self.sqlite = self.ended = None
         self.boots = 0
         self.log = self._beside('.log')
 
     def _beside(self, suffix):
         """A host file next to the unit root. The unit cannot reach it."""
         return self.root.with_suffix(suffix)
+
+    @property
+    def scratch(self):
+        """Private copies of a snapshot in progress, outside the unit root."""
+        return self._beside('.snapshot')
+
+    def clear_scratch(self, timeout=15):
+        """Remove the copies of an ended publisher. One that outlived its host ends by itself, so wait for its lock."""
+        deadline = time.monotonic() + timeout
+        while self.scratch.exists():
+            try:
+                with exclusive(self._beside('.lock')):
+                    remove_tree(self.scratch)
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('an earlier snapshot still holds the unit') from None
+                time.sleep(.1)
 
     def _hold(self):
         if self.lease:
@@ -171,7 +188,7 @@ class ProcessRuntime:
     def resume(self):
         if self.child or not self.lease:
             raise RuntimeError('resume requires an attached stopped unit')
-        self.sqlite = None  # what an earlier boot reported says nothing about this one
+        self.sqlite = self.ended = None  # what an earlier boot reported says nothing about this one
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
@@ -319,7 +336,7 @@ class ProcessRuntime:
                 except subprocess.TimeoutExpired:
                     self.kill()
                     self.child.wait(timeout=10)
-                self.child = None
+                self.child, self.ended = None, self.child
                 self.client.close()
             self._gone()
         finally:
@@ -330,6 +347,20 @@ class ProcessRuntime:
         if self.lease:
             self.lease.close()
             self.lease = None
+
+    def unquiesced(self):
+        """Why the last stop does not prove a quiet volume, or None. Only the host that reaped the Gateway can tell."""
+        if self.child or self.lease or not self.ended:
+            return 'no confirmed stop'
+        if self.ended.returncode not in (0, -signal.SIGTERM):
+            return f'the Gateway ended with {self.ended.returncode} instead of a clean stop'
+        try:
+            os.killpg(self.ended.pid, 0)
+        except ProcessLookupError:
+            return None
+        except PermissionError:
+            pass
+        return 'a process of the unit still runs'
 
     def _gone(self):
         """Confirm that nothing of the unit runs. The exit of the child is enough for a process."""
@@ -357,6 +388,7 @@ class ProcessRuntime:
     def destroy(self):
         """Remove the unit without starting it, whether it runs, is stopped or lost its host."""
         self.pause()
+        self.clear_scratch()
         self._evict()
         self._hold()
         try:
@@ -369,7 +401,7 @@ class ProcessRuntime:
             self._beside(suffix).unlink(missing_ok=True)
 
     def residue(self):
-        return [str(path) for path in (self.root, *map(self._beside, HOST_FILES)) if path.exists()]
+        return [str(path) for path in (self.root, self.scratch, *map(self._beside, HOST_FILES)) if path.exists()]
 
     def rss_mib(self):
         return int(subprocess.check_output(['ps', '-o', 'rss=', '-p', str(self.child.pid)])) / 1024
