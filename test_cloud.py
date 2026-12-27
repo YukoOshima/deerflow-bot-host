@@ -9,9 +9,19 @@ import httpx
 import pytest
 
 import cloud
+import cloud_acceptance
+import cloud_recovery
+from cloud_journal import (
+    NEVER_SCHEDULED,
+    TERMINATED,
+    WriterFence,
+    attestation,
+    stop_evidence,
+)
 from control import Control
 from fixtures import until
 from host import Host, Pump
+from object_store import Snapshots
 
 
 class Api(BaseHTTPRequestHandler):
@@ -33,35 +43,94 @@ class Api(BaseHTTPRequestHandler):
                 return
         if self.path in self.server.resources:
             return self.reply(self.server.resources[self.path])
+        if self.path.endswith(COLLECTIONS):
+            if self.path in self.server.forbidden:
+                return self.reply({'reason': 'Forbidden'}, 403)
+            return self.reply({'metadata': {}, 'items': [item for path, item in self.server.resources.items()
+                                                         if path.startswith(self.path + '/')]})
         self.reply({'reason': 'NotFound'}, 404)
 
     def do_POST(self):
         self.server.posts.append(self.path)
         data = self.body()
+        if data['kind'] in self.server.rejects:
+            return self.reply({'reason': 'Forbidden'}, 403)
         name = data['metadata']['name']
         path = self.path + '/' + name
         if path in self.server.resources:
             return self.reply({'reason': 'AlreadyExists'}, 409)
         uid = data['metadata']['uid'] = 'uid-' + name
+        data['metadata']['resourceVersion'] = '1'
         if data['kind'] == 'Pod':
-            data['status'] = {'phase': 'Running'}
+            self.schedule(data)
         if data['kind'] == 'PersistentVolumeClaim':
             data['spec']['volumeName'] = 'pv-' + name
             data['status'] = {'phase': 'Bound'}
             self.server.resources['/api/v1/persistentvolumes/pv-' + name] = {
-                'metadata': {'finalizers': ['external-provisioner.volume.kubernetes.io/finalizer']},
-                'spec': {'claimRef': {'uid': uid}, 'persistentVolumeReclaimPolicy': 'Delete', 'csi': {'driver': 'test'}}}
+                'metadata': {'name': 'pv-' + name, 'finalizers': ['external-provisioner.volume.kubernetes.io/finalizer']},
+                'spec': {'claimRef': {'namespace': self.path.split('/')[4], 'name': name, 'uid': uid},
+                         'persistentVolumeReclaimPolicy': 'Delete', 'csi': {'driver': 'test'},
+                         'accessModes': data['spec']['accessModes']}}
         self.server.resources[path] = data
         self.reply(data, 201)
+
+    def schedule(self, pod):
+        claim = pod['spec']['volumes'][0]['persistentVolumeClaim']['claimName']
+        attachment = f'{cloud.STORAGE_API}/volumeattachments/{claim}'
+        if attachment in self.server.resources:
+            pod['status'] = {'phase': 'Pending', 'conditions': [{
+                'type': 'PodScheduled', 'status': 'False', 'reason': 'Unschedulable',
+                'message': 'node has pod using PersistentVolumeClaim with the same name and ReadWriteOncePod access mode'}]}
+            return
+        pod['spec']['nodeName'] = 'node-a'
+        pod['status'] = {'phase': 'Running', 'containerStatuses': [
+            {'name': 'gateway', 'containerID': 'containerd://1', 'state': {'running': {}}}]}
+        self.server.resources[attachment] = {
+            'spec': {'nodeName': 'node-a', 'source': {'persistentVolumeName': 'pv-' + claim}}}
 
     def do_DELETE(self):
         current = self.server.resources[self.path]
         if self.body()['preconditions']['uid'] != current['metadata']['uid']:
             return self.reply({'reason': 'Conflict'}, 409)
+        if current['kind'] == 'Pod':
+            current['metadata']['deletionTimestamp'] = 'now'
+            if self.server.kubelet and current['spec'].get('nodeName'):
+                current['status'] = {'phase': 'Succeeded', 'containerStatuses': [
+                    {'name': 'gateway', 'containerID': 'containerd://1', 'state': {'terminated': {'exitCode': 0}}}]}
+                detach(self.server, current)
+            self.collect(current)
+            return self.reply(current)
         self.server.resources.pop(self.path)
         if current['kind'] == 'PersistentVolumeClaim' and self.server.reclaim:
             self.server.resources.pop('/api/v1/persistentvolumes/' + current['spec']['volumeName'])
         self.reply(current)
+
+    def do_PATCH(self):
+        current = self.server.resources[self.path]
+        change = self.body()['metadata']
+        self.server.patches.append(change)
+        if self.server.conflicts:
+            self.server.conflicts -= 1
+            return self.reply({'reason': 'Conflict'}, 409)
+        if any(change[key] != current['metadata'][key] for key in ('uid', 'resourceVersion')):
+            return self.reply({'reason': 'Conflict'}, 409)
+        current['metadata']['finalizers'] = change['finalizers']
+        self.collect(current)
+        self.reply(current)
+
+    def collect(self, pod):
+        """The API server drops a deleted Pod once nothing pins it and its node answered or it was forced."""
+        settled = self.server.kubelet or self.server.forced or not pod['spec'].get('nodeName')
+        if settled and pod['metadata'].get('deletionTimestamp') and not pod['metadata'].get('finalizers'):
+            self.server.resources.pop(self.path, None)
+
+
+COLLECTIONS = ('/pods', '/secrets', '/persistentvolumeclaims', '/volumeattachments', '/persistentvolumes')
+
+
+def detach(server, pod):
+    claim = pod['spec']['volumes'][0]['persistentVolumeClaim']['claimName']
+    server.resources.pop(f'{cloud.STORAGE_API}/volumeattachments/{claim}', None)
 
 
 @pytest.fixture
@@ -73,12 +142,15 @@ def cluster(monkeypatch):
         monkeypatch.setenv('BOT_KUBE_' + key, value)
     with HTTPServer(('127.0.0.1', 0), Api) as server:
         server.reclaim, server.posts = True, []
-        server.resources = {'/api/v1/namespaces/sandbox': {'metadata': {'uid': 'cluster-a'}}}
+        server.kubelet, server.forced, server.conflicts = True, False, 0
+        server.patches, server.rejects, server.forbidden = [], set(), set()
+        server.resources = {'/api/v1/namespaces/sandbox': {'metadata': {'uid': 'cluster-a'}},
+                            cloud.STORAGE_API + '/csidrivers/test': {'spec': {'attachRequired': True}}}
         configuration = kubernetes.client.Configuration()
         configuration.host = f'http://127.0.0.1:{server.server_port}'
         configuration.proxy = None
         monkeypatch.setattr(kubernetes.config, 'new_client_from_config', lambda context: kubernetes.client.ApiClient(configuration))
-        thread = threading.Thread(target=server.serve_forever)
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .02})
         thread.start()
         try:
             yield server
@@ -103,7 +175,7 @@ def test_exclusive_boot_pause_and_orphan_cleanup(cluster, tmp_path, monkeypatch)
         monkeypatch.setattr(cloud.subprocess, 'Popen', forward)
         env = {'BOOT_PERMIT': 'permit', 'BOT_SESSION': 'session', 'DEER_FLOW_INTERNAL_AUTH_TOKEN': 'internal',
                'BOT_DISPLAY_NAME': 'Notebook', 'BOT_INSTRUCTIONS': 'Keep notes',
-               'AWS_SECRET_ACCESS_KEY': 'host'}
+               'AWS_SECRET_ACCESS_KEY': 'host', 'BOT_MODEL_API_KEY': 'provider-key', 'MODEL_KEY': 'provider-key'}
         assert host.execute('status')[0]['cloud_unit'] == unit.unit
         unit._launch(env, 8080, None)
         assert '8080:8001' in forward.call_args.args[0]
@@ -111,7 +183,8 @@ def test_exclusive_boot_pause_and_orphan_cleanup(cluster, tmp_path, monkeypatch)
         pod = unit._get('pods')['spec']
         assert not pod['automountServiceAccountToken'] and pod['volumes'][0]['persistentVolumeClaim']['claimName'] == unit.name
         values = unit._get('secrets')['stringData']
-        assert 'AWS_SECRET_ACCESS_KEY' not in values
+        assert set(values) == {'BOOT_PERMIT', 'BOT_SESSION', 'DEER_FLOW_INTERNAL_AUTH_TOKEN', 'BOT_DISPLAY_NAME', 'BOT_INSTRUCTIONS'}
+        assert 'provider-key' not in json.dumps(cluster.resources)
         assert values['BOT_DISPLAY_NAME'] == 'Notebook' and values['BOT_INSTRUCTIONS'] == 'Keep notes'
         unit.pause()
         assert unit.residue()[-2:] == ['persistentvolumeclaims', unit.volume]
@@ -298,6 +371,586 @@ def test_pump_bounds_reconnects_without_trusting_the_runtime(cluster, tmp_path, 
         assert reconnect.call_count == 3 and cluster.reads == [path] * 6
 
 
+@pytest.fixture
+def booted(cluster, tmp_path, monkeypatch):
+    """A unit with a live Pod, and checks that give up at once."""
+    wait_for = cloud.wait_for
+    monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=0))
+    monkeypatch.setattr(cloud.subprocess, 'Popen', Mock())
+    api = cloud.Cluster()
+    store = Control(tmp_path, cloud=api.target)
+    store.register('heron', 'chat')
+    unit = api.runtime(tmp_path / 'units' / 'heron', store)
+    unit.provision()
+    try:
+        unit._launch(BOOT, 8080, None)
+        yield unit
+    finally:
+        store.close()
+        api.close()
+
+
+BOOT = {'BOOT_PERMIT': 'permit', 'BOT_SESSION': 'session', 'DEER_FLOW_INTERNAL_AUTH_TOKEN': 'internal'}
+
+
+def pod_path(unit):
+    return f'{unit.base}/pods/{unit.name}'
+
+
+def restarted(unit):
+    return unit.cluster.runtime(unit.root, unit.store)
+
+
+def test_a_stopped_boot_leaves_evidence_until_the_record_is_cleared(cluster, booted):
+    record = booted.journal.read()
+    assert (record['pod'], record['node'], record['stopped']) == (booted.pod_uid, 'node-a', None)
+    assert booted.journal.path.stat().st_mode & 0o777 == 0o600
+    cluster.conflicts = 1
+    with pytest.raises(RuntimeError, match='unconfirmed'):
+        booted.pause()
+    assert booted.journal.read()['stopped'].startswith('kubelet')
+    booted.pause()
+    assert booted.journal.read() is None and pod_path(booted) not in cluster.resources
+    booted.provision()
+
+
+def test_an_unreachable_node_blocks_boot_and_delete(cluster, booted):
+    cluster.kubelet = False
+    for unit in (booted, restarted(booted)):
+        for action in (unit._evict, unit.destroy):
+            with pytest.raises(RuntimeError, match='unconfirmed'):
+                action()
+        with pytest.raises(WriterFence, match='earlier cloud boot'):
+            unit.provision()
+    assert cluster.patches == [] and cluster.resources[pod_path(booted)]['metadata']['finalizers'] == [cloud.STOP_FINALIZER]
+    assert booted.volume in booted.residue() and str(booted.journal.path) in booted.residue()
+    cluster.kubelet = True
+    unit = restarted(booted)
+    cluster.resources[pod_path(booted)]['status']['containerStatuses'][0]['state'] = {'terminated': {'exitCode': 0}}
+    detach(cluster, cluster.resources[pod_path(booted)])
+    unit.destroy()
+    assert not unit.residue()
+
+
+def test_a_missing_pod_is_no_proof_of_a_stopped_writer(cluster, booted):
+    pod = cluster.resources.pop(pod_path(booted))
+    cluster.resources.pop(f'{booted.base}/secrets/{booted.name}')
+    detach(cluster, pod)
+    for unit in (booted, restarted(booted)):
+        for action in (unit.provision, unit._evict, unit.destroy):
+            with pytest.raises(WriterFence):
+                action()
+    assert f'{booted.base}/persistentvolumeclaims/{booted.name}' in cluster.resources
+
+
+def test_a_pod_that_vanishes_during_the_stop_stays_fenced(cluster, booted):
+    cluster.resources[pod_path(booted)]['metadata']['finalizers'] = []
+    with pytest.raises(WriterFence, match='vanished'):
+        booted.pause()
+    assert pod_path(booted) not in cluster.resources and booted.journal.read()['stopped'] is None
+    with pytest.raises(WriterFence):
+        restarted(booted).provision()
+
+
+@pytest.mark.parametrize('change,evidence', [
+    ({}, True),
+    ({'deleted': False}, False),
+    ({'node': None, 'statuses': []}, True),
+    ({'statuses': []}, False),
+    ({'state': {'running': {}}, 'phase': 'Failed'}, False),
+    ({'state': {'waiting': {}}}, False),
+    ({'state': {'terminated': {'exitCode': 137, 'reason': 'OOMKilled', 'containerID': 'one'}}}, True),
+    ({'state': {'terminated': {'exitCode': 137, 'reason': 'ContainerStatusUnknown'}}}, False),
+    ({'state': {'terminated': {'exitCode': 137, 'reason': 'ContainerStatusUnknown'}}, 'container': ''}, False),
+    ({'state': {'terminated': {'exitCode': 137, 'reason': 'ContainerStatusUnknown'}}, 'container': None}, False),
+    ({'state': {'terminated': {'exitCode': 255, 'reason': 'Unknown'}}}, False),
+    ({'state': {'terminated': {'exitCode': 0, 'reason': 5}}}, False),
+    ({'state': {'terminated': {'exitCode': 0, 'containerID': 'two'}}}, False),
+    ({'state': {'terminated': {'reason': 'Completed'}}}, False),
+    ({'state': {'terminated': {'exitCode': '0'}}}, False),
+    ({'state': {'terminated': {'exitCode': False}}}, False),
+    ({'state': {'terminated': {}}}, False),
+    ({'state': {'terminated': True}}, False),
+    ({'state': {'terminated': {'exitCode': 0}, 'running': {}}}, False),
+    ({'state': None}, False),
+    ({'container': ''}, False),
+    ({'container': None}, False),
+    ({'statuses': None}, False),
+    ({'statuses': {'gateway': {}}}, False),
+    ({'statuses': ['gateway']}, False),
+    ({'statuses': [{'containerID': 'one', 'state': {'terminated': {'exitCode': 0}}}]}, False),
+    ({'statuses': [{'name': 'gateway', 'containerID': 'one', 'state': {'terminated': {'exitCode': 0}}}] * 2}, False),
+    ({'statuses': [{'name': 'gateway', 'containerID': 'one', 'state': {'running': {}}},
+                   {'name': 'gateway', 'containerID': 'one', 'state': {'terminated': {'exitCode': 0}}}]}, False),
+    ({'containers': [{'name': 'gateway'}] * 2}, False),
+    ({'containers': [{'name': 'gateway'}, {'name': 'sidecar'}]}, False),
+    ({'containers': []}, False),
+    ({'containers': None}, False),
+    ({'spec': {'initContainers': [{'name': 'proxy'}]}}, False),
+    ({'spec': {'ephemeralContainers': [{'name': 'debug'}]}}, False),
+    ({'node': 5}, False),
+    ({'node': None}, False),
+])
+def test_only_the_kubelet_proves_a_stop(change, evidence):
+    state = change.get('state', {'terminated': {'exitCode': 0}})
+    statuses = change.get('statuses', [{'name': 'gateway', 'containerID': change.get('container', 'one'), 'state': state}])
+    pod = {'metadata': {'deletionTimestamp': 'now'} if change.get('deleted', True) else {},
+           'spec': {'nodeName': change.get('node', 'node-a'), 'containers': change.get('containers', [{'name': 'gateway'}]),
+                    **change.get('spec', {})},
+           'status': {'phase': change.get('phase', 'Failed'), 'containerStatuses': statuses}}
+    assert bool(stop_evidence(pod)) is evidence
+
+
+@pytest.mark.parametrize('pod', [{}, {'metadata': None}, {'metadata': {'deletionTimestamp': 'now'}},
+                                 {'metadata': {'deletionTimestamp': 'now'}, 'spec': None},
+                                 {'metadata': {'deletionTimestamp': 'now'}, 'spec': {}},
+                                 {'metadata': {'deletionTimestamp': 'now'}, 'status': None,
+                                  'spec': {'nodeName': 'node-a', 'containers': [{'name': 'gateway'}]}}])
+def test_a_malformed_pod_proves_nothing(pod):
+    assert stop_evidence(pod) is None
+
+
+def test_an_unknown_end_stays_fenced_until_the_release(cluster, booted):
+    cluster.kubelet = False
+    with pytest.raises(RuntimeError, match='unconfirmed'):
+        booted.pause()
+    status = cluster.resources[pod_path(booted)]['status']['containerStatuses'][0]
+    status.update(containerID='', state={'terminated': {'exitCode': 137, 'reason': 'ContainerStatusUnknown'}})
+    for action in (booted.pause, restarted(booted).destroy):
+        with pytest.raises(RuntimeError, match='unconfirmed'):
+            action()
+    assert booted.journal.read()['stopped'] is None and cluster.patches == []
+    detach(cluster, cluster.resources[pod_path(booted)])
+    cluster.forced = True
+    unit = restarted(booted)
+    cloud_recovery.release(unit, unit.journal.read()['boot'], 'node-a', True)
+    unit.provision()
+
+
+@pytest.mark.parametrize('kind,requested', [('Secret', False), ('Pod', False)])
+def test_a_rejected_launch_needs_no_operator(cluster, booted, kind, requested):
+    booted.pause()
+    cluster.rejects = {kind}
+    booted.provision()
+    with pytest.raises(cloud.Rejected):
+        booted._launch(BOOT, 8080, None)
+    assert booted.journal.read()['requested'] is requested
+    cluster.rejects = set()
+    booted.pause()
+    booted.provision()
+
+
+def test_an_ambiguous_pod_request_stays_fenced(cluster, booted, monkeypatch):
+    booted.pause()
+    booted.provision()
+    monkeypatch.setattr(booted, '_create_gateway', Mock(side_effect=RuntimeError('request failed')))
+    with pytest.raises(RuntimeError, match='request failed'):
+        booted._launch(BOOT, 8080, None)
+    with pytest.raises(WriterFence, match='without stop evidence'):
+        booted.pause()
+
+
+@pytest.mark.parametrize('content', ['', '[]', '{"unit": "other"}'])
+def test_a_damaged_boot_record_blocks(booted, content):
+    booted.journal.path.write_text(content)
+    for action in (booted.provision, booted._evict):
+        with pytest.raises(WriterFence):
+            action()
+
+
+@pytest.mark.parametrize('change', [
+    {'boot': 5}, {'boot': ''}, {'boot': 'two words'}, {'boot': None},
+    {'volume': None}, {'volume': ''}, {'volume': 5}, {'volume': 'pv-of-another-bot'},
+    {'requested': 0}, {'requested': 1}, {'requested': None}, {'requested': 'false'}, {'requested': []},
+    {'requested': False}, {'pod': None}, {'pod': 5}, {'pod': ''}, {'node': 5}, {'node': ''},
+    {'stopped': True}, {'stopped': 1}, {'stopped': 'yes'}, {'stopped': ''}, {'stopped': False}, {'stopped': ['kubelet']},
+    {'stopped': NEVER_SCHEDULED}, {'stopped': TERMINATED + '.'},
+    {'stopped': 'operator attested node-b at 1'}, {'stopped': 'operator attested unscheduled at 1'},
+    {'stopped': 'operator attested node-a'}, {'stopped': 'operator attested node-a at 1\n'},
+    {'stopped': TERMINATED, 'node': None}, {'stopped': TERMINATED, 'requested': False, 'pod': None, 'node': None},
+    {'stopped': 'operator attested unscheduled at 1', 'requested': False, 'pod': None, 'node': None},
+    {'unit': 'other'}, {'extra': None},
+])
+def test_a_record_that_contradicts_itself_blocks(cluster, booted, change):
+    record = booted.journal.read()
+    content = json.dumps({**record, **change})
+    booted.journal.path.write_text(content)
+    detach(cluster, cluster.resources.pop(pod_path(booted)))
+    cluster.resources.pop(f'{booted.base}/secrets/{booted.name}')
+    cluster.posts.clear()
+    unit = restarted(booted)
+    for action in (unit.provision, unit._evict, unit.destroy, lambda: cloud_recovery.inspect(unit),
+                   lambda: cloud_recovery.release(unit, record['boot'], 'node-a', True)):
+        with pytest.raises(WriterFence, match='boot record'):
+            action()
+    assert cluster.posts == [] and unit.journal.path.read_text() == content
+    assert f'{unit.base}/persistentvolumeclaims/{unit.name}' in cluster.resources
+
+
+@pytest.mark.parametrize('change', [
+    {'requested': False, 'pod': None, 'node': None},
+    {'stopped': TERMINATED},
+    {'stopped': NEVER_SCHEDULED, 'node': None},
+    {'stopped': attestation('node-a')},
+    {'stopped': attestation(None), 'node': None},
+    {'stopped': attestation(None), 'pod': None, 'node': None},
+    {'boot': '0b7c4c9e-6f0a-4d3e-9a51-2f7f5f0f7a11', 'stopped': TERMINATED},
+])
+def test_a_settled_record_lets_the_next_boot_start(cluster, booted, change):
+    booted.journal.path.write_text(json.dumps({**booted.journal.read(), **change}))
+    detach(cluster, cluster.resources.pop(pod_path(booted)))
+    cluster.resources.pop(f'{booted.base}/secrets/{booted.name}')
+    unit = restarted(booted)
+    unit.provision()
+    assert unit.journal.read() is None
+
+
+def test_the_journal_never_writes_what_it_would_refuse(booted):
+    before = booted.journal.path.read_text()
+    for change in ({'stopped': 'yes'}, {'requested': False}, {'volume': 'pv-other'}, {'node': ''}):
+        with pytest.raises(WriterFence):
+            booted.journal.update(**change)
+    booted.journal.clear()
+    booted.volume = None
+    with pytest.raises(WriterFence):
+        booted.journal.open()
+    assert before and not booted.journal.path.exists()
+
+
+def test_a_pod_from_before_the_upgrade_stops_without_an_operator(cluster, booted):
+    booted.journal.clear()
+    pod = cluster.resources[pod_path(booted)]
+    pod['metadata']['labels'].pop(cloud.BOOT_LABEL)
+    cluster.kubelet = False
+    unit = restarted(booted)
+    with pytest.raises(WriterFence, match='earlier cloud boot'):
+        unit.provision()
+    with pytest.raises(RuntimeError, match='unconfirmed'):
+        unit._evict()
+    record = unit.journal.read()
+    assert record['boot'] == record['pod'] == pod['metadata']['uid'] and record['volume'] == unit.volume
+    cluster.kubelet = True
+    pod['status']['containerStatuses'][0]['state'] = {'terminated': {'exitCode': 0}}
+    detach(cluster, pod)
+    unit = restarted(booted)
+    unit._evict()
+    unit.provision()
+    assert unit.journal.read() is None
+
+
+def test_a_pod_that_lands_after_the_release_needs_its_own_evidence(cluster, booted):
+    record = booted.journal.read()
+    early = {**record, 'pod': None, 'node': None, 'stopped': attestation(None)}
+    booted.journal.path.write_text(json.dumps(early))
+    cluster.kubelet = False
+    unit = restarted(booted)
+    with pytest.raises(RuntimeError, match='unconfirmed'):
+        cloud_recovery.stop(unit)
+    assert cluster.patches == [] and unit.journal.read() == record
+    detach(cluster, cluster.resources[pod_path(unit)])
+    cluster.forced = True
+    booted.journal.path.write_text(json.dumps(early))
+    with pytest.raises(WriterFence, match='not the one'):
+        cloud_recovery.release(unit, record['boot'], cloud_recovery.UNSCHEDULED, True)
+    assert cloud_recovery.release(unit, record['boot'], 'node-a', True)['record'] is None
+
+
+def test_release_refuses_a_pod_other_than_the_recorded_one(cluster, booted):
+    record = booted.journal.read()
+    pod = cluster.resources[pod_path(booted)]
+    pod['metadata'].update(uid='replacement', deletionTimestamp='now')
+    detach(cluster, pod)
+    with pytest.raises(WriterFence, match='does not belong'):
+        cloud_recovery.release(restarted(booted), record['boot'], 'node-a', True)
+    assert booted.journal.read() == record and cluster.patches == []
+
+
+@pytest.mark.parametrize('change,reason', [
+    (None, 'missing or malformed'), ({'spec': None}, 'missing or malformed'), ({'spec': []}, 'missing or malformed'),
+    ({'metadata': {}}, 'missing or malformed'),
+    ({'spec': {}}, 'itself must be'), ({'spec': {'accessModes': None}}, 'itself must be'),
+    ({'spec': {'accessModes': ['ReadWriteOncePod']}}, 'no CSI driver'),
+    ({'spec': {'accessModes': ['ReadWriteOncePod'], 'csi': 'test'}}, 'no CSI driver'),
+    ({'spec': {'accessModes': ['ReadWriteOncePod'], 'csi': {}}}, 'no CSI driver'),
+    ({'spec': {'accessModes': ['ReadWriteOncePod'], 'csi': {'driver': 5}}}, 'no CSI driver'),
+])
+def test_a_volume_that_changes_after_the_binding_check_blocks(cluster, booted, monkeypatch, change, reason):
+    booted.pause()
+    path = '/api/v1/persistentvolumes/' + booted.volume
+    bound = booted._bound
+
+    def bound_then_changed():
+        ready = bound()
+        cluster.resources.pop(path)
+        if change is not None:
+            cluster.resources[path] = change
+        return ready
+
+    monkeypatch.setattr(booted, '_bound', bound_then_changed)
+    with pytest.raises(RuntimeError, match=reason):
+        booted.provision()
+
+
+def test_malformed_exclusivity_answers_block(cluster, booted):
+    booted.pause()
+    driver = cluster.resources[cloud.STORAGE_API + '/csidrivers/test']
+    for spec in (None, {}, {'attachRequired': None}, {'attachRequired': 'false'}):
+        driver['spec'] = spec
+        with pytest.raises(RuntimeError, match='require attachment'):
+            booted.provision()
+    driver['spec'] = {'attachRequired': True}
+    attachment = f'{cloud.STORAGE_API}/volumeattachments/odd'
+    for item in ({}, {'spec': None}, {'spec': {'source': None}}, {'spec': {'source': {'persistentVolumeName': booted.volume}}}):
+        cluster.resources[attachment] = item
+        with pytest.raises(RuntimeError, match='malformed volume attachment'):
+            booted.provision()
+
+
+def test_the_volume_must_be_exclusive_and_detached(cluster, booted):
+    booted.pause()
+    attachment = f'{cloud.STORAGE_API}/volumeattachments/old'
+    cluster.resources[attachment] = {'spec': {'nodeName': 'node-b', 'source': {'persistentVolumeName': booted.volume}}}
+    with pytest.raises(RuntimeError, match='unconfirmed'):
+        booted.provision()
+    cluster.resources.pop(attachment)
+    cluster.forbidden = {cloud.STORAGE_API + '/volumeattachments'}
+    with pytest.raises(RuntimeError, match='403'):
+        booted.provision()
+    cluster.forbidden = set()
+    driver = cluster.resources[cloud.STORAGE_API + '/csidrivers/test']['spec']
+    driver['attachRequired'] = False
+    with pytest.raises(RuntimeError, match='require attachment'):
+        booted.provision()
+    driver['attachRequired'] = True
+    volume = cluster.resources['/api/v1/persistentvolumes/' + booted.volume]['spec']
+    volume['accessModes'] = ['ReadWriteOnce']
+    with pytest.raises(RuntimeError, match='itself must be'):
+        booted.provision()
+
+
+def test_release_needs_the_exact_boot_and_a_detached_volume(cluster, booted):
+    boot = booted.journal.read()['boot']
+    unit = restarted(booted)
+    with pytest.raises(WriterFence, match='run stop first'):
+        cloud_recovery.release(unit, boot, 'node-a', True)
+    cluster.kubelet = False
+    with pytest.raises(RuntimeError, match='unconfirmed'):
+        cloud_recovery.stop(unit)
+    for arguments, reason in ((('other', 'node-a', True), 'not the recorded'), ((boot, 'node-b', True), 'not the one'),
+                              ((boot, 'node-a', False), '--writer-stopped'), ((boot, 'node-a', True), 'still attached')):
+        with pytest.raises(WriterFence, match=reason):
+            cloud_recovery.release(unit, *arguments)
+    assert cluster.patches == [] and unit.journal.read()['stopped'] is None
+    detach(cluster, cluster.resources[pod_path(unit)])
+    with pytest.raises(RuntimeError, match='unconfirmed'):
+        cloud_recovery.release(unit, boot, 'node-a', True)
+    assert pod_path(unit) in cluster.resources
+    cluster.forced = True
+    cluster.resources.pop(pod_path(unit))
+    result = cloud_recovery.release(unit, boot, 'node-a', True)
+    assert result['record'] is result['pod'] is None and not result['secret']
+    unit.provision()
+
+
+def test_release_after_the_pod_object_was_lost(cluster, booted):
+    detach(cluster, cluster.resources.pop(pod_path(booted)))
+    unit = restarted(booted)
+    seen = cloud_recovery.inspect(unit)
+    assert seen['pod'] is None and seen['record']['node'] == 'node-a'
+    with pytest.raises(WriterFence, match='not the one'):
+        cloud_recovery.release(unit, seen['record']['boot'], cloud_recovery.UNSCHEDULED, True)
+    cloud_recovery.release(unit, seen['record']['boot'], 'node-a', True)
+    unit.destroy()
+    assert not unit.residue()
+
+
+def test_recovery_refuses_a_running_host(cluster, tmp_path):
+    with pytest.raises(ValueError, match='no control ledger'), cloud_recovery.stopped_host(tmp_path, 'heron'):
+        pass
+    host = Host(tmp_path, 'kubernetes')
+    try:
+        host.execute('register', 'heron', 'chat')
+        with pytest.raises(BlockingIOError), cloud_recovery.stopped_host(tmp_path, 'heron'):
+            pass
+    finally:
+        host.close()
+    with cloud_recovery.stopped_host(tmp_path, 'heron') as unit:
+        assert cloud_recovery.inspect(unit)['record'] is None
+    with pytest.raises(ValueError, match='unknown cloud Bot'), cloud_recovery.stopped_host(tmp_path, 'crane'):
+        pass
+
+
+class RehearsedPump(Pump):
+    """The queue, the runtime and the ledger are real. Only the Gateway conversation is left out."""
+
+    def attempt(self, event):
+        run_id = f'run-{self.bot}-{event["seq"]}'
+        self.store.record_import(self.bot, event['seq'], run_id, event['attempt'])
+        self.store.send_once(self.bot, event['seq'], event['route'], 'cedar', run_id=run_id, status='success')
+        return True
+
+
+@pytest.fixture
+def disposable(cluster, monkeypatch):
+    moto = pytest.importorskip('moto')
+    for key, value in (('BOT_KUBE_NAMESPACE', 'bot-accept-1'), ('BOT_SNAPSHOT_BUCKET', 'bot-accept-snapshots'),
+                       ('AWS_DEFAULT_REGION', 'us-east-1'), ('AWS_IGNORE_CONFIGURED_ENDPOINT_URLS', 'true')):
+        monkeypatch.setenv(key, value)
+    cluster.resources['/api/v1/namespaces/bot-accept-1'] = {
+        'metadata': {'uid': 'cluster-b', 'labels': {cloud_acceptance.MARK: 'true'}}}
+    cluster.resources[cloud.STORAGE_API + '/storageclasses/csi'] = {
+        'provisioner': 'test', 'reclaimPolicy': 'Delete', 'volumeBindingMode': 'Immediate'}
+    with moto.mock_aws():
+        client = Snapshots('bot-accept-snapshots', 'bots/').client
+        client.create_bucket(Bucket='bot-accept-snapshots')
+        client.put_bucket_versioning(Bucket='bot-accept-snapshots', VersioningConfiguration={'Status': 'Enabled'})
+        client.put_bucket_tagging(Bucket='bot-accept-snapshots',
+                                  Tagging={'TagSet': [{'Key': cloud_acceptance.MARK, 'Value': 'true'}]})
+        yield cluster, client
+
+
+CONFIRM = 'local-test/bot-accept-1'
+
+
+@pytest.fixture
+def rehearsed(monkeypatch):
+    def resume(unit):
+        with unit.log.open('a') as log:
+            unit.child = unit._launch(BOOT, 8080, log)
+        unit.client = Mock()
+
+    ended = Mock(poll=Mock(return_value=None), wait=Mock(return_value=0))
+    monkeypatch.setattr(cloud.KubernetesRuntime, 'resume', resume)
+    monkeypatch.setattr(cloud.KubernetesRuntime, 'drain', lambda unit: None)
+    monkeypatch.setattr(cloud.KubernetesRuntime, '_forward', lambda unit, log: ended)
+
+
+def test_host_loss_buffers_mail_until_the_operator_releases(cluster, rehearsed, tmp_path, monkeypatch):
+    wait_for = cloud.wait_for
+    monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=0))
+    bots = ('heron', 'crane')
+    host = Host(tmp_path, 'kubernetes', idle=60, pump=RehearsedPump)
+    try:
+        for bot in bots:
+            host.execute('register', bot, bot + '-chat')
+            host.execute('send', bot + '-chat', '1', 'hello')
+            until(lambda bot=bot: host.store.receipt(bot, 1)['reply'])
+        cluster.kubelet = False
+        for bot in bots:
+            host.pumps[bot].runtime.owns_boot = False
+    finally:
+        host.close()
+    pods = [path for path in cluster.resources if '/pods/' in path]
+    cluster.posts.clear()
+    lost = Host(tmp_path, 'kubernetes', idle=60, pump=RehearsedPump)
+    try:
+        for bot in bots:
+            lost.execute('send', bot + '-chat', '2', 'second')
+            until(lambda bot=bot: lost.pumps[bot].phase == 'blocked')
+            assert lost.execute('send', bot + '-chat', '3', 'third')['seq'] == 3
+            assert lost.store.pending(bot)['seq'] == 2
+        for row in lost.execute('status'):
+            assert 'cloud_recovery.py' in row['error'] and 'retry_token' not in row
+        lost.execute('delete', 'crane')
+        until(lambda: 'delete incomplete' in (lost.pumps['crane'].error or ''))
+        assert lost.store.deleting('crane') and lost.pumps['crane'].runtime.residue()
+        with pytest.raises(ValueError, match='unknown route'):
+            lost.execute('send', 'crane-chat', '4', 'late')
+    finally:
+        lost.close()
+    assert cluster.posts == [] and [path for path in cluster.resources if '/pods/' in path] == pods
+    cluster.forced = True
+    for bot in bots:
+        with cloud_recovery.stopped_host(tmp_path, bot) as unit:
+            pod = cluster.resources[pod_path(unit)]
+            if not pod['metadata'].get('deletionTimestamp'):
+                with pytest.raises(RuntimeError, match='unconfirmed'):
+                    cloud_recovery.stop(unit)
+            detach(cluster, pod)
+            cloud_recovery.release(unit, unit.journal.read()['boot'], 'node-a', True)
+    cluster.kubelet = True
+    resumed = Host(tmp_path, 'kubernetes', idle=60, pump=RehearsedPump)
+    try:
+        until(lambda: resumed.store.receipt('heron', 3)['reply'])
+        assert [resumed.store.receipt('heron', seq)['attempt'] for seq in (1, 2, 3)] == [1, 1, 1]
+        until(lambda: [row['bot'] for row in resumed.store.catalog()] == ['heron'])
+    finally:
+        resumed.close()
+
+
+def test_recovery_opens_an_owner_mode_ledger_only_when_told(cluster, tmp_path):
+    api = cloud.Cluster()
+    store = Control(tmp_path, cloud=api.target, owned=True)
+    store.enroll('alice', '/token')
+    store.register('heron', 'chat', account='alice')
+    store.close()
+    api.close()
+    with pytest.raises(ValueError, match='other mode'), cloud_recovery.stopped_host(tmp_path, 'heron'):
+        pass
+    with cloud_recovery.stopped_host(tmp_path, 'heron', owner_mode=True) as unit:
+        assert cloud_recovery.inspect(unit)['record'] is None
+
+
+def test_acceptance_rehearsal(disposable, rehearsed, tmp_path):
+    cluster, _client = disposable
+    result = cloud_acceptance.run(CONFIRM, tmp_path / 'run', RehearsedPump, hold=0, idle=3)
+    assert result == {'passed': ['run', 'exclusive', 'pause', 'wake', 'delete', 'objects'], 'not_run': []}
+    assert not [path for path in cluster.resources if 'bot-' in path.removeprefix('/api/v1/namespaces/bot-accept-1')]
+    assert not Snapshots('bot-accept-snapshots', 'bots/').residue()
+
+
+@pytest.mark.parametrize('settings,confirm,reason', [
+    ({}, '', '--confirm'),
+    ({}, 'other/bot-accept-1', '--confirm'),
+    ({'BOT_KUBE_NAMESPACE': 'default'}, 'local-test/default', 'must start with bot-accept-'),
+    ({'BOT_KUBE_NAMESPACE': 'kube-system'}, 'local-test/kube-system', 'must start with bot-accept-'),
+    ({'BOT_SNAPSHOT_BUCKET': 'production'}, CONFIRM, 'BOT_SNAPSHOT_BUCKET'),
+    ({'BOT_MODEL_API_KEY': 'provider-key'}, CONFIRM, 'BOT_MODEL_API_KEY'),
+])
+def test_acceptance_refuses_before_any_client_exists(cluster, tmp_path, monkeypatch, settings, confirm, reason):
+    monkeypatch.setenv('BOT_KUBE_NAMESPACE', 'bot-accept-1')
+    for key, value in settings.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(cloud_acceptance, 'Cluster', Mock(side_effect=AssertionError('contacted')))
+    with pytest.raises(cloud_acceptance.Refused, match=reason):
+        cloud_acceptance.run(confirm, tmp_path / 'run')
+    with pytest.raises(cloud_acceptance.Refused):
+        cloud_acceptance.run(CONFIRM, tmp_path)
+
+
+def test_acceptance_refuses_unmarked_or_used_targets(disposable, tmp_path):
+    cluster, client = disposable
+    namespace = cluster.resources['/api/v1/namespaces/bot-accept-1']['metadata']
+    storage = cluster.resources[cloud.STORAGE_API + '/storageclasses/csi']
+
+    def refused(reason):
+        with pytest.raises(cloud_acceptance.Refused, match=reason):
+            cloud_acceptance.run(CONFIRM, tmp_path / 'run')
+
+    labels = namespace.pop('labels')
+    refused('lacks the label')
+    namespace['labels'] = labels
+    claim = '/api/v1/namespaces/bot-accept-1/persistentvolumeclaims/kept'
+    cluster.resources[claim] = {'metadata': {'name': 'kept'}}
+    refused('already has persistentvolumeclaims')
+    cluster.resources.pop(claim)
+    storage['reclaimPolicy'] = 'Retain'
+    refused('reclaim with Delete')
+    storage['reclaimPolicy'] = 'Delete'
+    client.put_object(Bucket='bot-accept-snapshots', Key='bots/kept/file', Body=b'kept')
+    refused('already has data')
+    client.delete_bucket_tagging(Bucket='bot-accept-snapshots')
+    refused('bucket tags')
+    assert not cluster.posts and not (tmp_path / 'run').exists()
+
+
+def test_acceptance_plan_contacts_nothing(cluster, monkeypatch, capsys):
+    monkeypatch.setattr(cloud_acceptance, 'Cluster', Mock(side_effect=AssertionError('contacted')))
+    monkeypatch.setattr('sys.argv', ['cloud_acceptance.py'])
+    cloud_acceptance.main()
+    assert 'nothing was contacted' in capsys.readouterr().out
+
+
 def test_foreign_resource_and_failed_reclaim_block_delete(cluster, tmp_path, monkeypatch):
     host = Host(tmp_path, 'kubernetes')
     try:
@@ -318,6 +971,290 @@ def test_foreign_resource_and_failed_reclaim_block_delete(cluster, tmp_path, mon
             unit.destroy()
     finally:
         host.close()
+
+
+@pytest.fixture
+def unread(cluster, tmp_path):
+    """A registered Bot with a bound claim in the cluster that this host has never read."""
+    host = Host(tmp_path, 'kubernetes')
+    try:
+        host.execute('register', 'heron', 'chat')
+        unit = host.pumps['heron'].runtime
+        unit._create('persistentvolumeclaims', 'PersistentVolumeClaim',
+                     spec={'accessModes': ['ReadWriteOncePod'], 'storageClassName': 'csi'})
+        paths = {'claim': f'{unit.base}/persistentvolumeclaims/{unit.name}',
+                 'volume': f'/api/v1/persistentvolumes/pv-{unit.name}'}
+        yield host, unit, paths
+    finally:
+        host.close()
+
+
+ABSENT = object()
+
+
+def damage(resource, path, value):
+    """Replace or remove one field of a stored resource."""
+    *parents, last = path.split('.')
+    for key in parents:
+        resource = resource[key]
+    if value is ABSENT:
+        del resource[last]
+    else:
+        resource[last] = value
+
+
+MALFORMED = [
+    *(('claim', path, value) for path in ('metadata', 'spec') for value in (ABSENT, None, [], 'text')),
+    *(('claim', 'status', value) for value in (ABSENT, None, [], 'text', {}, {'phase': None}, {'phase': ['Bound']})),
+    *(('claim', 'metadata.labels', value) for value in (ABSENT, None, [], 'text')),
+    *(('claim', 'metadata.uid', value) for value in (ABSENT, None, '', 5)),
+    *(('claim', 'metadata.finalizers', value) for value in (None, 'text')),
+    *(('claim', path, value) for path in ('spec.accessModes', 'spec.storageClassName') for value in (ABSENT, None)),
+    *(('claim', 'spec.volumeName', value) for value in (5, 0, False, [], {}, ['pv'], '../secrets/other')),
+    *(('volume', path, value) for path in ('metadata', 'spec', 'spec.claimRef') for value in (ABSENT, None, [], 'text')),
+    *(('volume', 'spec.claimRef.uid', value) for value in (ABSENT, None, 'another')),
+    *(('volume', 'spec.csi', value) for value in (ABSENT, None, 'test', {}, {'driver': 5})),
+    ('volume', 'spec.persistentVolumeReclaimPolicy', ABSENT),
+    *(('volume', 'metadata.finalizers', value)
+      for value in (ABSENT, None, 5, 'external-provisioner.volume.kubernetes.io/finalizer')),
+]
+
+
+def test_a_malformed_first_read_neither_binds_nor_deletes(cluster, unread):
+    _host, unit, paths = unread
+    healthy = {kind: json.dumps(cluster.resources[path]) for kind, path in paths.items()}
+    for kind, path, value in MALFORMED:
+        damaged = json.loads(healthy[kind])
+        damage(damaged, path, value)
+        cluster.resources[paths[kind]] = damaged
+        for action in (unit._bound, unit.destroy):
+            with pytest.raises(RuntimeError):
+                action()
+            assert unit.volume is unit.store.cloud_unit('heron')['volume'] is None, (kind, path, value)
+            assert set(paths.values()) <= set(cluster.resources), (kind, path, value)
+        cluster.resources[paths[kind]] = json.loads(healthy[kind])
+    assert unit._bound() and unit.store.cloud_unit('heron')['volume'] == unit.volume == 'pv-' + unit.name
+
+
+def test_a_missing_volume_is_not_bound(cluster, unread):
+    _host, unit, paths = unread
+    cluster.resources.pop(paths['volume'])
+    with pytest.raises(RuntimeError, match='missing or malformed'):
+        unit.destroy()
+    assert unit.volume is unit.store.cloud_unit('heron')['volume'] is None and paths['claim'] in cluster.resources
+
+
+def test_a_claim_that_names_another_volume_keeps_the_registered_one(cluster, unread):
+    _host, unit, paths = unread
+    assert unit._bound()
+    registered = unit.volume
+    cluster.resources['/api/v1/persistentvolumes/pv-other'] = cluster.resources[paths['volume']]
+    cluster.resources[paths['claim']]['spec']['volumeName'] = 'pv-other'
+    with pytest.raises(RuntimeError, match='volume identity changed'):
+        unit.destroy()
+    assert unit.volume == unit.store.cloud_unit('heron')['volume'] == registered and paths['claim'] in cluster.resources
+
+
+@pytest.mark.parametrize('kind,path', [('claim', 'metadata'), ('claim', 'spec'), ('claim', 'status'),
+                                       ('volume', 'spec.claimRef'), ('volume', 'metadata.finalizers')])
+def test_a_delete_blocked_by_a_malformed_answer_can_be_retried(cluster, unread, kind, path):
+    host, unit, paths = unread
+    healthy = json.dumps(cluster.resources[paths[kind]])
+    damage(cluster.resources[paths[kind]], path, None)
+    host.execute('delete', 'heron')
+    until(lambda: 'delete incomplete' in (host.pumps['heron'].error or ''))
+    assert host.pumps['heron'].phase == 'blocked' and host.store.deleting('heron')
+    assert host.store.cloud_unit('heron')['volume'] is None and set(paths.values()) <= set(cluster.resources)
+    cluster.resources[paths[kind]] = json.loads(healthy)
+    host.execute('delete', 'heron')
+    until(lambda: not host.store.catalog())
+    assert not unit.residue() and not set(paths.values()) & set(cluster.resources)
+
+
+VOLUMES = '/api/v1/persistentvolumes'
+
+
+@pytest.fixture
+def orphaned(cluster, unread, monkeypatch):
+    """The first read was malformed, then the claim vanished. Its volume is left and no name is registered."""
+    host, unit, paths = unread
+    wait_for = cloud.wait_for
+    monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=0))
+    healthy = json.dumps(cluster.resources[paths['volume']])
+    damage(cluster.resources[paths['volume']], 'spec.csi', None)
+    with pytest.raises(RuntimeError, match='CSI volume'):
+        unit.destroy()
+    cluster.resources[paths['volume']] = json.loads(healthy)
+    cluster.resources.pop(paths['claim'])
+    assert unit.volume is unit.store.cloud_unit('heron')['volume'] is None
+    return host, unit, paths['volume']
+
+
+def delete_blocks(host, reason):
+    """A retry runs in a new worker, so the worker is read after the command."""
+    host.execute('delete', 'heron')
+    pump = host.pumps['heron']
+    until(lambda: pump.phase == 'blocked' and pump.error)
+    assert 'delete incomplete' in pump.error and reason in pump.error, pump.error
+    assert host.store.deleting('heron') and host.store.cloud_unit('heron')['volume'] is None
+
+
+def test_an_orphaned_volume_blocks_every_delete_until_it_is_reclaimed(cluster, orphaned):
+    host, unit, volume = orphaned
+    name = 'pv-' + unit.name
+    assert unit.residue() == [name]
+    for _attempt in range(2):
+        delete_blocks(host, name)
+        assert volume in cluster.resources
+    cluster.resources.pop(volume)
+    host.execute('delete', 'heron')
+    until(lambda: not host.store.catalog())
+    assert unit.residue() == []
+
+
+def test_an_orphaned_volume_blocks_the_delete_after_a_restart(cluster, orphaned, tmp_path):
+    host, unit, volume = orphaned
+    delete_blocks(host, 'pv-' + unit.name)
+    host.close()
+    resumed = Host(tmp_path, 'kubernetes')
+    try:
+        until(lambda: 'pv-' + unit.name in (resumed.pumps['heron'].error or ''))
+        assert resumed.store.deleting('heron') and volume in cluster.resources
+        cluster.resources.pop(volume)
+        resumed.execute('delete', 'heron')
+        until(lambda: not resumed.store.catalog())
+    finally:
+        resumed.close()
+
+
+@pytest.mark.parametrize('answer', [
+    {'items': []}, {'metadata': None, 'items': []}, {'metadata': [], 'items': []}, {'metadata': {}},
+    {'metadata': {}, 'items': None}, {'metadata': {}, 'items': {}},
+    {'metadata': {'continue': 'next'}, 'items': []}, {'metadata': {'continue': False}, 'items': []},
+    {'metadata': {'remainingItemCount': 1}, 'items': []},
+    *({'metadata': {}, 'items': [item]} for item in (
+        None, 'pv', {}, {'metadata': None, 'spec': {}}, {'metadata': {}, 'spec': {}}, {'metadata': {'name': 5}, 'spec': {}},
+        {'metadata': {'name': 'pv'}}, {'metadata': {'name': 'pv'}, 'spec': None},
+        *({'metadata': {'name': 'pv'}, 'spec': {'claimRef': owner}} for owner in (
+            None, [], {}, 'claim', {'uid': 'one'}, {'name': 'claim'}, {'namespace': 'sandbox'},
+            {'namespace': 'sandbox', 'name': None}, {'namespace': 5, 'name': 'claim'})))),
+])
+def test_an_unusable_volume_listing_proves_no_absence(cluster, orphaned, answer):
+    _host, unit, volume = orphaned
+    cluster.resources.pop(volume)
+    cluster.resources[VOLUMES] = answer
+    for action in (unit.destroy, unit.residue):
+        with pytest.raises(RuntimeError, match='malformed|incomplete'):
+            action()
+
+
+@pytest.mark.parametrize('answer,reason', [(None, '403'), ({'metadata': None, 'items': []}, 'malformed')])
+def test_a_refused_volume_listing_blocks_the_host_delete(cluster, orphaned, answer, reason):
+    host, unit, volume = orphaned
+    cluster.resources.pop(volume)
+    if answer:
+        cluster.resources[VOLUMES] = answer
+    cluster.forbidden = {VOLUMES}
+    delete_blocks(host, reason)
+    with pytest.raises(RuntimeError, match=reason):
+        unit.residue()
+    cluster.resources.pop(VOLUMES, None)
+    cluster.forbidden = set()
+    host.execute('delete', 'heron')
+    until(lambda: not host.store.catalog())
+
+
+def test_foreign_volumes_neither_block_a_delete_nor_change(cluster, orphaned):
+    host, unit, volume = orphaned
+    cluster.resources.pop(volume)
+    foreign = {f'{VOLUMES}/{name}': {'metadata': {'name': name}, 'spec': spec} for name, spec in (
+        ('free', {}), ('neighbour', {'claimRef': {'namespace': 'sandbox', 'name': unit.name + '0', 'uid': 'one'}}),
+        ('elsewhere', {'claimRef': {'namespace': 'other', 'name': unit.name, 'uid': 'two'}}))}
+    cluster.resources.update(json.loads(json.dumps(foreign)))
+    host.execute('delete', 'heron')
+    until(lambda: not host.store.catalog())
+    assert unit.residue() == []
+    assert {path: item for path, item in cluster.resources.items() if path.startswith(VOLUMES)} == foreign
+
+
+def test_a_volume_registered_later_does_not_hide_the_orphan(cluster, orphaned):
+    _host, unit, volume = orphaned
+    orphan = cluster.resources.pop(volume)
+    unit.provision()
+    assert unit.volume == 'pv-' + unit.name
+    orphan['metadata']['name'] = 'pv-orphan'
+    cluster.resources[VOLUMES + '/pv-orphan'] = orphan
+    with pytest.raises(RuntimeError, match='pv-orphan'):
+        unit.destroy()
+    assert unit.residue() == ['pv-orphan'] and VOLUMES + '/pv-orphan' in cluster.resources
+    cluster.resources.pop(VOLUMES + '/pv-orphan')
+    unit.destroy()
+    assert unit.residue() == []
+
+
+def test_a_claim_that_already_terminates_needs_the_same_proof(cluster, unread, monkeypatch):
+    _host, unit, paths = unread
+    claim = cluster.resources[paths['claim']]
+    claim['metadata']['deletionTimestamp'] = 'now'
+    waits = []
+
+    def finish_claim(read):
+        waits.append(read())
+        cluster.resources.pop(paths['claim'], None)
+        if not read():
+            raise cloud.Unconfirmed('unconfirmed')
+
+    monkeypatch.setattr(cloud, 'wait_for', finish_claim)
+    with pytest.raises(RuntimeError, match='pv-' + unit.name):
+        unit.destroy()
+    assert waits == [False, False] and unit.volume is None and paths['volume'] in cluster.resources
+
+
+def test_a_bot_that_never_booted_deletes_only_with_the_listing(cluster, tmp_path):
+    host = Host(tmp_path, 'kubernetes')
+    try:
+        host.execute('register', 'heron', 'chat')
+        cluster.forbidden = {VOLUMES}
+        delete_blocks(host, '403')
+        cluster.forbidden = set()
+        host.execute('delete', 'heron')
+        until(lambda: not host.store.catalog())
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize('answer', [{'kind': 'Namespace'}, {'metadata': None}, {'metadata': []}, {'metadata': {}},
+                                    {'metadata': {'uid': None}}, {'metadata': {'uid': ''}}, {'metadata': {'uid': 5}}])
+def test_a_namespace_without_an_identity_blocks(cluster, unread, answer):
+    host, unit, paths = unread
+    path = '/api/v1/namespaces/sandbox'
+    healthy = cluster.resources[path]
+    cluster.resources[path] = answer
+    with pytest.raises(RuntimeError, match='malformed'):
+        cloud.Cluster()
+    for action in (unit.cluster.verify_namespace, unit.residue):
+        with pytest.raises(RuntimeError, match='malformed'):
+            action()
+    delete_blocks(host, 'malformed')
+    assert set(paths.values()) <= set(cluster.resources)
+    cluster.resources[path] = healthy
+    host.execute('delete', 'heron')
+    until(lambda: not host.store.catalog())
+
+
+@pytest.mark.parametrize('path,value', [('spec', None), ('status', None), ('metadata.finalizers', None),
+                                        ('metadata.resourceVersion', ABSENT), ('metadata.uid', ABSENT)])
+def test_a_malformed_pod_blocks_the_stop(cluster, booted, path, value):
+    pod = cluster.resources[pod_path(booted)]
+    healthy = json.dumps(pod)
+    damage(pod, path, value)
+    with pytest.raises(RuntimeError, match='malformed'):
+        restarted(booted).destroy()
+    assert cluster.patches == [] and not pod.get('metadata', {}).get('deletionTimestamp')
+    cluster.resources[pod_path(booted)] = json.loads(healthy)
+    unit = restarted(booted)
+    unit.destroy()
+    assert not unit.residue()
 
 
 def test_cloud_delete_retries_storage_across_restart(cluster, tmp_path, monkeypatch):

@@ -18,6 +18,34 @@ def store(tmp_path):
     control.close()
 
 
+def test_registration_ids_are_unguessable_immutable_and_added_to_old_rows(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    first = store.binding('heron', 'room')['registration_id']
+    with pytest.raises(sqlite3.IntegrityError, match='immutable'):
+        store.db.execute("UPDATE bots SET registration_id='guess'")
+    for route in ('other', None):
+        with pytest.raises(ValueError):
+            store.binding('heron', route)
+    with pytest.raises(ValueError, match='unknown binding'):
+        store.receipt('heron', 1, route='room')
+    store.close()
+    old = sqlite3.connect(tmp_path / 'control.db')
+    old.executescript('DROP TRIGGER immutable_registration; ALTER TABLE bots DROP COLUMN registration_id; ALTER TABLE bots DROP COLUMN account;')
+    old.close()
+    migrated = Control(tmp_path)
+    second = migrated.binding('heron', 'room')['registration_id']
+    migrated.close()
+    restarted = Control(tmp_path)
+    assert restarted.binding('heron', 'room')['registration_id'] == second != first and len(second) == 64
+    restarted.begin_delete('heron')
+    with pytest.raises(ValueError, match='unknown binding'):
+        restarted.binding('heron', 'room')
+    with pytest.raises(ValueError, match='unknown binding'):
+        restarted.accept('room', '1', 'late', expected_bot='heron', registration_id=second)
+    restarted.close()
+
+
 def test_handoff_checks_target_before_inserting(store):
     store.begin_delete('heron')
     store.finish_delete('heron')
@@ -115,7 +143,8 @@ def test_import_and_ack_recovery(tmp_path):
     second.close()
     third = Control(tmp_path)
     assert third.pending('heron')['seq'] == 2
-    assert third.catalog()[0] == {'bot': 'heron', 'route': 'room', 'tail': 2, 'imported': 1, 'ack': 1, 'deleting': 0,
+    assert third.catalog()[0] == {'bot': 'heron', 'route': 'room', 'tail': 2, 'imported': 1, 'ack': 1, 'deleting': 0, 'account': None,
+                                  'registration_id': third.binding('heron', 'room')['registration_id'],
                                   'boot': None, 'alarm': None, 'display_name': '', 'instructions': '', 'policy': None}
     third.record_import('heron', 2, 'run-b')
     third.send_once('heron', 2, 'room', 'done', run_id='run-b', status='success')

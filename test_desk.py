@@ -1,9 +1,12 @@
-"""Exercise the local desk over HTTP with the host command boundary stubbed."""
+"""Exercise the desk over HTTP: local mode with the host command boundary stubbed, and owner mode against a host."""
 import argparse
 import base64
 import re
+import subprocess
+import sys
 import tempfile
 import threading
+import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock
@@ -13,6 +16,8 @@ import pytest
 
 import desk
 import host
+import owner
+from fake_classic import ALICE, BOB, FakeClassic, write_token
 from fake_provider import FakeProvider
 from fixtures import until
 
@@ -22,9 +27,15 @@ WORKSPACE = 'http://localhost:2026'
 @pytest.fixture
 def api(monkeypatch):
     request = Mock(return_value=[])
-    monkeypatch.setattr(desk, 'request_host', request)
+
+    def unwrap(path, command):
+        assert command[:2] == ['desk', None] and len(command) == 3
+        return request(path, command[2])
+
+    monkeypatch.setattr(desk, 'request_host', unwrap)
     with ThreadingHTTPServer(('127.0.0.1', 0), desk.Desk) as server:
         server.control = 'control.sock'
+        server.gateway = None
         server.address = f'127.0.0.1:{server.server_port}'
         server.workspace_origin = None
         thread = threading.Thread(target=server.serve_forever, args=(.01,))
@@ -226,3 +237,129 @@ def test_local_desk_legacy_and_validation(api):
 def test_workspace_must_be_an_exact_loopback_origin(value):
     with pytest.raises(argparse.ArgumentTypeError):
         desk.workspace_origin(value)
+
+
+def test_the_local_desk_refuses_proxied_requests(api):
+    client, server, request = api
+    server.workspace_origin = WORKSPACE
+    for header in ('X-Forwarded-Host', 'X-Forwarded-For'):
+        assert client.post('/bots', headers={'Origin': WORKSPACE, header: 'bots.example.com'}, json={}).status_code == 403
+    request.assert_not_called()
+
+
+@pytest.fixture
+def owned(monkeypatch):
+    """A desk and a host in owner mode, with a real unit runtime and a model that waits."""
+    provider, classic = FakeProvider(), FakeClassic()
+    for name, value in {'BOT_MODEL_API_KEY': 'test', 'BOT_MODEL_BASE_URL': provider.url, 'BOT_MODEL': 'model-a'}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv('BOT_DEERFLOW_ROOT', raising=False)
+    monkeypatch.setattr(host.model_proxy, '_shared', None)
+    with (tempfile.TemporaryDirectory(dir='/tmp') as state, ThreadingHTTPServer(('127.0.0.1', 0), desk.Desk) as server):
+        root = Path(state)
+        server.control, server.workspace_origin = str(root / 'control.sock'), 'https://deerflow.example'
+        server.gateway, server.address = owner.Gateway(classic.url), f'127.0.0.1:{server.server_port}'
+        with host.Server(server.control, host.Handler) as commands:
+            service = commands.host = host.Host(root, owner_gateway=classic.url)
+            threads = [threading.Thread(target=running.serve_forever, args=(.01,)) for running in (server, commands)]
+            for thread in threads:
+                thread.start()
+            try:
+                service.ingress(['enroll-owner', write_token(root, 'alice')])
+                yield server, service, classic, provider
+            finally:
+                provider.gate.set()
+                server.shutdown()
+                commands.shutdown()
+                for thread in threads:
+                    thread.join()
+                service.close()
+                host.model_proxy.shared().close()
+                provider.close()
+                classic.close()
+
+
+def browser(server, name, account, **headers):
+    return httpx.Client(base_url=f'http://{server.address}/{account}', trust_env=False, timeout=20, headers={
+        'Origin': server.workspace_origin, 'X-CSRF-Token': 'csrf', 'X-Forwarded-Host': 'deerflow.example',
+        'Cookie': f'locale={{"odd"}}; access_token={name}.session; csrf_token=csrf', **headers})
+
+
+def test_owner_desk_authenticates_every_route_before_the_host(owned):
+    server, service, classic, _ = owned
+    with browser(server, 'alice', ALICE) as alice:
+        target = alice.post('/create', json={'display_name': 'Reader'}).json()
+        assert service.store.account(target['bot']) == ALICE
+        rows = alice.post('/bots', json={})
+        assert [row['bot'] for row in rows.json()] == [target['bot']] and 'Access-Control-Allow-Origin' not in rows.headers
+        assert not rows.json()[0].keys() & {'account', 'registration_id', 'held', 'error'}
+        assert alice.post('/options', json={}).status_code == 200
+    message = {**target, 'id': 'once', 'text': 'hello'}
+    good = 'access_token=alice.session; csrf_token=csrf'
+    refused = [({'Origin': 'https://evil.example'}, 403), ({'Origin': 'http://' + server.address}, 403), ({'Host': 'deerflow.example'}, 403),
+               ({'X-CSRF-Token': 'other'}, 403), ({'X-CSRF-Token': ''}, 403), ({'Cookie': 'csrf_token=csrf'}, 403),
+               ({'Cookie': 'access_token=alice.session; csrf_token='}, 403), ({'Cookie': good + '; access_token=bob.session'}, 403),
+               ({'Cookie': 'access_token=stale; csrf_token=csrf'}, 401), ({'Content-Type': 'text/plain'}, 403)]
+    for headers, status in refused:
+        with browser(server, 'alice', ALICE, **headers) as client:
+            for route in desk.ROUTES:
+                assert client.post(route, json=message).status_code == status, (headers, route)
+    for name, viewer in (('bob', ALICE), ('alice', BOB)):
+        with browser(server, name, viewer) as client:
+            assert client.post('/bots', json={}).status_code == 403
+    with browser(server, 'alice', ALICE) as alice:
+        assert alice.get('/bots').status_code == 404 and alice.options('/bots').status_code == 403
+        assert httpx.post(f'http://{server.address}/bots', headers=alice.headers, json={}, trust_env=False).status_code == 403
+        assert httpx.get(f'http://{server.address}/', trust_env=False).status_code == 404
+        classic.fault = 503
+        assert alice.post('/send', json=message).status_code == 503
+        classic.fault = 'auth-disabled'
+        assert alice.post('/send', json=message).status_code == 401
+        classic.fault = None
+        classic.disabled.add(ALICE)
+        assert alice.post('/send', json=message).status_code == 401
+    assert service.store.catalog()[0]['tail'] == 0
+
+
+def test_owner_desk_isolates_accounts_and_ends_streams_with_the_session(owned, monkeypatch):
+    server, service, classic, provider = owned
+    provider.gate.clear()
+    with browser(server, 'alice', ALICE) as alice, browser(server, 'bob', BOB) as bob:
+        target = alice.post('/create', json={'display_name': 'Reader'}).json()
+        assert bob.post('/bots', json={}).json() == []
+        assert bob.post('/create', json={'display_name': 'Mine'}).status_code == 403
+        assert alice.post('/send', json={**target, 'id': 'once', 'text': 'private'}).status_code == 202
+        policy = {'avatar': 'bot', 'model': 'default', 'skills': [], 'tools': []}
+        until(lambda: provider.seen, timeout=90)
+        turn = until(lambda: alice.post('/history', json=target).json()[0].get('run_id'))
+        request = {**target, 'seq': 1, 'run_id': turn}
+        for route, body in {'/history': target, '/send': {**target, 'id': 'steal', 'text': 'x'}, '/delete': target, '/stream': request,
+                            '/update': {**target, 'display_name': 'Taken', 'instructions': '', 'policy': policy},
+                            '/handoff': {**target, 'id': 'steal', 'text': 'x', 'display_name': 'Reader'},
+                            '/retry': {**target, 'retry_token': 'x'}}.items():
+            assert bob.post(route, json=body).status_code == 409, route
+        assert alice.post('/history', json={'route': target['route']}).status_code == 409
+        monkeypatch.setattr(owner, 'INTERVAL', .5)
+        with alice.stream('POST', '/stream', json=request) as response:
+            assert response.status_code == 200 and response.headers['cache-control'] == 'no-store, no-transform'
+            lines = response.iter_lines()
+            assert next(line for line in lines if 'provider reply' in line)
+            del classic.sessions['alice.session']
+            started = time.monotonic()
+            with pytest.raises((StopIteration, httpx.HTTPError)):
+                while True:
+                    next(lines)
+            assert time.monotonic() - started < 5
+        assert service.pumps[target['bot']].phase == 'busy'
+        assert alice.post('/stream', json=request).status_code == 401
+        provider.gate.set()
+        until(lambda: service.store.receipt(target['bot'], 1)['reply'], timeout=30)
+
+
+@pytest.mark.parametrize('arguments', [['--owner-gateway', 'http://gateway.example', '--workspace-origin', 'https://deerflow.example'],
+                                       ['--owner-gateway', 'https://gateway.example'], ['--owner-gateway', ''],
+                                       ['--owner-gateway', 'https://gateway.example', '--workspace-origin', 'http://deerflow.example'],
+                                       ['--workspace-origin', 'https://deerflow.example']])
+def test_a_broken_owner_setup_never_starts_a_local_desk(arguments):
+    done = subprocess.run([sys.executable, desk.__file__, '--port', '0', *arguments], capture_output=True, text=True, timeout=20, check=False)
+    assert done.returncode == 2 and not done.stdout

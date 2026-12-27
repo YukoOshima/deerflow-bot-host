@@ -2,6 +2,8 @@
 
 Local experiment for [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332). The controller, not the Gateway, stays awake. One managed route is a private conversation with one Bot. The fixture replaces the model provider and IM network only: the native Gateway, `lead_agent`, LangGraph execution, tools, checkpoints, run journal, local auth and DeerMem are real. No model or IM key required. **Use synthetic data on a trusted single-user development machine only.**
 
+**Quickstart:** [DEPLOY.md](DEPLOY.md) builds, installs and runs a packaged Host.
+
 ## Reproduce
 
 Use a POSIX host with Git, `uv`, Python 3.12 (uv can install it), and optionally a local Docker daemon with bind-mount access to this directory. Run from this repository root. The first install needs network access for Python dependencies and image layers. No running DeerFlow stack or frontend is needed.
@@ -95,7 +97,7 @@ export BOT_MODEL_API_KEY="$(cat /path/to/key-file)"   # keep the key out of this
 
 The host removes the key from its own environment at the first start of a unit. `remember` and `recall` are commands of the fixture model only.
 
-`--root .state-other` selects a different instance; put it before every command including `serve`. Use a short path for Unix sockets. Register only once per root; restart with the same backend. `remember` is a first-write demo command: on existing notes the native read-before-write guard can reject replacement. Other plain text is echoed. There is no real chat integration. Stop before removing a disposable state directory, which also contains local access credentials and logs.
+`--root .state-other` selects a different instance; put it before every command including `serve`. Use a short path for Unix sockets. Register only once per root; restart with the same backend. `remember` is a first-write demo command: on existing notes the native read-before-write guard can reject replacement. Other plain text is echoed. The fixture itself uses no chat service; [IM.md](IM.md) describes the optional bridge for real Telegram and Feishu private chats. Stop before removing a disposable state directory, which also contains local access credentials and logs.
 
 ## Local Bot desk
 
@@ -160,6 +162,8 @@ For a blocked turn inspect `bot status` and `bot receipt <bot> <seq>`. Only `edi
 ## Web and IM ordering
 
 `bot web chat-1 msg-2 hello` submits a Web event to the same private route as `bot send`. Both get a sequence number from the same transaction that saves the message. Event IDs are scoped to the Bot and source. Retry a Web submission with the same ID and text to get its original sequence number, even after a restart.
+
+Messages from Telegram and Feishu private chats arrive through the separate bridge in [IM.md](IM.md) and join the same order. Their place is set when the Host accepts them, not when the bridge stores them in its own ledger. A Web message that the Host accepts while an earlier IM message still waits in the bridge therefore runs first.
 
 `web.py` needs Chromium and Playwright from `setup-browser.sh`. Alternatively set `DEERFLOW_FRONTEND` to an existing DeerFlow frontend directory with Playwright and its Chromium installed. The drill serves a temporary loopback page for one route. Chromium queues a beacon and immediately closes the tab. The drill checks both messages are durable before it restarts the host, retries the Web event and checks dispatch order against the previous acknowledgement. The local HTTP fixture is only active during the drill.
 
@@ -243,7 +247,7 @@ Idle means no more managed work. The host closes its own dispatch path, calls th
 
 Experimental alternative to the local backends. Keep the controller and its private state directory on one trusted machine. Use a disposable namespace with enforced default-deny ingress and egress, including access to node metadata. Do not share its administration with tenants. The Gateway listens on Pod loopback only. The controller uses kubectl port-forward; no public Service, host model proxy or external write broker. Leave BOT_MODEL_API_KEY unset. Use synthetic data and the offline model.
 
-After the Docker setup above, install kubectl and use the same stable kubeconfig for kubectl and the Python SDK. Grant the controller get on the namespace and PVs, get/create/delete on Pods, Secrets and PVCs in the namespace, and get/create on pods/portforward. Use a CSI StorageClass with Immediate binding, ReadWriteOncePod, Delete reclaim, external-provisioner deletion finalizers and filesystem support for fsGroup and SQLite locking. Each registration requests 10 GiB on first wake.
+After the Docker setup above, install kubectl and use the same stable kubeconfig for kubectl and the Python SDK. In the namespace, grant the controller get/create/delete/patch on Pods, get/create/delete on Secrets and PVCs, and get/create on pods/portforward. Cluster-wide, grant get on that namespace and on CSIDrivers, get/list on PVs, and list on VolumeAttachments. A denied read blocks the boot or the delete. [CLOUD.md](CLOUD.md#permissions) has the full table, the extra rights of the acceptance run and the upgrade note. Use a CSI StorageClass with Immediate binding, ReadWriteOncePod, Delete reclaim, external-provisioner deletion finalizers and filesystem support for fsGroup and SQLite locking. Each registration requests 10 GiB on first wake.
 
 ~~~sh
 uv pip install --python .venv/bin/python -r requirements-cloud.txt
@@ -256,8 +260,8 @@ export BOT_SNAPSHOT_BUCKET=bot-lab-snapshots
 .venv/bin/python host.py --root .state/cloud --backend kubernetes serve
 ~~~
 
-Replace the example settings with your own; build for the cluster architecture. In terminal 2 use `bot() { .venv/bin/python host.py --root .state/cloud "$@"; }` and run the register/send/receipt sequence above. Check that idle removes the Pod and boot Secret but keeps the claim. A second wake should recall the first message. An earlier Pod or Secret after host loss blocks another boot; verify the old writer stopped before reconciliation. Never force-delete a Pod or strip CSI finalizers to bypass a failed check.
+Replace the example settings with your own; build for the cluster architecture. In terminal 2 use `bot() { .venv/bin/python host.py --root .state/cloud "$@"; }` and run the register/send/receipt sequence above. Check that idle removes the Pod and boot Secret but keeps the claim. A second wake should recall the first message. After host loss, an earlier Pod, Secret or open boot record blocks another boot and the delete until the old writer is proven stopped. Stop the host and follow [Recover after host loss](CLOUD.md#recover-after-host-loss). Never force-delete a Pod or strip finalizers to bypass a failed check.
 
 For external snapshots, read `cloud_unit` from status. All epochs of one registration belong under `bots/<cloud_unit>/`, never under the reusable Bot name. This backend does not upload snapshots. Stop external writers before requesting deletion and keep that prefix retired. Use host-side AWS credentials and region, optionally BOT_SNAPSHOT_ENDPOINT for an HTTPS S3-compatible service. The bucket must support ListBucket, ListBucketVersions, ListBucketMultipartUploads, AbortMultipartUpload, DeleteObject and DeleteObjectVersion. No bucket configured means no object cleanup.
 
-Deletion waits for Pod, Secret, PVC and recorded PV removal, aborts multipart uploads, deletes objects including versions and delete markers, then inventories again. Keep the same namespace identity, storage class, bucket and endpoint across restarts. If a claim is unbound, reclamation stalls, retention prevents deletion or an API is unavailable, inspect status and reconcile the provider first. Repeat `bot delete heron` or restart the host. The route stays fenced until cleanup succeeds; check that status no longer lists the Bot. This verifies API-visible absence, not physical erasure, provider backups or replication targets.
+Deletion waits for Pod, Secret, PVC and recorded PV removal, requires a full PV listing in which no claimRef names the PVC of this registration, aborts multipart uploads, deletes objects including versions and delete markers, then inventories again. Keep the same namespace identity, storage class, bucket and endpoint across restarts. If a claim is unbound, reclamation stalls, retention prevents deletion or an API is unavailable, inspect status and reconcile the provider first. For a PV without its PVC, follow [these steps](CLOUD.md#a-volume-is-left-without-its-claim). Repeat `bot delete heron` or restart the host. The route stays fenced until cleanup succeeds; check that status no longer lists the Bot. This verifies API-visible absence, not physical erasure, provider backups or replication targets.
