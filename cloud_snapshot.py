@@ -73,7 +73,7 @@ class Tunnel:
         raise cloud.Unconfirmed(f'the maintenance Pod did not finish the archive in {BUILD} seconds')
 
     def _receive(self, target, size):
-        """Write at most `size` bytes to a new private file and return their SHA-256."""
+        """Write exactly `size` bytes to a new private file and return their SHA-256, or None if fewer arrived."""
         digest = hashlib.sha256()
         target.unlink(missing_ok=True)
         with (self.client.stream('GET', self._url('/archive')) as response,
@@ -86,7 +86,7 @@ class Tunnel:
                     raise RuntimeError('the maintenance Pod sent more than it announced')
                 digest.update(chunk)
                 output.write(chunk)
-        return digest.hexdigest()
+        return None if size else digest.hexdigest()
 
     def fetch(self, target):
         """Every transfer first waits for an answer, because a new port-forward needs a moment before it listens."""
@@ -160,8 +160,8 @@ def snapshot(unit, identity, epoch):
     bot, store, storage = unit.root.name, unit.store, unit.snapshots
     plan = store.plan_snapshot(bot, storage.bucket, storage.endpoint)
     if not plan:
-        raise SnapshotRefused('the Bot has unanswered messages, a due alarm or an unconfirmed last boot, or it is being deleted; '
-                              'start the host and let the Bot go idle first')
+        raise SnapshotRefused('the Bot has unanswered messages, a due alarm, an unconfirmed last boot or a boot that the host did not end, '
+                              'or it is being deleted; start the host, let the Bot go idle and stop the host first')
     unit.clear_scratch()
     unit.scratch.mkdir(mode=0o700)
     try:

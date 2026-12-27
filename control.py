@@ -62,7 +62,11 @@ class Delivery:
 
 
 class Control:
-    def __init__(self, root, *, cloud=None, owned=False, snapshots=None):
+    def __init__(self, root, *, cloud=None, owned=False, snapshots=None, recover=True):
+        """Lock and open the ledger. `recover` settles what an earlier host left open, and only a starting host may do that.
+
+        An operator command passes False: it proves nothing about the other Bots, and must see a boot that did not end.
+        """
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.owner = exclusive(root / '.control.lock')
         self.lock = threading.Lock()
@@ -149,10 +153,11 @@ class Control:
                               WHERE cloud_units.target IS NOT ?''', (cloud,)).fetchone():
             self.close()
             raise ValueError('cloud target differs from the registered units')
-        # This process is the only owner, so a request that was in progress belongs to a host that stopped,
-        # and so does every unit that it had admitted.
-        self.db.execute("UPDATE intents SET state='unknown', detail='the host stopped during the request' WHERE state='sending'")
-        self.db.execute('UPDATE bots SET boot=NULL')
+        if recover:
+            # This process is the only owner, so a request that was in progress belongs to a host that stopped,
+            # and so does every unit that it had admitted.
+            self.db.execute("UPDATE intents SET state='unknown', detail='the host stopped during the request' WHERE state='sending'")
+            self.db.execute('UPDATE bots SET boot=NULL')
         self._truncate_wal()
 
     def _truncate_wal(self):

@@ -1718,7 +1718,7 @@ def edit(state, *statements):
     ('deleting', 'being deleted'), ('due alarm', 'due alarm'), ('namespace', 'namespace replaced|cloud target differs'),
     ('other volume', 'volume identity changed'), ('no claim', 'claim unavailable'), ('attached', 'unconfirmed'),
     ('driver', 'require attachment'), ('open record', 'not proven stopped'), ('foreign pod', 'still present'),
-    ('left secret', 'still present'), ('no bucket', 'cannot read the snapshot manifest'),
+    ('left secret', 'still present'), ('no bucket', 'cannot read the snapshot manifest'), ('stale boot', 'host did not end'),
 ])
 def test_a_snapshot_is_refused_before_any_pod_is_requested(cluster, slept, case, reason):
     state, unit, node = slept
@@ -1728,7 +1728,7 @@ def test_a_snapshot_is_refused_before_any_pod_is_requested(cluster, slept, case,
         'never booted': 'DELETE FROM generations', 'no volume': 'UPDATE cloud_units SET volume=NULL',
         'waiting mail': 'UPDATE bots SET tail=tail+1', 'failed boot': 'UPDATE generations SET issued=issued+1',
         'deleting': 'UPDATE bots SET deleting=1', 'due alarm': "INSERT INTO alarms VALUES('heron','one',1,'wake')",
-        'other volume': "UPDATE cloud_units SET volume='pv-other'",
+        'other volume': "UPDATE cloud_units SET volume='pv-other'", 'stale boot': "UPDATE bots SET boot='stale'",
     }.get(case)
     if statement:
         edit(state, statement)
@@ -1757,6 +1757,56 @@ def test_a_snapshot_is_refused_before_any_pod_is_requested(cluster, slept, case,
     assert cluster.posts == cluster.patches == [] and json.dumps(cluster.resources) == before and not node.forwards
     assert (state / 'units/heron.boot').exists() is (case == 'open record')
     assert case == 'no bucket' or stored() == []
+
+
+def host_state(state):
+    """What only the start of a host may settle: the open boots and the external writes in progress."""
+    with closing(sqlite3.connect(state / 'control.db')) as connection:
+        return (connection.execute('SELECT bot,boot FROM bots ORDER BY bot').fetchall(),
+                connection.execute('SELECT bot,state,detail FROM intents ORDER BY bot').fetchall())
+
+
+def test_operator_commands_leave_the_recovery_of_the_ledger_to_the_host(cluster, slept, monkeypatch, capsys):
+    state, unit, node = slept
+    api = cloud.Cluster()
+    store = Control(state, cloud=api.target)
+    store.register('crane', 'other')
+    store.close()
+    api.close()
+    edit(state, "UPDATE bots SET boot='boot-' || bot",
+         "INSERT INTO intents SELECT bot,'one',1,'tracker/issue-7','text','sending',NULL FROM bots")
+    crashed = host_state(state)
+    assert crashed == ([('crane', 'boot-crane'), ('heron', 'boot-heron')], [('crane', 'sending', None), ('heron', 'sending', None)])
+    record = state / 'units/heron.boot'
+    record.write_text(json.dumps({'unit': unit, 'boot': 'one', 'volume': 'pv-bot-' + unit, 'requested': True,
+                                  'pod': None, 'node': None, 'stopped': None}))
+    monkeypatch.setattr(cloud_recovery.signal, 'signal', Mock())
+
+    def operate(*arguments):
+        monkeypatch.setattr('sys.argv', ['cloud_recovery.py', '--root', str(state), *arguments])
+        try:
+            cloud_recovery.main()
+            return json.loads(capsys.readouterr().out)
+        finally:
+            assert host_state(state) == crashed
+
+    snapshot = 'snapshot', 'heron', '--unit', unit, '--epoch', '1'
+    assert operate('inspect', 'heron')['record']['boot'] == 'one'
+    with pytest.raises(SystemExit, match='gone without stop evidence'):
+        operate('stop', 'heron')
+    with pytest.raises(SystemExit, match='not proven stopped'):
+        operate(*snapshot)
+    released = operate('release', 'heron', '--boot', 'one', '--node', 'unscheduled', '--writer-stopped')
+    assert released['record'] is None and not record.exists()
+    assert operate('stop', 'heron')['record'] is None
+    with pytest.raises(SystemExit, match='a boot that the host did not end'):
+        operate(*snapshot)
+    assert cluster.posts == [] and not node.forwards and stored() == []
+
+    Host(state, 'kubernetes', pump=RehearsedPump).close()
+    detail = 'the host stopped during the request'
+    assert host_state(state) == ([('crane', None), ('heron', None)], [('crane', 'unknown', detail), ('heron', 'unknown', detail)])
+    assert take(state, unit)['recorded']
 
 
 def test_a_unit_without_a_recorded_bucket_is_refused(cluster, booted):
@@ -1892,6 +1942,28 @@ def test_a_lost_port_forward_and_a_damaged_transfer_are_repeated(cluster, slept,
 
     monkeypatch.setattr(cloud_snapshot.Tunnel, '_receive', unreliable)
     assert take(state, unit)['recorded'] and outcomes == refusals == [] and len(node.forwards) == 2
+
+
+@pytest.mark.parametrize('overstated', [1, cloud_snapshot.TRANSFERS])
+def test_a_transfer_shorter_than_announced_is_repeated_then_refused(cluster, slept, monkeypatch, overstated):
+    """The archive is valid and has the announced digest, so only its length shows that something is wrong."""
+    state, unit, node = slept
+    built, announced = cloud_snapshot.Tunnel._built, []
+
+    def announce(tunnel):
+        size, digest = built(tunnel)
+        announced.append(size + (len(announced) < overstated))
+        return announced[-1], digest
+
+    monkeypatch.setattr(cloud_snapshot.Tunnel, '_built', announce)
+    if overstated < cloud_snapshot.TRANSFERS:
+        assert take(state, unit)['recorded'] and len(announced) == overstated + 1
+    else:
+        with pytest.raises(RuntimeError, match='did not arrive intact in 3 transfers'):
+            take(state, unit)
+        assert len(announced) == cloud_snapshot.TRANSFERS and stored() == []
+    assert node.exits and 'pods' not in kinds(cluster)
+    assert not (state / 'units/heron.boot').exists() and not (state / 'units/heron.snapshot').exists()
 
 
 def test_a_port_forward_that_never_works_ends_the_pod(cluster, slept, monkeypatch):
