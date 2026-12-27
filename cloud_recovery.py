@@ -22,12 +22,12 @@ from control import Control
 
 @contextmanager
 def stopped_host(root, bot, owner_mode=False):
-    """The control ledger has one owner, so a running host makes this fail."""
+    """The control ledger has one owner, so a running host makes this fail. Open boots and writes stay for the next host."""
     if not (root / 'control.db').is_file():
         raise ValueError(f'no control ledger in {root}')
     cluster = Cluster()
     try:
-        store = Control(root, cloud=cluster.target, owned=owner_mode)
+        store = Control(root, cloud=cluster.target, owned=owner_mode, recover=False)
         try:
             if not store.cloud_unit(bot):
                 raise ValueError('unknown cloud Bot')

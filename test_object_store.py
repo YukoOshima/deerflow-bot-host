@@ -753,6 +753,15 @@ def test_hostile_archive_leaves_nothing(cell, tmp_path, case):
     assert [entry.name for entry in tmp_path.iterdir()] == ['hostile.tar']
 
 
+@pytest.mark.parametrize('end', [b'', bytes(1023), bytes(1025), bytes(1024 ** 2)])
+def test_the_end_of_an_archive_is_read_with_a_bound(end):
+    """An archive that grows after the check of its size must not be read into memory as a whole."""
+    source = BytesIO(end)
+    with pytest.raises(SnapshotRefused, match='invalid end'):
+        list(unit_snapshot._members(source, {'files': []}))
+    assert source.tell() <= 1025
+
+
 def test_minimal_archive_restores(cell, tmp_path):
     """The control of the hostile cases: the same builder makes an archive that restores."""
     path = tmp_path / 'valid.db'

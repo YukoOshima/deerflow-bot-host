@@ -342,7 +342,7 @@ def _members(source, index):
         yield path, size, executable
         if source.read(-size % BLOCK) != _padding(size):
             raise SnapshotRefused('invalid unit archive: invalid padding')
-    if source.read() != bytes(2 * BLOCK):
+    if source.read(2 * BLOCK + 1) != bytes(2 * BLOCK):
         raise SnapshotRefused('invalid unit archive: invalid end')
 
 
