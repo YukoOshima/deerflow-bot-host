@@ -102,7 +102,8 @@ def test_import_and_ack_recovery(tmp_path):
     second.close()
     third = Control(tmp_path)
     assert third.pending('heron')['seq'] == 2
-    assert third.catalog()[0] == {'bot': 'heron', 'route': 'room', 'tail': 2, 'imported': 1, 'ack': 1, 'deleting': 0, 'boot': None, 'alarm': None}
+    assert third.catalog()[0] == {'bot': 'heron', 'route': 'room', 'tail': 2, 'imported': 1, 'ack': 1, 'deleting': 0,
+                                  'boot': None, 'alarm': None, 'display_name': '', 'instructions': ''}
     third.record_import('heron', 2, 'run-b')
     third.send_once('heron', 2, 'room', 'done', run_id='run-b', status='success')
     assert third.pending('heron') is None
@@ -246,9 +247,18 @@ def test_legacy_pre_import_preserves_key(tmp_path):
     store.close()
 
 
+@pytest.mark.parametrize(('name', 'instructions'), [
+    (' ', ''), ('a' * 65, ''), ('a\nb', ''), ('a', 'x' * 1501), ('a', 'bad\x00value'),
+])
+def test_invalid_profile_leaves_no_registration(store, name, instructions):
+    with pytest.raises(ValueError):
+        store.register('new', 'another', name, instructions)
+    store.register('new', 'another', 'a' * 64, 'x' * 1500)
+
+
 def test_delete_fences_then_forgets(tmp_path):
     store = Control(tmp_path)
-    store.register('heron', 'room')
+    store.register('heron', 'room', 'Private name', 'Private instructions')
     store.register('crane', 'other')
     secret = 'sycamore-' + 'x' * 5000
     store.accept('room', 'a', secret)
@@ -259,6 +269,7 @@ def test_delete_fences_then_forgets(tmp_path):
         store.finish_delete('heron')
     store.begin_delete('heron')
     store.begin_delete('heron')  # an operator retry
+    assert not store.catalog()[0]['instructions']
     store.fire_due()
     assert store.pending('heron') is None and store.catalog()[0]['tail'] == 1
     with pytest.raises(ValueError, match='unknown route'):
@@ -272,6 +283,7 @@ def test_delete_fences_then_forgets(tmp_path):
     store.finish_delete('heron')
     assert [row['bot'] for row in store.catalog()] == ['crane'] and store.receipt('crane', 1)['text'] == 'kept'
     assert not any(b'sycamore' in path.read_bytes() for path in tmp_path.iterdir())
+    assert not any(b'Private instructions' in path.read_bytes() for path in tmp_path.iterdir())
     store.register('heron', 'room')
     assert store.accept('room', 'a', 'new')['seq'] == 1
     store.close()
