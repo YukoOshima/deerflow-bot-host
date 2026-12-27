@@ -1027,14 +1027,14 @@ def test_a_recovered_unit_wakes_at_the_next_epoch_and_answers_waiting_mail(lost)
         later.close()
 
 
-def assert_wake_refused(service, volume):
+def assert_wake_refused(service, volume, message='the unit is lost', present=False):
     """The Bot is blocked with its one message as it arrived. Nothing of a boot exists, on the disk or in the ledger."""
     pump = service.pumps['heron']
     boots = pump.runtime.boots
     until(lambda: pump.phase == 'blocked')
     pump.join(5)
     row, = service.execute('status')
-    assert 'the unit is lost' in row['error'] and 'SNAPSHOTS.md' in row['error']
+    assert message in row['error'] and 'SNAPSHOTS.md' in row['error']
     assert not {'retry_token', 'editable_blocked', 'stop_token'} & row.keys()
     with pytest.raises(ValueError, match='stale retry'):
         service.execute('retry', 'heron', 'chat', None)
@@ -1043,7 +1043,7 @@ def assert_wake_refused(service, volume):
     receipt = service.store.receipt('heron', 3)
     assert receipt['attempt'] == 1 and not receipt['run_personas']
     assert {receipt[name] for name in ('run_id', 'reply', 'admission_revision', 'shutdown_run')} == {None}
-    assert pump.runtime.boots == boots and pump.runtime.lease is None and not os.path.lexists(volume)
+    assert pump.runtime.boots == boots and pump.runtime.lease is None and os.path.lexists(volume) == present
     assert snapshot(service)['epoch'] == 2
 
 
@@ -1091,6 +1091,36 @@ def test_a_wake_without_the_unit_is_blocked_and_leaves_the_recovery_open(service
         assert (row['tail'], row['ack'], row['error']) == (3, 3, None) and later.pumps['heron'].runtime.boots == 1
         with closing(sqlite3.connect(volume / 'db/deerflow.db')) as connection:
             assert [epoch for epoch, in connection.execute('SELECT epoch FROM boots ORDER BY epoch')] == [1, 2, 3]
+    finally:
+        later.close()
+
+
+@pytest.mark.parametrize(('change', 'message'), [
+    ('malformed', 'is not valid'), ('stale', 'is at epoch 1'), ('foreign', 'another registration'), ('no database', 'the unit is lost')])
+def test_a_wake_on_a_wrong_unit_changes_nothing_and_leaves_the_recovery_open(service, tmp_path, change, message):
+    volume = lose_awake(service, tmp_path / 'aside')
+    shutil.copytree(tmp_path / 'aside', volume)
+    marker = volume / '.generation'
+    if change == 'malformed':
+        marker.write_text('{')
+    elif change == 'no database':
+        shutil.rmtree(volume / 'db')
+    else:
+        marker.write_text(json.dumps({'unit': 'b' * 32, 'issued': 2} if change == 'foreign' else {'unit': identity(service), 'issued': 1}))
+    before = {path: path.read_bytes() if path.is_file() else None for path in volume.rglob('*')}
+    send(service, 3)
+    assert_wake_refused(service, volume, message, present=True)
+    assert {path: path.read_bytes() if path.is_file() else None for path in volume.rglob('*')} == before
+    service.close()
+    assert 'never replaced' in unit_recovery.inspect(service.root, 'heron')['blockers'][0]
+    volume.rename(tmp_path / 'wrong')
+    report = unit_recovery.inspect(service.root, 'heron')
+    assert report['ready'], report
+    unit_recovery.recover(service.root, 'heron', report['unit'], 2, True)
+    later = Host(service.root, Unit, idle=0, pump=Answers)
+    try:
+        settled(later, 'stored', 3)
+        assert later.store.receipt('heron', 3)['attempt'] == 1 and later.pumps['heron'].error is None
     finally:
         later.close()
 

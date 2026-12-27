@@ -1,4 +1,6 @@
 import base64
+import json
+import os
 import shutil
 import sqlite3
 import time
@@ -438,13 +440,13 @@ def test_volume_generation_rejects_stale_boot_rollback_and_reuse(store, tmp_path
 def test_only_a_unit_without_a_confirmed_boot_gets_a_new_root(store, tmp_path, backend):
     unit = backend(tmp_path / 'units/heron')
     unit.generations = store
-    marker = unit.root / '.generation'
+    marker, database = unit.root / '.generation', unit.root / 'db/deerflow.db'
 
-    def refused():
-        before = sorted(unit.root.parent.rglob('*'))
-        with pytest.raises(RuntimeError, match='the unit is lost'):
+    def refused(message='the unit is lost'):
+        before, ledger = sorted(unit.root.parent.rglob('*')), store.generation('heron')
+        with pytest.raises(RuntimeError, match=message):
             unit.provision()
-        assert sorted(unit.root.parent.rglob('*')) == before
+        assert sorted(unit.root.parent.rglob('*')) == before and store.generation('heron') == ledger
 
     unit.provision()
     first = store.issue_generation('heron')
@@ -453,21 +455,83 @@ def test_only_a_unit_without_a_confirmed_boot_gets_a_new_root(store, tmp_path, b
     assert (unit.root / 'db').is_dir()
     store.confirm_generation('heron', first)
     refused()
-    marker.symlink_to(tmp_path / 'elsewhere')
-    refused()
-    marker.unlink()
-    marker.write_text('{}')
+    marker.write_text(json.dumps(first))
+    refused('db/deerflow.db in .* is missing, empty')
+    database.touch()
+    refused('db/deerflow.db in .* is missing, empty')
+    database.unlink()
+    database.symlink_to(tmp_path / 'control.db')
+    refused('not a regular file')
+    database.unlink()
+    database.parent.rmdir()
+    refused('db/deerflow.db in .* is missing, empty')
+    database.parent.mkdir()
+    database.write_text('data')
     unit.provision()
     shutil.rmtree(unit.root)
     refused()
     unit.root.write_text('a file')
     refused()
     unit.root.unlink()
-    unit._marked = lambda: True
-    with pytest.raises(FileNotFoundError):
-        unit.provision()
+    unit._booted_before = lambda: True
+    unit.provision()
     assert not unit.root.exists()
     assert store.issue_generation('heron')['issued'] == 2
+
+
+def test_the_host_accepts_the_markers_of_its_ledger_and_refuses_others_before_an_epoch(store, tmp_path):
+    from unit.launch import advance
+
+    unit = ProcessRuntime(tmp_path / 'units/heron')
+    unit.generations = store
+    marker = unit.root / '.generation'
+
+    def refused(content, message):
+        marker.write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
+        before, ledger = sorted(unit.root.parent.rglob('*')), store.generation('heron')
+        with pytest.raises(RuntimeError, match=f'does not match control.db: .*{message}.*No boot was tried'):
+            unit.provision()
+        assert sorted(unit.root.parent.rglob('*')) == before and store.generation('heron') == ledger
+
+    unit.root.mkdir(parents=True)
+    refused({'unit': 'a' * 32, 'issued': 1}, 'another registration')
+    marker.unlink()
+    unit.provision()
+    (unit.root / 'db/deerflow.db').write_text('data')
+    first = store.issue_generation('heron')
+    unit.provision()
+    advance(unit.root, first)
+    unit.provision()
+    second = store.issue_generation('heron')
+    unit.provision()
+    advance(unit.root, second)
+    unit.provision()
+    store.confirm_generation('heron', second)
+    unit.provision()
+    registered = second['unit']
+    marker.write_text(json.dumps({'unit': registered, 'issued': 2}))
+    unit.provision()
+    third = store.issue_generation('heron')
+    for epoch in (2, 3):
+        marker.write_text(json.dumps({'unit': registered, 'issued': epoch}))
+        unit.provision()
+    refused({'unit': registered, 'issued': 1}, 'is at epoch 1, but the ledger confirmed 2 and issued 3')
+    refused({'unit': registered, 'issued': 4}, 'is at epoch 4')
+    refused({'unit': 'a' * 32, 'issued': 2}, 'another registration')
+    for content in (b'', b'{', b'\xff', b'[' * 512, b' ' * 512 + b'{}', [], {}, {'unit': registered}, {'issued': 2},
+                    {'unit': registered, 'issued': '2'}, {'unit': registered, 'issued': 2.0}, {'unit': registered, 'issued': True},
+                    {'unit': [registered], 'issued': 2}):
+        refused(content, 'not valid')
+    marker.unlink()
+    for plant in (lambda: marker.symlink_to(tmp_path / 'elsewhere'), marker.mkdir, lambda: os.mkfifo(marker)):
+        plant()
+        with pytest.raises(RuntimeError, match='not valid'):
+            unit.provision()
+        if marker.is_dir():
+            marker.rmdir()
+        else:
+            marker.unlink()
+    assert store.generation('heron') == third
 
 
 def test_profile_edits_require_matching_route_and_quiescent_bot(store):

@@ -27,6 +27,7 @@ PLUGIN = ROOT / 'unit'
 SOURCE = ROOT / os.environ.get('DEERFLOW_RUNTIME', '.runtime') / 'backend'
 HOST_FILES = ('.login', '.log', '.lock')
 LEVEL = re.compile('[a-z0-9/-]{1,32}', re.ASCII)
+MAX_MARKER = 512
 
 
 class BotSandboxRuntime(Protocol):
@@ -56,6 +57,39 @@ def place(path, text):
     path.unlink(missing_ok=True)
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'w') as file:
         file.write(text)
+
+
+def read_marker(path):
+    """The unit and epoch that a boot marker names, or None without a marker. The unit could have written anything here."""
+    try:
+        source = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(source).st_mode):
+            raise ValueError('not a regular file')
+        content = os.read(source, MAX_MARKER + 1)
+    finally:
+        os.close(source)
+    if len(content) > MAX_MARKER:
+        raise ValueError('too long')
+    marker = json.loads(content.decode())
+    if not isinstance(marker, dict) or not isinstance(marker.get('unit'), str) or type(marker.get('issued')) is not int:
+        raise ValueError('no unit and epoch')
+    return marker
+
+
+def has_content(path):
+    try:
+        found = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISREG(found.st_mode) and found.st_size > 0
+
+
+def unusable(reason):
+    return RuntimeError(f'{reason}. No boot was tried and the messages wait. '
+                        'Stop the host before you put the unit back; see SNAPSHOTS.md')
 
 
 def remove_tree(root):
@@ -149,26 +183,40 @@ class ProcessRuntime:
         self.lease = exclusive(self._beside('.lock'))
 
     def _booted_before(self):
-        """Whether a Gateway already confirmed a boot on the unit root, so that only the same root may boot again."""
-        return bool(self.generations and self.generations.confirmed_generation(self.root.name))
+        """Whether a Gateway already confirmed a boot, so that only the present root may boot again.
 
-    def _marked(self):
-        try:
-            return stat.S_ISREG((self.root / '.generation').lstat().st_mode)
-        except (FileNotFoundError, NotADirectoryError):
+        Raises if the root is not the one of the ledger. The launcher decides again, with the writer lock held.
+        """
+        if not self.generations:
             return False
+        ledger = self.generations.generation(self.root.name) or {'unit': None, 'issued': 0, 'confirmed': 0}
+        booted = ledger['confirmed'] > 0
+        try:
+            marker = read_marker(self.root / '.generation')
+        except (OSError, ValueError, RecursionError) as error:
+            raise unusable(f'the unit does not match control.db: the .generation marker in {self.root} is not valid ({error})') from error
+        if marker is None:
+            if booted:
+                raise unusable(f'the unit is lost: {self.root} or its .generation marker is missing')
+            return False
+        if marker['unit'] != ledger['unit']:
+            raise unusable(f'the unit does not match control.db: {self.root} belongs to another registration')
+        if not ledger['confirmed'] <= marker['issued'] <= ledger['issued']:
+            raise unusable(f'the unit does not match control.db: {self.root} is at epoch {marker["issued"]}, but the ledger '
+                           f'confirmed {ledger["confirmed"]} and issued {ledger["issued"]}')
+        if booted and not has_content(self.root / 'db/deerflow.db'):
+            raise unusable(f'the unit is lost: db/deerflow.db in {self.root} is missing, empty or not a regular file')
+        return booted
 
     def provision(self):
-        """Create the unit root before the first confirmed boot only.
+        """Create the unit root before the first confirmed boot only, and refuse one that is not the unit of the ledger.
 
-        The launcher refuses a later root without its marker, but by then the wake has used up an epoch,
-        and `unit_recovery.py` accepts the last snapshot only while no later epoch exists.
+        The launcher refuses a wrong marker too, but by then the wake has used up an epoch, and `unit_recovery.py`
+        accepts the last snapshot only while no later epoch exists. It does not look at the database, which DeerFlow
+        would create again without an error.
         """
-        booted = self._booted_before()
-        if booted and not self._marked():
-            raise RuntimeError(f'the unit is lost: {self.root} or its .generation marker is missing. No boot was tried and '
-                               'the messages wait. Stop the host before you put the unit back; see SNAPSHOTS.md')
-        (self.root / 'db').mkdir(parents=not booted, exist_ok=True)
+        if not self._booted_before():
+            (self.root / 'db').mkdir(parents=True, exist_ok=True)
 
     def attach_volume(self):
         self._hold()
