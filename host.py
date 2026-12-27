@@ -28,6 +28,7 @@ from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
 BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime}
 HELD_RETRY = 5
 REVOKE_GRACE = 3
+OPERATOR_ONLY = {'cloud_boot', 'cloud_retry_token'}
 
 
 class Pump(threading.Thread):
@@ -40,6 +41,8 @@ class Pump(threading.Thread):
         self.attached = False
         self.retry_token = None
         self.stop_token = None
+        self.provision_refused = False
+        self.provision_token = None
         self.turn_timeout = turn_timeout()
         self.timed_run = None
         self.deadline = None
@@ -288,6 +291,8 @@ class Pump(threading.Thread):
             self.finish_revocation()
             if stopped and (error := self.record_shutdown_run()):
                 self.error = f'shutdown Run not confirmed: {error}'
+            elif stopped and self.error and self.provision_refused:
+                self.provision_token = secrets.token_hex(16)
             if stopped and self.error and self.attached and self.store.pending(self.bot):
                 self.retry_token = secrets.token_hex(16)
             self.phase = 'blocked' if self.error else 'stopped'
@@ -335,15 +340,17 @@ class Pump(threading.Thread):
                             self.shutdown.wait(HELD_RETRY)
                             break
                         self.phase = 'starting'
-                        self.attached = False
+                        self.attached = provisioned = False
                         try:
                             self.runtime.provision()
+                            provisioned = True
                             self.runtime.attach_volume()
                             self.attached = True
                             if not self.revoked.is_set():
                                 self.runtime.resume()
                         except (OSError, ValueError, RuntimeError, KeyError, httpx.HTTPError, subprocess.SubprocessError):
                             if not self.revoked.is_set():
+                                self.provision_refused = not provisioned
                                 raise
                         if self.shutdown.is_set():
                             return
@@ -520,7 +527,8 @@ class Host:
             case ['options']:
                 return self.execute(*command)
             case ['status']:
-                return [row for row in self.execute(*command) if row['account'] == account]
+                return [{key: value for key, value in row.items() if key not in OPERATOR_ONLY}
+                        for row in self.execute(*command) if row['account'] == account]
             case ['register', str() as bot, str() as route, *profile]:
                 return self.register(account, bot, route, *profile)
             case (['update' | 'delete' | 'retry' | 'stream', str() as bot, str(), *_] | ['history', str(), str() as bot]
@@ -586,6 +594,15 @@ class Host:
                 self.pumps[bot] = replacement
                 replacement.start()
                 return {'confirming_stop': bot}
+            case 'cloud-retry', (bot, token):
+                worker = self.pumps.get(bot)
+                if (not self.cloud or not worker or worker.is_alive() or worker.phase != 'blocked' or worker.stop_token
+                        or not worker.provision_token or token != worker.provision_token or self.store.deleting(bot)):
+                    raise ValueError('no matching refused cloud provisioning')
+                replacement = self.worker(bot, worker.runtime)
+                self.pumps[bot] = replacement
+                replacement.start()
+                return {'retrying_provision': bot}
             case 'retry', (bot, route, token):
                 worker = self.pumps.get(bot)
                 if not worker or not worker.recoverable() or token != worker.retry_token:
@@ -640,10 +657,12 @@ class Host:
                              **({'editable_blocked': True, 'retry_token': pump.retry_token}
                                 if not row['deleting'] and pump.recoverable() else {}),
                              **({'stop_token': pump.stop_token} if not row['deleting'] and pump.stop_token and not pump.is_alive() else {}),
-                             **({'cloud_unit': pump.runtime.unit} if self.cloud else {}))
+                             **({'cloud_unit': pump.runtime.unit, 'cloud_boot': pump.runtime.boot_summary()} if self.cloud else {}),
+                             **({'cloud_retry_token': pump.provision_token}
+                                if self.cloud and not row['deleting'] and pump.provision_token and not pump.is_alive() else {}))
                         for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, confirm-stop, personas, send, web, alarm, history, '
+                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, alarm, history, '
                                  'receipt, im-binding, im-send, im-receipt, grant, intents, intent, status or delete; see README and OWNER')
 
 
