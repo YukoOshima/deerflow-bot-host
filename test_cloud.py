@@ -1,5 +1,6 @@
 """Exercise the host and Kubernetes SDK with a local API endpoint and an isolated S3 store."""
 import json
+import shutil
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -412,6 +413,16 @@ def test_a_stopped_boot_leaves_evidence_until_the_record_is_cleared(cluster, boo
     booted.pause()
     assert booted.journal.read() is None and pod_path(booted) not in cluster.resources
     booted.provision()
+
+
+def test_a_cloud_unit_needs_no_local_root_after_a_confirmed_boot(cluster, booted):
+    booted.store.confirm_generation('heron', booted.store.issue_generation('heron'))
+    booted.pause()
+    shutil.rmtree(booted.root)
+    unit = restarted(booted)
+    unit.generations = unit.store
+    unit.provision()
+    assert (unit.root / 'db').is_dir()
 
 
 def test_an_unreachable_node_blocks_boot_and_delete(cluster, booted):

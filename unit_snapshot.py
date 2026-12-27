@@ -74,9 +74,9 @@ def _check_marker(root, unit, epoch):
         marker = json.loads(raw) if len(raw) <= MAX_MARKER else None
     except (ValueError, RecursionError):
         marker = None
-    if (not isinstance(marker, dict) or marker.keys() != {'unit', 'issued', 'confirmed'}
-            or type(marker['issued']) is not int or type(marker['confirmed']) is not int
-            or not 0 <= marker['confirmed'] < marker['issued']):
+    if (not isinstance(marker, dict) or marker.keys() - {'confirmed'} != {'unit', 'issued'}
+            or type(marker['issued']) is not int or type(marker.get('confirmed', 0)) is not int
+            or not 0 <= marker.get('confirmed', 0) < marker['issued']):
         raise SnapshotRefused('the volume has no valid .generation marker')
     if marker['unit'] != unit or marker['issued'] != epoch:
         raise SnapshotRefused('the volume belongs to another unit or epoch')
@@ -371,11 +371,11 @@ def stage_unit(snapshots, unit, epoch, work, expected=None):
 def mark_generation(volume, unit, epoch):
     """Give a staged volume the boot marker of its epoch, which the archive leaves out.
 
-    Only `unit_recovery.py` may call this, after control.db confirmed that no later boot exists. The true `confirmed`
-    of that boot is not recorded. The boot guard does not read it, and epoch - 1 is the highest value it can have had.
+    Only `unit_recovery.py` may call this, after control.db confirmed that no later boot exists. The `confirmed` of
+    that boot was never recorded, so the marker has none. The boot guard compares `unit` and `issued` only.
     """
     with _create(volume / '.generation') as target:
-        target.write(json.dumps({'unit': unit, 'issued': epoch, 'confirmed': epoch - 1}).encode())
+        target.write(json.dumps({'unit': unit, 'issued': epoch}).encode())
         _sync(target)
     sync_directory(volume)
 

@@ -618,6 +618,11 @@ def test_marker_must_be_valid_and_match(heron, scratch, marker):
     assert_refused(heron, scratch, 'marker|another unit or epoch')
 
 
+def test_a_marker_may_lack_the_confirmed_epoch_that_a_recovery_cannot_know(cell, heron, scratch):
+    (heron / '.generation').write_text(json.dumps({'unit': UNIT, 'issued': EPOCH}))
+    assert publish_unit(cell, heron, UNIT, EPOCH, scratch)['epoch'] == EPOCH
+
+
 def test_identity_prefix_and_scratch_are_checked(heron, scratch, tmp_path):
     for arguments in ({'unit': 'heron'}, {'unit': UNIT.upper()}, {'epoch': 0}, {'epoch': True}, {'prefix': 'bots/heron/'},
                       {'prefix': f'bots/{UNIT}/epochs/'}):

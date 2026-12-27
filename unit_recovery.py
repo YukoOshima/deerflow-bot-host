@@ -95,6 +95,25 @@ def storage_blockers(snapshots, row):
     return []
 
 
+def move_into_place(staged, volume):
+    """Move the finished unit to its place without replacing anything there.
+
+    A plain rename replaces an empty directory. So claim the name first: `mkdir` fails if anything has it, and the
+    rename then replaces only this claim, and only while it is empty.
+    """
+    try:
+        volume.mkdir(mode=0o700)
+    except FileExistsError:
+        raise SnapshotRefused(f'{volume} appeared during the recovery') from None
+    try:
+        staged.rename(volume)
+    except BaseException:
+        with suppress(OSError):
+            volume.rmdir()
+        raise
+    sync_directory(volume.parent)
+
+
 @contextmanager
 def examined(root, bot):
     """Lock out every host and publisher, and yield the ledger row, the unit path, its storage and the reasons against a recovery."""
@@ -122,7 +141,7 @@ def inspect(root, bot):
 
 
 def recover(root, bot, unit, epoch, writer_stopped):
-    """Stage and verify the unit beside its place, then move it there in one rename."""
+    """Stage and verify the unit beside its place, then move it there as a whole."""
     if not writer_stopped:
         raise SnapshotRefused('recover needs --writer-stopped: confirm that nothing writes the lost unit or a copy of it')
     with examined(root, bot) as (row, volume, snapshots, blockers):
@@ -137,10 +156,7 @@ def recover(root, bot, unit, epoch, writer_stopped):
                 _, staging = stage_unit(snapshots, unit, epoch, Path(work), json.loads(row['manifest']))
                 staged = staging / 'unit'
                 mark_generation(staged, unit, epoch)
-                if os.path.lexists(volume):
-                    raise SnapshotRefused(f'{volume} appeared during the recovery')
-                staged.rename(volume)
-                sync_directory(volume.parent)
+                move_into_place(staged, volume)
         finally:
             with suppress(OSError):
                 scratch.rmdir()

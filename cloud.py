@@ -278,6 +278,10 @@ class KubernetesRuntime(ProcessRuntime):
         self.volume = name
         return phase == 'Bound'
 
+    def _booted_before(self):
+        """Not on this disk: the volume of a cloud unit holds its marker, and only the launcher in the Pod can read it."""
+        return False
+
     def provision(self):
         self.cluster.verify_namespace()
         super().provision()
