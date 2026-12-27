@@ -226,7 +226,8 @@ class Pump(threading.Thread):
         while not self.shutdown.is_set():
             event = self.store.pending(self.bot)
             if event:
-                for _ in range(2):
+                crashed = reconnected = False
+                while True:
                     if self.shutdown.is_set() or not event:
                         if event and self.reconnected:
                             self.interrupt_unit(event)
@@ -243,9 +244,13 @@ class Pump(threading.Thread):
                     self.phase = 'busy'
                     if self.attempt(event):
                         break
+                    if self.reconnected and not reconnected:
+                        reconnected = True
+                    elif crashed:
+                        raise RuntimeError('repeated delivery crash; holding queue')
+                    else:
+                        crashed = True
                     event = self.store.pending(self.bot)
-                else:
-                    raise RuntimeError('repeated delivery crash; holding queue')
                 last = time.monotonic()
                 self.phase = 'idle'
             elif self.phase == 'idle' and time.monotonic()-last >= self.idle:

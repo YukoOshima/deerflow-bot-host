@@ -1,6 +1,7 @@
 """Exercise the host and Kubernetes SDK with a local API endpoint and an isolated S3 store."""
 import json
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import Mock
 
@@ -35,6 +36,7 @@ class Api(BaseHTTPRequestHandler):
         self.reply({'reason': 'NotFound'}, 404)
 
     def do_POST(self):
+        self.server.posts.append(self.path)
         data = self.body()
         name = data['metadata']['name']
         path = self.path + '/' + name
@@ -70,7 +72,7 @@ def cluster(monkeypatch):
     for key, value in [('CONTEXT', 'local-test'), ('NAMESPACE', 'sandbox'), ('IMAGE', 'test:1'), ('STORAGE_CLASS', 'csi')]:
         monkeypatch.setenv('BOT_KUBE_' + key, value)
     with HTTPServer(('127.0.0.1', 0), Api) as server:
-        server.reclaim = True
+        server.reclaim, server.posts = True, []
         server.resources = {'/api/v1/namespaces/sandbox': {'metadata': {'uid': 'cluster-a'}}}
         configuration = kubernetes.client.Configuration()
         configuration.host = f'http://127.0.0.1:{server.server_port}'
@@ -134,15 +136,14 @@ def test_exclusive_boot_pause_and_orphan_cleanup(cluster, tmp_path, monkeypatch)
         resumed.close()
 
 
-@pytest.mark.parametrize('disconnects,shutdown', [(1, None), (2, None), (2, 'running'), (2, 'unreachable'),
-                                                 (2, 'before_failure'), (0, 'before_consumer')])
-def test_known_run_recovers_without_readmission(cluster, tmp_path, monkeypatch, disconnects, shutdown):
+@contextmanager
+def imported_run(cluster, root, monkeypatch, disconnects):
     api = cloud.Cluster()
-    store = Control(tmp_path, cloud=api.target)
+    store = Control(root, cloud=api.target)
     store.register('heron', 'chat')
     store.accept('chat', '1', 'hello')
     store.record_import('heron', 1, 'run-1')
-    unit = api.runtime(tmp_path / 'units' / 'heron', store)
+    unit = api.runtime(root / 'units' / 'heron', store)
     forward = Mock(side_effect=lambda log: Mock(poll=Mock(return_value=None)))
     monkeypatch.setattr(unit, '_forward', forward)
     path = '/api/threads/bot-heron/runs/run-1'
@@ -157,7 +158,17 @@ def test_known_run_recovers_without_readmission(cluster, tmp_path, monkeypatch, 
         unit.child = unit._launch(env, cluster.server_port, None)
         unit.url, unit.headers = f'http://127.0.0.1:{cluster.server_port}', {}
         unit.client = httpx.Client(base_url=unit.url, trust_env=False)
-        pump = Pump(store, 'heron', unit, 0)
+        yield store, unit, Pump(store, 'heron', unit, 0), forward, path
+    finally:
+        unit.pause()
+        store.close()
+        api.close()
+
+
+@pytest.mark.parametrize('disconnects,shutdown', [(1, None), (2, None), (2, 'running'), (2, 'unreachable'),
+                                                 (2, 'before_failure'), (0, 'before_consumer')])
+def test_known_run_recovers_without_readmission(cluster, tmp_path, monkeypatch, disconnects, shutdown):
+    with imported_run(cluster, tmp_path, monkeypatch, disconnects) as (store, unit, pump, forward, path):
         if shutdown == 'before_consumer':
             cluster.resources[path]['status'] = 'running'
 
@@ -218,10 +229,73 @@ def test_known_run_recovers_without_readmission(cluster, tmp_path, monkeypatch, 
             assert forward.call_count == disconnects
         finally:
             pod['metadata']['uid'] = unit.pod_uid
-    finally:
-        unit.pause()
-        store.close()
-        api.close()
+
+
+@pytest.mark.parametrize('crashes,disconnects,shutdown,passes,error', [
+    ({1}, 2, False, 3, None),
+    ({2}, 2, False, 3, None),
+    ({1}, 2, True, 2, None),
+    ({1, 3}, 2, False, 3, 'repeated delivery crash'),
+    ({1}, 4, False, 3, 'Gateway Pod still exists'),
+    ({1, 2}, 2, False, 2, 'repeated delivery crash'),
+])
+def test_consumer_crash_and_reconnect_have_separate_bounds(cluster, tmp_path, monkeypatch, crashes, disconnects,
+                                                          shutdown, passes, error):
+    with imported_run(cluster, tmp_path, monkeypatch, disconnects) as (store, unit, pump, forward, path):
+        pod = f'{unit.base}/pods/{unit.name}'
+        uid = cluster.resources[pod]['metadata']['uid']
+        cluster.posts.clear()
+        sent, pods = [], []
+        attempt, reconnect = pump.attempt, unit.reconnect
+
+        def before_send(child, event):
+            sent.append((event['run_id'], event['attempt']))
+            if len(sent) in crashes:
+                child.kill()
+                child.wait()
+
+        def observe(event):
+            delivered = attempt(event)
+            pods.append(cluster.resources[pod]['metadata']['uid'])
+            if delivered:
+                pump.shutdown.set()
+            return delivered
+
+        def stop_during_reconnect(run_id):
+            pump.shutdown.set()
+            cluster.resources[path]['status'] = 'running'
+            return reconnect(run_id)
+
+        monkeypatch.setattr(pump, 'before_send', before_send)
+        monkeypatch.setattr(pump, 'attempt', observe)
+        if shutdown:
+            monkeypatch.setattr(unit, 'reconnect', stop_during_reconnect)
+        pump.phase = 'busy'
+        pump.run()
+        assert sent == [('run-1', 1)] * passes and cluster.posts == []
+        assert pods and set(pods) == {uid}
+        assert forward.call_count == (1 if crashes == {1, 2} else 2)
+        assert error in pump.error if error else pump.error is None
+        receipt = store.receipt('heron', 1)
+        assert (receipt['run_id'], receipt['attempt']) == ('run-1', 1)
+        assert receipt['reply'] == (None if error or shutdown else 'done')
+        if shutdown:
+            assert store.pending('heron')['shutdown_run'] == 'run-1'
+            assert cluster.reads == [path] * 3
+        elif error:
+            assert store.pending('heron')['shutdown_run'] is None
+        else:
+            assert cluster.reads == [path] * 3 + [path + '/messages']
+
+
+def test_pump_bounds_reconnects_without_trusting_the_runtime(cluster, tmp_path, monkeypatch):
+    with imported_run(cluster, tmp_path, monkeypatch, 100) as (_store, unit, pump, _forward, path):
+        reconnect = Mock(side_effect=[True] * 3)
+        monkeypatch.setattr(unit, 'reconnect', reconnect)
+        pump.phase = 'busy'
+        with pytest.raises(RuntimeError, match='repeated delivery crash'):
+            pump.loop()
+        assert reconnect.call_count == 3 and cluster.reads == [path] * 6
 
 
 def test_foreign_resource_and_failed_reclaim_block_delete(cluster, tmp_path, monkeypatch):

@@ -69,6 +69,76 @@ def test_reconnect_uses_remaining_budget(monkeypatch):
         run_job(monkeypatch, ['running'], [602, 602], 'late', deadline=601)
 
 
+def run_outage(monkeypatch, replies, *, remaining):
+    clock = SimpleNamespace(now=1801 - remaining)
+    reads = []
+
+    def sleep(delay):
+        clock.now += delay
+
+    def request(req):
+        timeout = req.extensions['timeout']['read']
+        reads.append((req.url.path.rsplit('/', 1)[-1], round(timeout, 3)))
+        reply = replies.pop(0)
+        if reply == 'stall':
+            clock.now += timeout
+            raise httpx.ReadTimeout('stalled')
+        if reply == 'drop':
+            raise httpx.ConnectError('dropped')
+        if reads[-1][0] == 'messages':
+            return httpx.Response(200, json={'data': [{'content': {'type': 'ai', 'content': reply}}]})
+        return httpx.Response(200, json={'run_id': 'run-1', 'status': reply})
+
+    client = httpx.Client(base_url='http://unit', transport=httpx.MockTransport(request), timeout=60)
+    monkeypatch.setattr(consumer, 'httpx', SimpleNamespace(Client=lambda **kwargs: client, TransportError=httpx.TransportError))
+    monkeypatch.setattr(consumer, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
+    monkeypatch.setattr('builtins.input', lambda: 'imported')
+    job = {'url': 'http://unit', 'headers': {}, 'cookies': {}, 'deadline': 1801,
+           'event': {'thread': 'bot-heron', 'run_id': 'run-1'}}
+    try:
+        outcome = consumer.deliver(job)
+    except (TimeoutError, httpx.TransportError) as error:
+        outcome = type(error)
+    assert not replies
+    return outcome, reads
+
+
+@pytest.mark.parametrize('failures,remaining,polls', [
+    (['drop'], .05, [60, 5]),
+    (['stall'], 30, [60, 5]),
+    (['drop', 'stall'], .3, [60, .2, 5]),
+])
+@pytest.mark.parametrize('status', ['success', 'running', 'interrupted'])
+def test_outage_across_deadline_gets_one_final_status_read(monkeypatch, failures, remaining, polls, status):
+    monkeypatch.delenv('BOT_TURN_TIMEOUT', raising=False)
+    replies = [*failures, status] + (['done'] if status == 'success' else [])
+    outcome, reads = run_outage(monkeypatch, replies, remaining=remaining)
+    assert outcome == {'success': {'status': 'success', 'reply': 'done'}, 'running': TimeoutError,
+                       'interrupted': {'status': 'interrupted', 'stop_reason': None}}[status]
+    assert reads == [('run-1', timeout) for timeout in polls] + ([('messages', 60)] if status == 'success' else [])
+
+
+@pytest.mark.parametrize('replies,remaining,polls', [
+    (['drop', 'drop'], 60, [60, 5]),
+    (['drop', 'drop'], .05, [60, 5]),
+    (['drop'], 0, [5]),
+])
+def test_unanswered_status_reads_stay_bounded(monkeypatch, replies, remaining, polls):
+    monkeypatch.delenv('BOT_TURN_TIMEOUT', raising=False)
+    outcome, reads = run_outage(monkeypatch, replies, remaining=remaining)
+    assert outcome is httpx.ConnectError
+    assert reads == [('run-1', timeout) for timeout in polls]
+
+
+def test_completed_reply_survives_a_dropped_messages_read_after_deadline(monkeypatch):
+    monkeypatch.delenv('BOT_TURN_TIMEOUT', raising=False)
+    outcome, reads = run_outage(monkeypatch, ['success', 'drop', 'done'], remaining=0)
+    assert outcome == {'status': 'success', 'reply': 'done'}
+    assert reads == [('run-1', 5), ('messages', 60), ('messages', 5)]
+    outcome, reads = run_outage(monkeypatch, ['success', 'drop', 'drop'], remaining=0)
+    assert outcome is httpx.ConnectError and len(reads) == 3
+
+
 def test_turn_budget_and_watchdog_are_configurable(monkeypatch):
     monkeypatch.setenv('BOT_TURN_TIMEOUT', '3600')
     outcome, alarm = run_job(monkeypatch, ['running', 'success'], [0, 1, 3599], 'ok')
