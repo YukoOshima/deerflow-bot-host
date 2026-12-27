@@ -1,3 +1,4 @@
+import base64
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -103,7 +104,7 @@ def test_import_and_ack_recovery(tmp_path):
     third = Control(tmp_path)
     assert third.pending('heron')['seq'] == 2
     assert third.catalog()[0] == {'bot': 'heron', 'route': 'room', 'tail': 2, 'imported': 1, 'ack': 1, 'deleting': 0,
-                                  'boot': None, 'alarm': None, 'display_name': '', 'instructions': ''}
+                                  'boot': None, 'alarm': None, 'display_name': '', 'instructions': '', 'policy': None}
     third.record_import('heron', 2, 'run-b')
     third.send_once('heron', 2, 'room', 'done', run_id='run-b', status='success')
     assert third.pending('heron') is None
@@ -254,6 +255,58 @@ def test_invalid_profile_leaves_no_registration(store, name, instructions):
     with pytest.raises(ValueError):
         store.register('new', 'another', name, instructions)
     store.register('new', 'another', 'a' * 64, 'x' * 1500)
+
+
+def test_policy_validation_and_legacy_profile_migration(tmp_path):
+    with sqlite3.connect(tmp_path / 'control.db') as database:
+        database.execute('CREATE TABLE profiles(bot TEXT PRIMARY KEY, display_name TEXT, instructions TEXT)')
+        database.execute("INSERT INTO profiles VALUES('heron', 'Old', 'Note')")
+    store = Control(tmp_path)
+    try:
+        store.register('heron', 'room')
+        old = store.catalog()[0]
+        assert old['display_name'] == 'Old' and old['instructions'] == 'Note' and old['policy'] is None
+        prefix = 'data:image/jpeg;base64,'
+        jpeg = b'\xff\xd8' + bytes(12284) + b'\xff\xd9'
+        avatar = prefix + base64.b64encode(jpeg).decode()
+        policy = {'avatar': avatar, 'model': 'default', 'skills': ['summarize'], 'tools': ['read_file']}
+        for invalid in ({'avatar': 'https://example.com'}, {'avatar': 'data:image/svg+xml;base64,/9j/2Q=='},
+                        {'avatar': prefix + '/9j!//9k='}, {'avatar': prefix + 'YWJj'},
+                        {'avatar': prefix + base64.b64encode(jpeg[:-2] + b'x\xff\xd9').decode()},
+                        {'model': 'other'}, {'skills': ['plan', 'plan']}, {'skills': ['other']},
+                        {'tools': ['read_file', 'read_file']}, {'tools': ['unknown']}, {'tools': 'bash'},
+                        {'tools': [[]]}, {'extra': True}):
+            with pytest.raises(ValueError):
+                store.update('heron', 'room', 'New', 'New note', {**policy, **invalid})
+            assert store.catalog()[0] == old
+        store.update('heron', 'room', 'New', 'New note', policy)
+        assert store.catalog()[0]['policy'] == policy
+    finally:
+        store.close()
+
+
+def test_profile_edits_require_matching_route_and_quiescent_bot(store):
+    policy = {'avatar': 'fox', 'model': 'fixture', 'skills': [], 'tools': []}
+    update = ('heron', 'room', 'New', '', policy)
+    store.begin_boot('heron')
+    with pytest.raises(ValueError):
+        store.update(*update)
+    store.end_boot('heron')
+    store.accept('room', '1', 'pending')
+    with pytest.raises(ValueError):
+        store.update(*update)
+    store.begin_delete('heron', 'room')
+    store.finish_delete('heron')
+    store.register('heron', 'new-room')
+    with pytest.raises(ValueError):
+        store.begin_delete('heron', 'room')
+    with pytest.raises(ValueError):
+        store.update(*update)
+    store.update('heron', 'new-room', 'New', '', policy)
+    store.begin_delete('heron', 'new-room')
+    with pytest.raises(ValueError):
+        store.update('heron', 'new-room', 'New', '', policy)
+    assert store.catalog()[0]['policy'] is None
 
 
 def test_delete_fences_then_forgets(tmp_path):

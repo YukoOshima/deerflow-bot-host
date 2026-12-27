@@ -148,6 +148,8 @@ class KubernetesRuntime(ProcessRuntime):
         wait_for(self._bound)
 
     def _brokered(self, env):
+        if self.policy is not None and self.policy['model'] == 'host':
+            raise RuntimeError('Kubernetes units cannot reach the host model proxy')
         return ()
 
     def _running(self):
@@ -162,6 +164,8 @@ class KubernetesRuntime(ProcessRuntime):
         credentials = {key: env[key] for key in ('BOT_SESSION', 'BOOT_PERMIT', 'DEER_FLOW_INTERNAL_AUTH_TOKEN')}
         if 'BOT_DISPLAY_NAME' in env:
             credentials.update(BOT_DISPLAY_NAME=env['BOT_DISPLAY_NAME'], BOT_INSTRUCTIONS=env['BOT_INSTRUCTIONS'])
+        if 'BOT_POLICY' in env:
+            credentials['BOT_POLICY'] = env['BOT_POLICY']
         self._create('secrets', 'Secret', immutable=True, stringData=credentials)
         self.owns_boot = True
         self._create('pods', 'Pod', spec={

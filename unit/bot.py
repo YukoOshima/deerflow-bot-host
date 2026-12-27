@@ -17,8 +17,18 @@ from langchain_core.tools import tool
 
 DISPLAY_NAME = os.environ.pop('BOT_DISPLAY_NAME', 'Heron')
 INSTRUCTIONS = os.environ.pop('BOT_INSTRUCTIONS', '')
+SKILLS = {
+    'summarize': 'When summarizing, lead with the main finding, then list evidence, decisions and unresolved questions. Preserve names, dates and figures.',
+    'translate': 'When translating, use the requested target language, preserving tone, formatting, proper names and code. Ask for the target language if ambiguous.',
+    'plan': 'When planning, state the goal and constraints, break work into ordered steps with dependencies, and give a verification criterion for each step.',
+}
+POLICY = json.loads(os.environ.pop('BOT_POLICY')) if 'BOT_POLICY' in os.environ else None
+ALLOWED = frozenset(POLICY['tools']) if POLICY is not None else None
 PERSONA = (f'You are {DISPLAY_NAME}.\n{INSTRUCTIONS}' if INSTRUCTIONS else f'You are {DISPLAY_NAME}, a private notebook bot.')
 PERSONA += ' Reply only to the originating chat.'
+if POLICY is not None:
+    for skill in POLICY['skills']:
+        PERSONA += f'\n{skill}: {SKILLS[skill]}'
 NOTE = '/mnt/user-data/workspace/note.txt'
 GATE = Path('crash-gate').read_text() if Path('crash-gate').exists() else None
 PRAGMAS = ('journal_mode', 'synchronous')
@@ -52,9 +62,27 @@ def external_write_tool(resource: str, content: str) -> str:
 
 
 class Persona(AgentMiddleware):
-    async def awrap_model_call(self, request, handler):
+    def _prepare(self, request):
         blocks = [*request.system_message.content_blocks, {'type': 'text', 'text': PERSONA}]
-        return await handler(request.override(system_message=SystemMessage(content=blocks)))
+        tools = request.tools if ALLOWED is None else [item for item in request.tools if getattr(item, 'name', None) in ALLOWED]
+        return request.override(system_message=SystemMessage(content=blocks), tools=tools)
+
+    def wrap_model_call(self, request, handler):
+        return handler(self._prepare(request))
+
+    async def awrap_model_call(self, request, handler):
+        return await handler(self._prepare(request))
+
+    def _denied(self, request):
+        name = request.tool_call['name']
+        if ALLOWED is not None and name not in ALLOWED:
+            return ToolMessage(content=f'Tool disabled: {name}', name=name, status='error', tool_call_id=request.tool_call['id'])
+
+    def wrap_tool_call(self, request, handler):
+        return self._denied(request) or handler(request)
+
+    async def awrap_tool_call(self, request, handler):
+        return self._denied(request) or await handler(request)
 
 
 class OfflineModel(BaseChatModel):
@@ -88,11 +116,15 @@ class OfflineModel(BaseChatModel):
             actions = [('external_write', {'resource': resource, 'content': content})]
         elif command == 'recall':
             actions = [('memory_search', {'query': 'Notebook preference'}), ('read_file', {'path': NOTE})]
+        disabled = []
+        if ALLOWED is not None:
+            disabled = [f'Tool disabled: {name}' for name, args in actions if name not in ALLOWED]
+            actions = [action for action in actions if action[0] in ALLOWED]
         if len(results) < len(actions):
             name, args = actions[len(results)]
             answer = AIMessage(content='', tool_calls=[{'name': name, 'args': args, 'id': uuid4().hex}])
         else:
-            response = ' | '.join(map(result_text, results)) or command
+            response = ' | '.join([*map(result_text, results), *disabled]) or command
             answer = AIMessage(content=f'{DISPLAY_NAME}: {response}')
         return ChatResult(generations=[ChatGeneration(message=answer)])
 
@@ -103,6 +135,12 @@ router = APIRouter(prefix='/api/bot-unit')
 def this_boot(request):
     if not secrets.compare_digest(request.headers.get('x-boot', ''), os.environ['BOT_SESSION']):
         raise HTTPException(403, 'not this boot')
+
+
+@router.get('/policy')
+async def applied_policy(request: Request):
+    this_boot(request)
+    return POLICY
 
 
 @router.get('/sqlite')
