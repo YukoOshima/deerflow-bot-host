@@ -359,6 +359,40 @@ def service(tmp_path):
     service.close()
 
 
+def test_profile_reaches_only_its_own_boot_after_restart(tmp_path, monkeypatch):
+    first = Host(tmp_path)
+    try:
+        first.execute('register', 'brief', 'chat', '简报助手', '按项目分类。\n用中文。')
+        first.execute('register', 'legacy', 'other')
+    finally:
+        first.close()
+    resumed = Host(tmp_path)
+    try:
+        status = {row['bot']: row for row in resumed.execute('status')}
+        assert status['brief']['display_name'] == '简报助手'
+        assert status['brief']['instructions'] == '按项目分类。\n用中文。'
+        assert status['legacy']['display_name'] == status['legacy']['instructions'] == ''
+        boots = []
+
+        def launch(env, port, log):
+            boots.append(env)
+            raise Refused
+
+        for bot in ('brief', 'legacy'):
+            unit = resumed.pumps[bot].runtime
+            monkeypatch.setattr(unit, '_launch', launch)
+            unit.provision()
+            unit.attach_volume()
+            with pytest.raises(Refused):
+                unit.resume()
+            unit.pause()
+        assert boots[0]['BOT_DISPLAY_NAME'] == '简报助手'
+        assert boots[0]['BOT_INSTRUCTIONS'] == '按项目分类。\n用中文。'
+        assert 'BOT_DISPLAY_NAME' not in boots[1] and 'BOT_INSTRUCTIONS' not in boots[1]
+    finally:
+        resumed.close()
+
+
 def test_a_consumer_that_ends_before_it_reads_the_job_is_replayed(tmp_path):
     class Early(host.Pump):
         def before_send(self, child, event):

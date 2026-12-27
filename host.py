@@ -197,6 +197,8 @@ class Host:
                 root = self.root / 'units' / bot
                 unit = self.cloud.runtime(root, self.store) if self.cloud else self.backend(root)
                 unit.sentinel = self.sentinel
+                unit.display_name = row['display_name']
+                unit.instructions = row['instructions']
                 worker = self.pump(self.store, bot, unit, self.idle)
                 self.pumps[bot] = worker
                 worker.start()
@@ -213,8 +215,8 @@ class Host:
 
     def execute(self, command, *args):
         match command, args:
-            case 'register', (bot, route):
-                self.store.register(bot, route)
+            case 'register', (bot, route, *profile) if len(profile) in (0, 2) and all(isinstance(field, str) for field in profile):
+                self.store.register(bot, route, *profile)
                 self.tick()
                 return {'bot': bot, 'route': route}
             case 'send', (route, event_id, text):

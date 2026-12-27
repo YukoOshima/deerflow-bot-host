@@ -160,6 +160,8 @@ class KubernetesRuntime(ProcessRuntime):
         if not self._bound():
             raise RuntimeError('claim is not bound')
         credentials = {key: env[key] for key in ('BOT_SESSION', 'BOOT_PERMIT', 'DEER_FLOW_INTERNAL_AUTH_TOKEN')}
+        if 'BOT_DISPLAY_NAME' in env:
+            credentials.update(BOT_DISPLAY_NAME=env['BOT_DISPLAY_NAME'], BOT_INSTRUCTIONS=env['BOT_INSTRUCTIONS'])
         self._create('secrets', 'Secret', immutable=True, stringData=credentials)
         self.owns_boot = True
         self._create('pods', 'Pod', spec={
