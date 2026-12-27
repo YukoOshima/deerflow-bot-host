@@ -359,6 +359,55 @@ def service(tmp_path):
     service.close()
 
 
+def test_options_and_profile_changes(service):
+    policy = {'avatar': 'panda', 'model': 'fixture', 'skills': ['translate'], 'tools': ['memory_search']}
+    assert service.execute('options') == {'model': None, 'tools': ['read_file', 'write_file', 'memory_add',
+                                                                  'memory_search', 'external_write']}
+    for unsupported in ({**policy, 'model': 'host'}, {**policy, 'tools': ['bash']}, None):
+        with pytest.raises(ValueError):
+            service.execute('register', 'new', 'other', 'New', '', unsupported)
+    worker = service.pumps['heron']
+    worker.phase = 'busy'
+    with pytest.raises(ValueError, match='stopped'):
+        service.execute('update', 'heron', 'chat', 'Name', '', policy)
+    worker.phase = 'stopped'
+    for route in ('stale', None):
+        with pytest.raises(ValueError):
+            service.execute('delete', 'heron', route)
+        with pytest.raises(ValueError):
+            service.execute('update', 'heron', route, 'Name', '', policy)
+    assert worker.runtime.policy is None
+    assert service.execute('update', 'heron', 'chat', ' New ', ' Note ', policy) == {'bot': 'heron', 'route': 'chat'}
+    policy['tools'].clear()
+    assert worker.runtime.display_name == 'New' and worker.runtime.instructions == 'Note'
+    assert worker.runtime.policy['tools'] == ['memory_search']
+    assert service.execute('status')[0]['policy'] == worker.runtime.policy
+    assert service.execute('delete', 'heron', 'chat') == {'deleting': 'heron'}
+    until(lambda: not service.execute('status'), timeout=5)
+
+
+def test_host_model_policy_survives_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'key')
+    monkeypatch.setenv('BOT_MODEL_BASE_URL', 'http://127.0.0.1:9/v1')
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    policy = {'avatar': 'star', 'model': 'host', 'skills': ['plan'], 'tools': ['read_file']}
+    first = Host(tmp_path)
+    try:
+        assert first.execute('options')['model'] == 'model-a'
+        first.execute('register', 'brief', 'chat', 'Brief', '', policy)
+        assert first.pumps['brief'].runtime.policy == policy
+        policy['avatar'] = 'owl'
+        first.execute('update', 'brief', 'chat', 'Edit', '', policy)
+    finally:
+        first.close()
+    resumed = Host(tmp_path)
+    try:
+        assert resumed.pumps['brief'].runtime.policy == policy
+        assert resumed.execute('status')[0]['display_name'] == 'Edit'
+    finally:
+        resumed.close()
+
+
 def test_profile_reaches_only_its_own_boot_after_restart(tmp_path, monkeypatch):
     first = Host(tmp_path)
     try:

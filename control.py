@@ -1,4 +1,6 @@
+import base64
 import hashlib
+import json
 import re
 import secrets
 import sqlite3
@@ -11,6 +13,35 @@ from typing import Literal
 from runtime import exclusive
 
 MAX_ATTEMPTS = 3
+TOOLS = ('read_file', 'write_file', 'memory_add', 'memory_search', 'external_write', 'bash')
+
+
+def valid_avatar(avatar):
+    if avatar in ('bot', 'fox', 'cat', 'panda', 'owl', 'rocket', 'star', 'leaf'):
+        return True
+    prefix = 'data:image/jpeg;base64,'
+    if not isinstance(avatar, str) or not avatar.startswith(prefix):
+        return False
+    encoded = avatar[len(prefix):]
+    if len(encoded) > 16 * 1024:
+        return False
+    try:
+        image = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        return False
+    return (image.startswith(b'\xff\xd8') and image.endswith(b'\xff\xd9')
+            and base64.b64encode(image).decode() == encoded)
+
+
+def validate_policy(policy):
+    if not isinstance(policy, dict) or policy.keys() != {'avatar', 'model', 'skills', 'tools'}:
+        raise ValueError('bad policy')
+    if not valid_avatar(policy['avatar']) or policy['model'] not in ('default', 'fixture', 'host'):
+        raise ValueError('bad avatar or model')
+    for key, choices in (('skills', ('summarize', 'translate', 'plan')), ('tools', TOOLS)):
+        values = policy[key]
+        if not isinstance(values, list) or not all(item in choices for item in values) or len(set(values)) != len(values):
+            raise ValueError(f'bad {key}')
 
 
 @dataclass(frozen=True)
@@ -63,6 +94,8 @@ class Control:
             self.db.execute('VACUUM')  # rows deleted before secure_delete was on are still in free pages
         if not any(row['name'] == 'boot' for row in self.db.execute('PRAGMA table_info(bots)')):
             self.db.execute('ALTER TABLE bots ADD COLUMN boot TEXT')
+        if not any(row['name'] == 'policy' for row in self.db.execute('PRAGMA table_info(profiles)')):
+            self.db.execute('ALTER TABLE profiles ADD COLUMN policy TEXT')
         self.cloud = cloud
         if self.db.execute('''SELECT 1 FROM bots LEFT JOIN cloud_units USING(bot)
                               WHERE cloud_units.target IS NOT ?''', (cloud,)).fetchone():
@@ -87,23 +120,38 @@ class Control:
             self.db.execute('BEGIN IMMEDIATE')
             yield self.db
 
-    def register(self, bot, route, display_name=None, instructions=''):
-        if not re.fullmatch('[a-z][a-z0-9-]{0,39}', bot) or not route:
+    @staticmethod
+    def _profile(db, bot, display_name, instructions, policy):
+        if (not isinstance(display_name, str) or not display_name.strip() or len(display_name) > 64
+                or re.search(r'[\x00-\x1f\x7f]', display_name)):
+            raise ValueError('bad display name')
+        if not isinstance(instructions, str) or len(instructions) > 1500 or '\x00' in instructions:
+            raise ValueError('bad instructions')
+        if policy is not None:
+            validate_policy(policy)
+        db.execute('INSERT OR REPLACE INTO profiles(bot,display_name,instructions,policy) VALUES(?,?,?,?)',
+                   (bot, display_name.strip(), instructions.strip(), json.dumps(policy) if policy is not None else None))
+
+    def register(self, bot, route, display_name=None, instructions='', policy=None):
+        if not re.fullmatch('[a-z][a-z0-9-]{0,39}', bot) or not isinstance(route, str) or not route:
             raise ValueError('bad bot or route')
-        if display_name is not None:
-            if (not isinstance(display_name, str) or not display_name.strip() or len(display_name) > 64
-                    or re.search(r'[\x00-\x1f\x7f]', display_name)):
-                raise ValueError('bad display name')
-            if not isinstance(instructions, str) or len(instructions) > 1500 or '\x00' in instructions:
-                raise ValueError('bad instructions')
-        elif instructions:
+        if display_name is None and (instructions or policy is not None):
             raise ValueError('missing display name')
         with self.transaction() as db:
             db.execute('INSERT INTO bots(bot,route) VALUES(?,?)', (bot, route))
             if display_name is not None:
-                db.execute('INSERT INTO profiles VALUES(?,?,?)', (bot, display_name.strip(), instructions.strip()))
+                self._profile(db, bot, display_name, instructions, policy)
             if self.cloud is not None:
                 db.execute('INSERT INTO cloud_units(bot,target,unit) VALUES(?,?,?)', (bot, self.cloud, secrets.token_hex(16)))
+
+    def update(self, bot, route, display_name, instructions, policy):
+        if not isinstance(route, str) or policy is None:
+            raise ValueError('missing route or policy')
+        with self.transaction() as db:
+            if not db.execute('''SELECT 1 FROM bots WHERE bot=? AND route=? AND NOT deleting
+                                 AND boot IS NULL AND tail=ack''', (bot, route)).fetchone():
+                raise ValueError('unknown route or bot not stopped with empty queue')
+            self._profile(db, bot, display_name, instructions, policy)
 
     def cloud_unit(self, bot):
         with self.lock:
@@ -129,10 +177,10 @@ class Control:
         with self.transaction() as db:
             db.execute('UPDATE bots SET boot=NULL WHERE bot=?', (bot,))
 
-    def begin_delete(self, bot):
+    def begin_delete(self, bot, route=None):
         """Fence the Bot in one transaction: no ingress, alarm, dispatch or reply after this commit."""
         with self.transaction() as db:
-            if db.execute('UPDATE bots SET deleting=1 WHERE bot=?', (bot,)).rowcount != 1:
+            if db.execute('UPDATE bots SET deleting=1 WHERE bot=? AND (? IS NULL OR route=?)', (bot, route, route)).rowcount != 1:
                 raise ValueError('unknown bot')
             db.execute('DELETE FROM alarms WHERE bot=?', (bot,))
             db.execute('DELETE FROM grants WHERE bot=?', (bot,))
@@ -161,7 +209,8 @@ class Control:
 
     def catalog(self):
         with self.lock:
-            return [dict(row) for row in self.db.execute('''SELECT bots.*,
+            return [dict(row, policy=json.loads(row['policy']) if row['policy'] is not None else None)
+                    for row in self.db.execute('''SELECT bots.*, profiles.policy,
                 coalesce(profiles.display_name,'') AS display_name, coalesce(profiles.instructions,'') AS instructions,
                 (SELECT min(due) FROM alarms WHERE alarms.bot=bots.bot) AS alarm FROM bots LEFT JOIN profiles USING(bot)''')]
 
