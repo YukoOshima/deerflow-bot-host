@@ -1,0 +1,209 @@
+"""Host-only DeerFlow model factory, isolated from the host and unit environments."""
+import json
+import os
+import secrets
+import subprocess
+import sys
+import threading
+from contextlib import contextmanager
+from http.server import ThreadingHTTPServer
+from multiprocessing import Pipe
+from multiprocessing.connection import Connection
+from pathlib import Path
+
+import model_proxy
+from runtime import SOURCE
+
+
+@contextmanager
+def provider_boundary():
+    """Provider/configuration exceptions may quote credentials, including in tracebacks."""
+    try:
+        yield
+    except Exception as error:
+        raise RuntimeError(type(error).__name__) from error
+
+
+class Models:
+    def __init__(self, root: Path):
+        root = root.resolve(strict=True)
+        if not (root / 'config.yaml').is_file():
+            raise ValueError('missing DeerFlow config.yaml')
+        self.lock = threading.Lock()
+        self.channel, child = Pipe()
+        paths = [SOURCE, SOURCE / 'packages/harness', SOURCE / 'packages/extension-api']
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, paths)), DEER_FLOW_PROJECT_ROOT=str(root),
+                   DEER_FLOW_CONFIG_PATH=str(root / 'config.yaml'))
+        if (root / '.env').is_file():
+            env['DEER_FLOW_ENV_FILE'] = str(root / '.env')
+        else:
+            env.pop('DEER_FLOW_ENV_FILE', None)
+            env['PYTHON_DOTENV_DISABLED'] = '1'
+        with child:
+            self.worker = subprocess.Popen([sys.executable, __file__, str(child.fileno())], env=env, cwd=root,
+                                           pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            self.options()
+        except Exception:
+            self.close()
+            raise
+
+    def _request(self, *args):
+        with self.lock:
+            try:
+                self.channel.send_bytes(json.dumps(args).encode())
+                if not self.channel.poll(30):
+                    self.worker.kill()
+                    raise RuntimeError('DeerFlow model broker timed out')
+                result = json.loads(self.channel.recv_bytes())
+            except (EOFError, OSError):
+                raise RuntimeError('DeerFlow model broker unavailable') from None
+        if result is None:
+            raise ValueError('DeerFlow model or configuration unavailable')
+        return result
+
+    def options(self):
+        return self._request('options')
+
+    def admit(self, root, model, address):
+        key, port = self._request('admit', str(root), model)
+        return {'BOT_NATIVE_URL': f'http://{address}:{port}/invoke', 'BOT_NATIVE_KEY': key}
+
+    def revoke(self, root):
+        if self.worker.poll() is not None:
+            return
+        try:
+            self._request('revoke', str(root))
+        except (RuntimeError, ValueError):
+            self.worker.kill()
+            self.worker.wait(timeout=5)
+
+    def close(self):
+        self.channel.close()
+        try:
+            self.worker.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.worker.kill()
+            self.worker.wait()
+
+
+def encode_answer(answer):
+    """Preserve termination signals for the unit's safety and length middlewares, not provider diagnostics."""
+    source = answer.response_metadata
+    metadata = {key: source[key] for key in ('finish_reason', 'stop_reason', 'model_name') if isinstance(source.get(key), str)}
+    details = source.get('incomplete_details')
+    if source.get('status') == 'incomplete' and isinstance(details, dict):
+        if details.get('reason') == 'content_filter':
+            metadata['finish_reason'] = 'content_filter'
+        elif details.get('reason') == 'max_output_tokens':
+            metadata.setdefault('finish_reason', 'length')
+    return answer.model_copy(update={'response_metadata': metadata}).model_dump_json().encode()
+
+
+class Handler(model_proxy.Handler):
+    def do_POST(self):
+        from langchain_core.messages import messages_from_dict
+
+        if self.path != '/invoke':
+            return self.reply(404, 'not found')
+        scheme, _, key = self.headers.get('Authorization', '').partition(' ')
+        unit = self.server.unit(key) if scheme == 'Bearer' else None
+        if not unit:
+            return self.reply(401, 'unknown boot')
+        if not unit.enter(self.connection):
+            return self.reply(429, 'too many model requests')
+        try:
+            try:
+                size = int(self.headers.get('Content-Length', ''))
+                if not 0 < size <= model_proxy.LIMIT:
+                    return self.reply(413, 'unsupported request size')
+                payload = json.loads(self.rfile.read(size))
+                if set(payload) != {'messages', 'tools', 'stop'}:
+                    return self.reply(400, 'unexpected model parameters')
+                messages = messages_from_dict(payload['messages'])
+                tools = payload['tools']
+                if not isinstance(tools, list) or any(tool.get('type') != 'function' for tool in tools):
+                    return self.reply(400, 'invalid tool schema')
+            except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+                return self.reply(400, 'bad request')
+            try:
+                with provider_boundary():
+                    model = unit.model.bind_tools(tools) if tools else unit.model
+                    answer = model.invoke(messages, stop=payload['stop'])
+                    body = encode_answer(answer)
+            except RuntimeError as error:
+                print('DeerFlow model invocation failed:', error, file=sys.stderr)
+                return self.reply(502, 'model provider error')
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        finally:
+            unit.leave(self.connection)
+
+
+class Broker(ThreadingHTTPServer):
+    def __init__(self):
+        super().__init__(('127.0.0.1', 0), Handler)
+        self.units = {}
+        self.lock = threading.Lock()
+
+    def unit(self, key):
+        with self.lock:
+            return self.units.get(key)
+
+    def revoke(self, root):
+        with self.lock:
+            ended = [self.units.pop(key) for key, unit in list(self.units.items()) if unit.root == root]
+        for unit in ended:
+            unit.end()
+
+    def handle_command(self, command, root=None, name=None):
+        from deerflow.config import get_app_config
+        from deerflow.models.factory import create_chat_model
+
+        if command == 'revoke':
+            self.revoke(root)
+            return True
+        config = get_app_config()
+        if config.authorization.enabled:
+            raise ValueError('single-user model catalog requires authorization disabled')
+        if command == 'options':
+            return [{'id': model.name, 'label': model.display_name or model.name} for model in config.models]
+        self.revoke(root)
+        if command != 'admit' or not any(model.name == name for model in config.models):
+            raise ValueError('unknown model')
+        unit = model_proxy.Unit(root)
+        unit.model = create_chat_model(name, app_config=config, attach_tracing=False)
+        key = secrets.token_hex(32)
+        with self.lock:
+            self.units[key] = unit
+        return key, self.server_port
+
+
+def serve(channel):
+    from dotenv import load_dotenv
+
+    if path := os.getenv('DEER_FLOW_ENV_FILE'):
+        load_dotenv(path, override=False)
+    os.environ.setdefault('DEER_FLOW_HOME', str(Path.cwd() / 'backend/.deer-flow'))
+    with channel, Broker() as broker:
+        threading.Thread(target=broker.serve_forever, daemon=True).start()
+        while True:
+            try:
+                command = json.loads(channel.recv_bytes())
+            except EOFError:
+                return
+            try:
+                with provider_boundary():
+                    result = broker.handle_command(*command)
+            except RuntimeError as error:
+                print('DeerFlow model configuration failed:', error, file=sys.stderr)
+                result = None
+            channel.send_bytes(json.dumps(result).encode())
+
+
+if __name__ == '__main__':
+    serve(Connection(int(sys.argv[1])))

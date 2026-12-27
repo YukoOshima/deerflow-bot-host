@@ -6,6 +6,7 @@ import secrets
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+from control import validate_policy
 from host import request_host
 
 
@@ -17,11 +18,7 @@ def profile(data):
     if 'policy' not in data:
         return [name, instructions]
     policy = data['policy']
-    if (not isinstance(policy, dict) or policy.keys() != {'avatar', 'model', 'skills', 'tools'}
-            or not all(isinstance(policy[key], str) for key in ('avatar', 'model'))
-            or not all(isinstance(policy[key], list) and all(isinstance(item, str) for item in policy[key])
-                       for key in ('skills', 'tools'))):
-        raise ValueError('invalid policy')
+    validate_policy(policy)
     return [name, instructions, policy]
 
 
@@ -54,7 +51,7 @@ class Desk(BaseHTTPRequestHandler):
         super().end_headers()
 
     def do_OPTIONS(self):
-        if (self.path not in ('/bots', '/options', '/create', '/update', '/delete', '/history', '/send') or not self.allow_api()
+        if (self.path not in ('/bots', '/options', '/create', '/update', '/delete', '/history', '/send', '/handoff', '/retry') or not self.allow_api()
                 or self.headers['Access-Control-Request-Method'] != 'POST'
                 or self.headers.get('Access-Control-Request-Headers', '').lower() != 'content-type'):
             return self.send_error(403)
@@ -116,6 +113,10 @@ class Desk(BaseHTTPRequestHandler):
                         command.extend(profile(data))
                 case '/history':
                     command = ['history', data['route']]
+                case '/retry':
+                    command = ['retry', data['bot'], data['route'], data['retry_token']]
+                case '/handoff':
+                    command = ['handoff', data['route'], data['id'], data['text'], data['bot'], data['display_name']]
                 case '/send':
                     command = ['web', data['route'], data['id'], data['text']]
                 case _:
@@ -137,6 +138,8 @@ class Desk(BaseHTTPRequestHandler):
                     continue
                 details = {} if deleting else row
                 catalog.append({'bot': row['bot'], 'route': row['route'], 'phase': row['phase'], 'deleting': deleting,
+                                **({'editable_blocked': True, 'retry_token': details['retry_token']}
+                                   if details.get('editable_blocked') else {}),
                                 'policy': details.get('policy'), 'display_name': details.get('display_name', ''),
                                 'instructions': details.get('instructions', '')})
             result = catalog

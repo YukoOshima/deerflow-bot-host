@@ -1,5 +1,6 @@
 """Exercise the local desk over HTTP with the host command boundary stubbed."""
 import argparse
+import base64
 import re
 import threading
 from http.server import HTTPServer
@@ -83,7 +84,8 @@ def test_workspace_policy_and_guarded_delete(api):
     request.return_value = options
     assert client.post('/options', json={}).json() == options
     request.assert_called_with(server.control, ['options'])
-    policy = {'avatar': 'owl', 'model': 'host', 'skills': ['translate'], 'tools': ['read_file']}
+    policy = {'avatar': 'owl', 'model': 'deerflow:custom', 'skills': ['translate', 'skill:market'],
+              'tools': ['read_file'], 'mcp': ['mcp_lookup']}
     profile = {'display_name': 'Reader', 'instructions': 'Read', 'policy': policy}
     request.side_effect = lambda path, command: {'bot': command[1], 'route': command[2]}
     created = client.post('/create', json=profile).json()
@@ -129,7 +131,7 @@ def test_policy_validation_and_stale_route(api):
 def test_only_profile_writes_allow_large_avatar_payloads(api):
     client, server, request = api
     client.headers['Origin'] = 'http://' + server.address
-    avatar = 'data:image/jpeg;base64,' + 'A' * 16384
+    avatar = 'data:image/jpeg;base64,' + base64.b64encode(b'\xff\xd8' + bytes(12284) + b'\xff\xd9').decode()
     policy = {'avatar': avatar, 'model': 'fixture', 'skills': [], 'tools': []}
     profile = {'display_name': 'Reader', 'instructions': '', 'policy': policy}
     assert client.post('/create', json=profile).status_code == 200
@@ -151,6 +153,11 @@ def test_local_desk_legacy_and_validation(api):
     assert command[:2] == ['register', 'heron'] and len(command) == 3
     assert client.post('/send', json={'route': command[2], 'id': '1', 'text': 'hello'}).status_code == 200
     request.assert_called_with(server.control, ['web', command[2], '1', 'hello'])
+    payload = {'route': command[2], 'bot': 'heron', 'display_name': '', 'id': '2', 'text': 'approved'}
+    assert client.post('/handoff', json=payload).status_code == 200
+    request.assert_called_with(server.control, ['handoff', command[2], '2', 'approved', 'heron', ''])
+    assert client.post('/retry', json={'bot': 'heron', 'route': command[2], 'retry_token': 'abc'}).status_code == 200
+    request.assert_called_with(server.control, ['retry', 'heron', command[2], 'abc'])
     assert client.post('/history', json={'route': command[2]}).status_code == 200
     request.assert_called_with(server.control, ['history', command[2]])
 
