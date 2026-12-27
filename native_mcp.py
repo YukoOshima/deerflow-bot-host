@@ -170,15 +170,19 @@ class MCP:
         self.lock = threading.Lock()
         self.grants = {}
         self.catalog = {}
+        self.incomplete = False
         self.server = None
         try:
             self.servers = servers(self.path)
         except MCP_ERRORS as error:
-            raise RuntimeError(f'MCP discovery failed ({type(error).__name__}); check approved servers and headers') from None
+            self.incomplete = True
+            self.servers = {}
+            print('MCP discovery failed:', type(error).__name__, flush=True)
         for server in self.servers.values():
             try:
                 self.catalog.update(asyncio.run(discover(server)))
             except MCP_ERRORS as error:
+                self.incomplete = True
                 print('MCP server not available:', server.name, type(error).__name__, flush=True)
         if self.catalog:
             self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -191,7 +195,7 @@ class MCP:
         try:
             current = servers(self.path)
         except MCP_ERRORS:
-            return []
+            raise ValueError('MCP catalog unavailable') from None
         return [{key: tool[key] for key in ('id', 'label', 'server')} for tool in self.catalog.values()
                 if self.servers[tool['server']] == current.get(tool['server'])]
 

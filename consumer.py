@@ -7,7 +7,7 @@ import time
 import httpx
 
 from runtime import checked
-from stream_events import hidden
+from stream_events import hidden, visible_text
 
 
 def turn_timeout():
@@ -23,12 +23,8 @@ def reply_text(messages):
         if message['type'] != 'ai' or any(hidden(fields) for fields in (
                 message, message.get('additional_kwargs', {}), message.get('response_metadata', {}))):
             continue
-        content = message.get('content')
-        if isinstance(content, list):
-            content = ''.join(block['text'] for block in content if isinstance(block, dict)
-                              and block.get('type') in ('text', 'output_text') and not hidden(block)
-                              and isinstance(block.get('text'), str))
-        if not isinstance(content, str) or not content.strip():
+        content = visible_text(message.get('content'))
+        if not content.strip():
             raise RuntimeError('missing visible text in Run-scoped response')
         return content
     raise RuntimeError('missing Run-scoped response')

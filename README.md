@@ -125,6 +125,12 @@ The pinned extension host's public start method does not expose stream modes. Th
 
 Set `BOT_TURN_TIMEOUT` on the host to bound a pending or running turn in seconds (default 1800, range 601–86400). This budget starts after import; it is separate from per-request timeouts. A timeout holds the queue, not an automatic fresh attempt. A transient idle stop failure gets one confirmation retry before the host blocks the unit.
 
+Shutdown uses a separate `BOT_SHUTDOWN_GRACE` (default 15 seconds, range 0–300), shared by all Bots. After that grace period the host interrupts unfinished consumers and stops their units. Runtime cleanup and stop confirmation can take additional time. An interrupted turn remains at the queue head with the original attempt and any imported Run ID; normal recovery applies on restart. A model timeout is not a reason to skip reconciliation.
+
+If both idle stop attempts fail, fix the runtime first. Use `bot status` to obtain the current `stop_token`, then run `bot confirm-stop <bot> <stop_token>`. This retries stop confirmation on the same unit without discarding its lease or issuing a new turn attempt. Mail can queue but cannot run until the stop succeeds. Check status again: each failed confirmation replaces the token. This command cannot retry a failed delivery or delete.
+
+Streaming previews and saved replies preserve the order of strings and visible text blocks in mixed model content. A catalog outage is reported in the `unavailable` list of the options response, distinct from a healthy but empty catalog. Restart the host after restoring an MCP server that failed initial discovery.
+
 ### Volume generation guard
 
 Rebuild the cloud image before upgrading. Host-managed launches now require a matching Gateway generation response. With the writer lock held, the launcher checks the registration ID and the last confirmed generation against the volume's `.generation` file, then atomically advances and syncs it before running Uvicorn. The host confirms the issued generation after sign-in. A crash between issue and confirmation can skip numbers. A missing marker is accepted only before the first confirmation (including first upgrade). A confirmed volume that loses its marker or falls behind stays blocked. Preserve the control database and volume together; do not reset the marker to bypass a failure. This local guard does not replace online permit redemption, independent storage fencing or manual reconciliation after host loss.

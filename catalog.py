@@ -29,9 +29,12 @@ class Catalog:
         for name, source in [('models', self.models), ('marketplace', self.skills), ('mcp', self.mcp)]:
             try:
                 result[name] = source.options()
+                if not getattr(source, 'incomplete', False):
+                    continue
             except (ValueError, RuntimeError, OSError) as error:
                 print(f'{name} catalog unavailable: {type(error).__name__}', flush=True)
                 result[name] = []
+            result.setdefault('unavailable', []).append(name)
         return result
 
     def resolve(self, policy):

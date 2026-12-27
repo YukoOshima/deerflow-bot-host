@@ -54,8 +54,14 @@ def test_options_isolate_unavailable_picker():
     catalog = Catalog.__new__(Catalog)
     catalog.models = catalog.mcp = Available()
     catalog.skills = Unavailable()
-    assert catalog.options() == {'models': [{'id': 'example'}], 'marketplace': [], 'mcp': [{'id': 'example'}]}
+    assert catalog.options() == {'models': [{'id': 'example'}], 'marketplace': [], 'mcp': [{'id': 'example'}],
+                                 'unavailable': ['marketplace']}
+    catalog.mcp = Available()
+    catalog.mcp.incomplete = True
+    assert catalog.options()['unavailable'] == ['marketplace', 'mcp']
+    assert catalog.options()['mcp'] == [{'id': 'example'}]
     catalog.mcp = Unavailable()
+    assert catalog.options()['unavailable'] == ['marketplace', 'mcp']
     assert catalog.resolve({'model': 'deerflow:example', 'skills': []}) == {}
     with pytest.raises(ValueError, match='bad catalog'):
         catalog.resolve({'model': 'deerflow:example', 'skills': [], 'mcp': ['example']})

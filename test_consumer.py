@@ -27,6 +27,12 @@ def run_job(monkeypatch, statuses, times, content):
     return consumer.deliver(job, watchdog=True), alarm
 
 
+@pytest.mark.parametrize('blocks', [['Hello world'], ['Hello ', {'type': 'text', 'text': 'world'}]])
+def test_string_items_preserve_reply_order(monkeypatch, blocks):
+    outcome, _ = run_job(monkeypatch, ['success'], [0, 0], blocks)
+    assert outcome == {'status': 'success', 'reply': 'Hello world'}
+
+
 def test_long_running_block_reply_reaches_receipt(tmp_path, monkeypatch):
     monkeypatch.delenv('BOT_TURN_TIMEOUT', raising=False)
     blocks = [{'type': 'thinking', 'text': 'private'}, {'type': 'text', 'text': 'visible '},
