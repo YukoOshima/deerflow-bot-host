@@ -30,10 +30,17 @@ def held(path, message):
         yield
 
 
-def read_ledger(root, bot):
-    """What control.db says about the Bot. `Control` would migrate the file and end boots, so it is not used here."""
+@contextmanager
+def open_ledger(root):
+    """Read control.db only. `Control` would migrate the file and end boots, so it is not used here."""
     with closing(sqlite3.connect(f'{(root / "control.db").as_uri()}?mode=ro', uri=True)) as connection:
         connection.row_factory = sqlite3.Row
+        yield connection
+
+
+def read_ledger(root, bot):
+    """What control.db says about the Bot."""
+    with open_ledger(root) as connection:
         row = connection.execute('''
             SELECT bots.deleting, bots.boot, bots.tail, bots.imported, bots.ack, generations.unit, issued, confirmed,
                 snapshots.unit AS stored_unit, bucket, endpoint, epoch, manifest, snapshots.tail AS stored_tail,
@@ -47,9 +54,13 @@ def read_ledger(root, bot):
 
 
 def ledger_blockers(row):
-    """The snapshot must hold everything that the Bot ever did. Mail that no boot has seen yet may wait."""
     if row['cloud']:
         return ['the Bot belongs to a cloud host']
+    return continuity_blockers(row)
+
+
+def continuity_blockers(row):
+    """The snapshot must hold everything that the Bot ever did. Mail that no boot has seen yet may wait."""
     if row['epoch'] is None or row['manifest'] is None:
         return ['no snapshot is recorded for the Bot']
     checks = {
@@ -74,9 +85,13 @@ def has_login(path):
 
 
 def local_blockers(volume):
+    existing = [f'{volume} exists; an existing unit is never replaced'] if os.path.lexists(volume) else []
+    return existing + host_file_blockers(volume)
+
+
+def host_file_blockers(volume):
     scratch = volume.with_suffix('.snapshot')
     checks = {
-        f'{volume} exists; an existing unit is never replaced': os.path.lexists(volume),
         'the host has no usable login for the account in the snapshot, so the next boot would fail': not has_login(volume.with_suffix('.login')),
         f'{scratch} is not a directory': os.path.lexists(scratch) and (scratch.is_symlink() or not scratch.is_dir()),
     }
@@ -115,8 +130,21 @@ def move_into_place(staged, volume):
 
 
 @contextmanager
-def examined(root, bot):
-    """Lock out every host and publisher, and yield the ledger row, the unit path, its storage and the reasons against a recovery."""
+def private_work(volume):
+    """A private temporary directory beside the unit. It is gone at the end, whatever the outcome."""
+    scratch = volume.with_suffix('.snapshot')
+    scratch.mkdir(mode=0o700, exist_ok=True)
+    try:
+        with tempfile.TemporaryDirectory(prefix='.unit-recovery-', dir=scratch) as work:
+            yield Path(work)
+    finally:
+        with suppress(OSError):
+            scratch.rmdir()
+
+
+@contextmanager
+def locked_unit(root, bot):
+    """Lock out every host and publisher, and yield the resolved state directory, the ledger row and the unit path."""
     root = Path(root).resolve(strict=True)
     if not (root / 'control.db').is_file():
         raise SnapshotRefused(f'no control ledger in {root}')
@@ -126,12 +154,19 @@ def examined(root, bot):
         if not volume.parent.is_dir():
             raise SnapshotRefused(f'{volume.parent} is missing, and the logins of the units with it')
         with held(volume.with_suffix('.lock'), 'another process holds the unit'):
-            blockers = ledger_blockers(row) + local_blockers(volume)
-            snapshots = None
-            if not blockers:
-                snapshots = Snapshots(row['bucket'], f'bots/{row["unit"]}/', row['endpoint'])
-                blockers = storage_blockers(snapshots, row)
-            yield row, volume, snapshots, blockers
+            yield root, row, volume
+
+
+@contextmanager
+def examined(root, bot):
+    """Yield the ledger row, the unit path, its storage and the reasons against a recovery, with the locks held."""
+    with locked_unit(root, bot) as (_state, row, volume):
+        blockers = ledger_blockers(row) + local_blockers(volume)
+        snapshots = None
+        if not blockers:
+            snapshots = Snapshots(row['bucket'], f'bots/{row["unit"]}/', row['endpoint'])
+            blockers = storage_blockers(snapshots, row)
+        yield row, volume, snapshots, blockers
 
 
 def inspect(root, bot):
@@ -149,17 +184,11 @@ def recover(root, bot, unit, epoch, writer_stopped):
             raise SnapshotRefused('; '.join(blockers))
         if (unit, epoch) != (row['unit'], row['epoch']):
             raise SnapshotRefused('that unit and epoch are not the recorded ones; inspect again')
-        scratch = volume.with_suffix('.snapshot')
-        scratch.mkdir(mode=0o700, exist_ok=True)
-        try:
-            with tempfile.TemporaryDirectory(prefix='.unit-recovery-', dir=scratch) as work:
-                _, staging = stage_unit(snapshots, unit, epoch, Path(work), json.loads(row['manifest']))
-                staged = staging / 'unit'
-                mark_generation(staged, unit, epoch)
-                move_into_place(staged, volume)
-        finally:
-            with suppress(OSError):
-                scratch.rmdir()
+        with private_work(volume) as work:
+            _, staging = stage_unit(snapshots, unit, epoch, work, json.loads(row['manifest']))
+            staged = staging / 'unit'
+            mark_generation(staged, unit, epoch)
+            move_into_place(staged, volume)
         return {'bot': bot, 'unit': unit, 'epoch': epoch, 'waiting': row['waiting'], 'recovered': str(volume)}
 
 

@@ -1,7 +1,8 @@
 """Inspect, stop or release one fenced cloud boot, or snapshot a stopped unit, by hand and while the host is stopped.
 
 `stop` asks the cluster for a graceful end and accepts only kubelet evidence. `release` records the operator's word
-that a named node cannot write any more. `snapshot` uploads the volume through a maintenance Pod, see SNAPSHOTS.md.
+that a named node cannot write any more. `snapshot` uploads the volume through a maintenance Pod. `verify-restore` checks,
+without a change, whether the recorded snapshot could stand in for a lost volume; it restores nothing. See SNAPSHOTS.md.
 None of them forces a delete, taints a node or touches a CSI finalizer.
 """
 import argparse
@@ -16,6 +17,7 @@ from pathlib import Path
 
 from cloud import BOOT_LABEL, Cluster
 from cloud_journal import UNSCHEDULED, WriterFence, attestation, stop_evidence
+from cloud_restore import verify_restore
 from cloud_snapshot import snapshot
 from control import Control
 
@@ -86,29 +88,33 @@ def main():
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--owner-mode', action='store_true', help='the state belongs to a host in owner mode')
     commands = parser.add_subparsers(dest='command', required=True)
-    parsers = {name: commands.add_parser(name) for name in ('inspect', 'stop', 'release', 'snapshot')}
+    parsers = {name: commands.add_parser(name) for name in ('inspect', 'stop', 'release', 'snapshot', 'verify-restore')}
     for command in parsers.values():
         command.add_argument('bot')
     parsers['release'].add_argument('--boot', required=True)
     parsers['release'].add_argument('--node', required=True, help=f'the node that inspect shows, or {UNSCHEDULED}')
     parsers['release'].add_argument('--writer-stopped', action='store_true')
-    parsers['snapshot'].add_argument('--unit', required=True, help='generation.unit that inspect shows')
-    parsers['snapshot'].add_argument('--epoch', type=int, required=True, help='generation.issued that inspect shows')
+    for name in ('snapshot', 'verify-restore'):
+        parsers[name].add_argument('--unit', required=True, help='generation.unit that inspect shows')
+        parsers[name].add_argument('--epoch', type=int, required=True, help='generation.issued that inspect shows')
     args = parser.parse_args()
-    if args.command == 'snapshot':
+    if args.command in ('snapshot', 'verify-restore'):
         for ending in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(ending, lambda number, frame: sys.exit(128 + number))
     try:
-        with stopped_host(args.root, args.bot, args.owner_mode) as unit:
-            match args.command:
-                case 'inspect':
-                    result = inspect(unit)
-                case 'stop':
-                    result = stop(unit)
-                case 'release':
-                    result = release(unit, args.boot, args.node, args.writer_stopped)
-                case 'snapshot':
-                    result = snapshot(unit, args.unit, args.epoch)
+        if args.command == 'verify-restore':
+            result = verify_restore(args.root, args.bot, args.unit, args.epoch, args.owner_mode)
+        else:
+            with stopped_host(args.root, args.bot, args.owner_mode) as unit:
+                match args.command:
+                    case 'inspect':
+                        result = inspect(unit)
+                    case 'stop':
+                        result = stop(unit)
+                    case 'release':
+                        result = release(unit, args.boot, args.node, args.writer_stopped)
+                    case 'snapshot':
+                        result = snapshot(unit, args.unit, args.epoch)
     except (OSError, RuntimeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
         sys.exit(f'cloud recovery: {error}')
     print(json.dumps(result, indent=2))
