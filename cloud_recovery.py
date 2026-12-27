@@ -1,11 +1,14 @@
-"""Inspect, stop or release one fenced cloud boot by hand, while its host is stopped.
+"""Inspect, stop or release one fenced cloud boot, or snapshot a stopped unit, by hand and while the host is stopped.
 
 `stop` asks the cluster for a graceful end and accepts only kubelet evidence. `release` records the operator's word
-that a named node cannot write any more. Neither forces a delete, taints a node or touches a CSI finalizer.
+that a named node cannot write any more. `snapshot` uploads the volume through a maintenance Pod, see SNAPSHOTS.md.
+None of them forces a delete, taints a node or touches a CSI finalizer.
 """
 import argparse
 import json
 import os
+import signal
+import sqlite3
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -13,6 +16,7 @@ from pathlib import Path
 
 from cloud import BOOT_LABEL, Cluster
 from cloud_journal import UNSCHEDULED, WriterFence, attestation, stop_evidence
+from cloud_snapshot import snapshot
 from control import Control
 
 
@@ -41,7 +45,7 @@ def inspect(unit):
                     'node': pod['spec'].get('nodeName'), 'phase': pod.get('status', {}).get('phase'),
                     'deleting': bool(pod['metadata'].get('deletionTimestamp')), 'evidence': stop_evidence(pod)}
     return {'unit': unit.unit, 'record': unit.journal.read(), 'pod': seen, 'secret': bool(unit._get('secrets')),
-            'volume': unit.volume, 'attached': unit.attachments()}
+            'volume': unit.volume, 'attached': unit.attachments(), 'generation': unit.store.generation(unit.root.name)}
 
 
 def stop(unit):
@@ -82,13 +86,18 @@ def main():
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--owner-mode', action='store_true', help='the state belongs to a host in owner mode')
     commands = parser.add_subparsers(dest='command', required=True)
-    for name in ('inspect', 'stop', 'release'):
-        command = commands.add_parser(name)
+    parsers = {name: commands.add_parser(name) for name in ('inspect', 'stop', 'release', 'snapshot')}
+    for command in parsers.values():
         command.add_argument('bot')
-    command.add_argument('--boot', required=True)
-    command.add_argument('--node', required=True, help=f'the node that inspect shows, or {UNSCHEDULED}')
-    command.add_argument('--writer-stopped', action='store_true')
+    parsers['release'].add_argument('--boot', required=True)
+    parsers['release'].add_argument('--node', required=True, help=f'the node that inspect shows, or {UNSCHEDULED}')
+    parsers['release'].add_argument('--writer-stopped', action='store_true')
+    parsers['snapshot'].add_argument('--unit', required=True, help='generation.unit that inspect shows')
+    parsers['snapshot'].add_argument('--epoch', type=int, required=True, help='generation.issued that inspect shows')
     args = parser.parse_args()
+    if args.command == 'snapshot':
+        for ending in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(ending, lambda number, frame: sys.exit(128 + number))
     try:
         with stopped_host(args.root, args.bot, args.owner_mode) as unit:
             match args.command:
@@ -98,7 +107,9 @@ def main():
                     result = stop(unit)
                 case 'release':
                     result = release(unit, args.boot, args.node, args.writer_stopped)
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                case 'snapshot':
+                    result = snapshot(unit, args.unit, args.epoch)
+    except (OSError, RuntimeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
         sys.exit(f'cloud recovery: {error}')
     print(json.dumps(result, indent=2))
 

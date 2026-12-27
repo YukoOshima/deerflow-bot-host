@@ -121,7 +121,7 @@ def test_release_has_the_runtime_and_nothing_else(repository, tmp_path):
 def test_release_has_every_optional_part_and_guide(repository, tmp_path):
     found = members(release.build(repository, tmp_path)['archive']).keys()
     assert {'owner.py', 'cloud.py', 'cloud_journal.py', 'cloud_recovery.py', 'cloud_acceptance.py', 'object_store.py',
-            'unit_snapshot.py', 'unit_recovery.py', 'im_bridge.py', 'im_core.py', 'im_feishu.py', 'im_telegram.py', 'requirements-im.txt'} <= found
+            'cloud_snapshot.py', 'unit_maintenance.py', 'unit_snapshot.py', 'unit_recovery.py', 'im_bridge.py', 'im_core.py', 'im_feishu.py', 'im_telegram.py', 'requirements-im.txt'} <= found
     guides = {name for name in found if name.endswith('.md')}
     assert {'README.md', 'DEPLOY.md', 'OWNER.md', 'IM.md', 'CLOUD.md'} <= guides
     for guide in guides - {'RESULTS.md'}:
@@ -134,6 +134,21 @@ def test_release_has_every_optional_part_and_guide(repository, tmp_path):
         release.build(repository, tmp_path, allow_dirty=True)
     (repository / 'LATER.md').write_text('')
     assert 'LATER.md' in members(release.build(repository, tmp_path, allow_dirty=True)['archive'])
+
+
+def test_the_cloud_image_holds_the_whole_maintenance_program(repository):
+    import cloud_snapshot
+
+    recipe = (repository / 'Dockerfile.cloud').read_text()
+    pending, needed = ['unit_maintenance.py'], set()
+    while pending:
+        name = pending.pop()
+        if name not in needed:
+            needed.add(name)
+            pending.extend(release.references(repository, name))
+    copied, = re.findall('COPY (.+) /maintenance/', recipe)
+    assert set(copied.split()) == needed and cloud_snapshot.PROGRAM == '/maintenance/unit_maintenance.py'
+    assert f'ENTRYPOINT ["{cloud_snapshot.PYTHON}"' in (repository / 'Dockerfile').read_text()
 
 
 def test_archive_is_reproducible(repository, tmp_path):

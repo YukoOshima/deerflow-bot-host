@@ -282,15 +282,19 @@ class KubernetesRuntime(ProcessRuntime):
         """Not on this disk: the volume of a cloud unit holds its marker, and only the launcher in the Pod can read it."""
         return False
 
-    def provision(self):
-        self.cluster.verify_namespace()
-        super().provision()
+    def _require_stopped(self):
+        """Refuse while an earlier boot is present or not proven stopped. A settled record ends here."""
         record = self.journal.read()
         if self._get('pods') or self._get('secrets') or (record and record['requested'] and not record['stopped']):
             raise WriterFence('earlier cloud boot still present or not proven stopped; '
                               'stop the host and use cloud_recovery.py')
         if record:
             self.journal.clear()
+
+    def provision(self):
+        self.cluster.verify_namespace()
+        super().provision()
+        self._require_stopped()
         if not self._get('persistentvolumeclaims'):
             if self.volume:
                 raise RuntimeError('registered cloud volume missing')
@@ -311,7 +315,7 @@ class KubernetesRuntime(ProcessRuntime):
         if not pod and allow_missing:
             return False
         if not pod or pod['metadata'].get('deletionTimestamp') or pod.get('status', {}).get('phase') in ('Failed', 'Succeeded'):
-            raise RuntimeError('Gateway Pod exited before the port-forward was ready')
+            raise RuntimeError('the Pod of this boot ended before its work was done')
         if node := pod['spec'].get('nodeName'):
             self.journal.update(node=node)
         return pod.get('status', {}).get('phase') == 'Running'
@@ -324,23 +328,37 @@ class KubernetesRuntime(ProcessRuntime):
             credentials.update(BOT_DISPLAY_NAME=env['BOT_DISPLAY_NAME'], BOT_INSTRUCTIONS=env['BOT_INSTRUCTIONS'])
         if 'BOT_POLICY' in env:
             credentials['BOT_POLICY'] = env['BOT_POLICY']
-        boot = self.journal.open()['boot']
+        self._open_boot(credentials, self._create_gateway)
+        self.forward_port = port
+        wait_for(self._running)
+        return self._forward(log)
+
+    def _open_boot(self, secret, create, boot=None):
+        """Record the boot on the host disk before the first request that can start a writer."""
+        boot = self.journal.open(boot)['boot']
         self.owns_boot = True
-        self._create('secrets', 'Secret', immutable=True, stringData=credentials)
+        self._create('secrets', 'Secret', immutable=True, stringData=secret)
         self.journal.update(requested=True)
         try:
-            pod = self._create_gateway(boot)
+            pod = create(boot)
         except Rejected:
             self.journal.update(requested=False)
             raise
         self.pod_uid = pod['metadata']['uid']
         self.journal.update(pod=self.pod_uid)
-        self.forward_port = port
-        wait_for(self._running)
-        return self._forward(log)
 
     def _create_gateway(self, boot):
-        """The finalizer keeps a deleted Pod readable until the host has seen how its containers ended."""
+        return self._create_pod(boot, 'BOOT_PERMIT', '1Gi', {
+            'name': 'gateway', 'args': ['127.0.0.1', '8001'],
+            'envFrom': [{'secretRef': {'name': self.name}}],
+            'env': [{'name': 'BOT_PERMIT_FILE', 'value': '/boot/BOOT_PERMIT'}],
+        })
+
+    def _create_pod(self, boot, permit, scratch, container):
+        """The one Pod that may mount the volume. `permit` is the key of the boot Secret that it finds in /boot.
+
+        The finalizer keeps a deleted Pod readable until the host has seen how its containers ended.
+        """
         metadata = {'name': self.name, 'labels': {**self.metadata['labels'], BOOT_LABEL: boot},
                     'finalizers': [STOP_FINALIZER]}
         return self._create('pods', 'Pod', metadata=metadata, spec={
@@ -349,9 +367,7 @@ class KubernetesRuntime(ProcessRuntime):
             'securityContext': {'runAsNonRoot': True, 'runAsUser': 10001, 'runAsGroup': 10001,
                                 'fsGroup': 10001, 'seccompProfile': {'type': 'RuntimeDefault'}},
             'containers': [{
-                'name': 'gateway', 'image': self.cluster.image, 'args': ['127.0.0.1', '8001'],
-                'envFrom': [{'secretRef': {'name': self.name}}],
-                'env': [{'name': 'BOT_PERMIT_FILE', 'value': '/boot/BOOT_PERMIT'}],
+                **container, 'image': self.cluster.image,
                 'resources': {'requests': {'cpu': '250m', 'memory': '512Mi'}, 'limits': {'cpu': '2', 'memory': '2Gi'}},
                 'securityContext': {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True,
                                     'capabilities': {'drop': ['ALL']}},
@@ -359,9 +375,9 @@ class KubernetesRuntime(ProcessRuntime):
                                  {'name': 'permit', 'mountPath': '/boot', 'readOnly': True}],
             }],
             'volumes': [{'name': 'data', 'persistentVolumeClaim': {'claimName': self.name}},
-                        {'name': 'tmp', 'emptyDir': {'sizeLimit': '1Gi'}},
+                        {'name': 'tmp', 'emptyDir': {'sizeLimit': scratch}},
                         {'name': 'permit', 'secret': {'secretName': self.name, 'defaultMode': 0o440,
-                                                      'items': [{'key': 'BOOT_PERMIT', 'path': 'BOOT_PERMIT'}]}}],
+                                                      'items': [{'key': permit, 'path': permit}]}}],
         })
 
     def _forward(self, log):

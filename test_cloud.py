@@ -1,9 +1,17 @@
 """Exercise the host and Kubernetes SDK with a local API endpoint and an isolated S3 store."""
+import fcntl
 import json
+import os
 import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from unittest.mock import Mock
 
 import httpx
@@ -12,6 +20,8 @@ import pytest
 import cloud
 import cloud_acceptance
 import cloud_recovery
+import cloud_snapshot
+import unit_snapshot
 from cloud_journal import (
     NEVER_SCHEDULED,
     TERMINATED,
@@ -22,7 +32,8 @@ from cloud_journal import (
 from control import Control
 from fixtures import until
 from host import Host, Pump
-from object_store import Snapshots
+from object_store import SnapshotConflict, Snapshots
+from unit_snapshot import SnapshotRefused, restore_unit
 
 
 class Api(BaseHTTPRequestHandler):
@@ -84,8 +95,7 @@ class Api(BaseHTTPRequestHandler):
                 'message': 'node has pod using PersistentVolumeClaim with the same name and ReadWriteOncePod access mode'}]}
             return
         pod['spec']['nodeName'] = 'node-a'
-        pod['status'] = {'phase': 'Running', 'containerStatuses': [
-            {'name': 'gateway', 'containerID': 'containerd://1', 'state': {'running': {}}}]}
+        pod['status'] = {'phase': 'Running', 'containerStatuses': container_statuses(pod, {'running': {}})}
         self.server.resources[attachment] = {
             'spec': {'nodeName': 'node-a', 'source': {'persistentVolumeName': 'pv-' + claim}}}
 
@@ -96,8 +106,8 @@ class Api(BaseHTTPRequestHandler):
         if current['kind'] == 'Pod':
             current['metadata']['deletionTimestamp'] = 'now'
             if self.server.kubelet and current['spec'].get('nodeName'):
-                current['status'] = {'phase': 'Succeeded', 'containerStatuses': [
-                    {'name': 'gateway', 'containerID': 'containerd://1', 'state': {'terminated': {'exitCode': 0}}}]}
+                ended = {'terminated': {'exitCode': self.server.end_containers()}}
+                current['status'] = {'phase': 'Succeeded', 'containerStatuses': container_statuses(current, ended)}
                 detach(self.server, current)
             self.collect(current)
             return self.reply(current)
@@ -129,6 +139,10 @@ class Api(BaseHTTPRequestHandler):
 COLLECTIONS = ('/pods', '/secrets', '/persistentvolumeclaims', '/volumeattachments', '/persistentvolumes')
 
 
+def container_statuses(pod, state):
+    return [{'name': container['name'], 'containerID': 'containerd://1', 'state': state} for container in pod['spec']['containers']]
+
+
 def detach(server, pod):
     claim = pod['spec']['volumes'][0]['persistentVolumeClaim']['claimName']
     server.resources.pop(f'{cloud.STORAGE_API}/volumeattachments/{claim}', None)
@@ -144,6 +158,7 @@ def cluster(monkeypatch):
     with HTTPServer(('127.0.0.1', 0), Api) as server:
         server.reclaim, server.posts = True, []
         server.kubelet, server.forced, server.conflicts = True, False, 0
+        server.end_containers = lambda: 0
         server.patches, server.rejects, server.forbidden = [], set(), set()
         server.resources = {'/api/v1/namespaces/sandbox': {'metadata': {'uid': 'cluster-a'}},
                             cloud.STORAGE_API + '/csidrivers/test': {'spec': {'attachRequired': True}}}
@@ -1517,3 +1532,442 @@ def test_cloud_delete_retries_storage_across_restart(cluster, tmp_path, monkeypa
             assert client.get_object(Bucket=storage.bucket, Key='bots/other/data')['Body'].read() == b'neighbor'
         finally:
             resumed.close()
+
+
+class MaintenanceNode:
+    """The node of the maintenance Pod: runs the real program of the Pod on a local directory in place of the volume."""
+
+    def __init__(self, cluster, root):
+        self.cluster, self.volume, self.scratch = cluster, root / 'volume', root / 'node-scratch'
+        self.permit, self.log = root / 'JOB', root / 'node.log'
+        self.scratch.mkdir()
+        self.process = None
+        self.forwards = []
+        self.exits = []
+        cluster.end_containers = self.end
+
+    def fill(self, unit, epoch):
+        (self.volume / 'db').mkdir(parents=True)
+        with closing(sqlite3.connect(self.volume / 'db/deerflow.db')) as connection:
+            connection.execute('CREATE TABLE runs(run_id TEXT)')
+            connection.execute("INSERT INTO runs VALUES('first')")
+            connection.commit()
+        files = {'.writer': '', '.generation': json.dumps({'unit': unit, 'issued': epoch, 'confirmed': epoch - 1}),
+                 'home/.jwt_secret': 'signing-value', 'home/users/owner/memory.json': '{"note": "cedar"}'}
+        for name, content in files.items():
+            path = self.volume / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+
+    def forward(self, unit, log):
+        """In place of `kubectl port-forward`: start the maintenance container once, then lead to its port."""
+        secret = self.cluster.resources[f'{unit.base}/secrets/{unit.name}']['stringData']
+        if 'JOB' not in secret:
+            return Mock(poll=Mock(return_value=None), wait=Mock(return_value=0))
+        if not self.process:
+            with socket.socket() as probe:
+                probe.bind(('127.0.0.1', 0))
+                self.port = probe.getsockname()[1]
+            pod = self.cluster.resources[pod_path(unit)]['spec']
+            self.permit.write_text(secret['JOB'])
+            command = pod['containers'][0]['command']
+            assert command[:4] == [cloud_snapshot.PYTHON, '-E', '-s', cloud_snapshot.PROGRAM]
+            assert command[4:] == ['/unit', '/tmp', '/boot/JOB', '8001']
+            program = Path(cloud_snapshot.__file__).with_name(Path(cloud_snapshot.PROGRAM).name)
+            with self.log.open('a') as output:
+                self.process = subprocess.Popen(
+                    [sys.executable, '-E', '-s', program, self.volume, self.scratch, self.permit, str(self.port)],
+                    env={'PATH': os.environ['PATH']}, stdout=output, stderr=output)
+        unit.forward_port = self.port
+        child = Mock(poll=Mock(return_value=None))
+        self.forwards.append(child)
+        return child
+
+    def end(self):
+        if not self.process:
+            return 0
+        if self.process.poll() is None:
+            self.process.terminate()
+        code = self.process.wait(timeout=20)
+        self.exits.append(code)
+        self.process = None
+        return code
+
+
+BUCKET = 'bot-snapshots'
+CREDENTIALS = {'AWS_ACCESS_KEY_ID': 'storage-key-id', 'AWS_SECRET_ACCESS_KEY': 'storage-key-value'}
+
+
+@pytest.fixture
+def slept(cluster, rehearsed, tmp_path, monkeypatch):
+    """A stopped host whose Bot answered one message, slept, and left its volume in the cluster."""
+    moto = pytest.importorskip('moto')
+    for key, value in {'AWS_DEFAULT_REGION': 'us-east-1', 'AWS_IGNORE_CONFIGURED_ENDPOINT_URLS': 'true',
+                       'BOT_SNAPSHOT_BUCKET': BUCKET}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr('idle_snapshot.SETTLE', 0)
+    monkeypatch.setattr(cloud_snapshot, 'POLL', .02)
+    wait_for = cloud.wait_for
+    monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=0))
+    state = tmp_path / 'state'
+    with moto.mock_aws():
+        for key, value in CREDENTIALS.items():
+            monkeypatch.setenv(key, value)
+        Snapshots(BUCKET, 'bots/').client.create_bucket(Bucket=BUCKET)
+        host = Host(state, 'kubernetes', idle=0, pump=RehearsedPump)
+        try:
+            host.execute('register', 'heron', 'chat')
+            host.execute('send', 'chat', '1', 'hello')
+            until(lambda: host.store.receipt('heron', 1)['reply'] and host.pumps['heron'].phase == 'stopped')
+            host.store.confirm_generation('heron', host.store.issue_generation('heron'))
+            unit = host.pumps['heron'].runtime.unit
+        finally:
+            host.close()
+        node = MaintenanceNode(cluster, tmp_path)
+        node.fill(unit, 1)
+        monkeypatch.setattr(cloud.KubernetesRuntime, '_forward', lambda runtime, log: node.forward(runtime, log))
+        cluster.posts.clear()
+        cluster.patches.clear()
+        try:
+            yield state, unit, node
+        finally:
+            node.end()
+
+
+def take(state, unit, epoch=1):
+    with cloud_recovery.stopped_host(state, 'heron') as runtime:
+        return cloud_snapshot.snapshot(runtime, unit, epoch)
+
+
+def stored():
+    return Snapshots(BUCKET, 'bots/').residue()
+
+
+def kinds(cluster):
+    return {path.split('/')[-2] for path in cluster.resources if 'bot-' in path}
+
+
+def test_a_maintenance_pod_snapshots_a_stopped_volume(cluster, slept, tmp_path, monkeypatch, capsys):
+    state, unit, node = slept
+    created = []
+    create_pod = cloud.KubernetesRuntime._create_pod
+
+    def observe(runtime, *arguments):
+        pod = create_pod(runtime, *arguments)
+        created.append(json.dumps(cluster.resources))
+        assert runtime.journal.read()['requested'] and runtime.boot_summary()['boot'].startswith('maintenance-')
+        with pytest.raises(BlockingIOError):
+            Host(state, 'kubernetes')
+        return pod
+
+    neighbour = Snapshots(BUCKET, 'bots/neighbour/')
+    neighbour.client.put_object(Bucket=BUCKET, Key=neighbour.prefix + 'kept', Body=b'kept')
+    monkeypatch.setattr(cloud_recovery.signal, 'signal', Mock())
+    monkeypatch.setattr('sys.argv', ['cloud_recovery.py', '--root', str(state), 'inspect', 'heron'])
+    cloud_recovery.main()
+    seen = json.loads(capsys.readouterr().out)['generation']
+    monkeypatch.setattr('sys.argv', ['cloud_recovery.py', '--root', str(state), 'snapshot', 'heron',
+                                     '--unit', seen['unit'], '--epoch', str(seen['issued'])])
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud.KubernetesRuntime, '_create_pod', observe)
+        cloud_recovery.main()
+    output = capsys.readouterr().out
+    result = json.loads(output)
+    assert (result['unit'], result['epoch'], result['recorded']) == (unit, 1, True)
+    assert node.exits == [128 + signal.SIGTERM] and kinds(cluster) == {'persistentvolumeclaims', 'persistentvolumes'}
+    assert not (state / 'units/heron.boot').exists() and not (state / 'units/heron.snapshot').exists()
+    assert not list(node.scratch.iterdir()) and (node.volume / '.writer').read_text() == ''
+
+    resources, = created
+    token = json.loads(node.permit.read_text())['token']
+    assert token in resources and token not in output + (state / 'units/heron.log').read_text() + node.log.read_text()
+    for value in (*CREDENTIALS.values(), BUCKET, 'AWS_'):
+        assert value not in resources and value not in output
+    pod = next(item for path, item in json.loads(resources).items() if '/pods/' in path)
+    assert pod['metadata']['finalizers'] == [cloud.STOP_FINALIZER] and not pod['spec']['automountServiceAccountToken']
+    assert not {'env', 'envFrom'} & set(pod['spec']['containers'][0])
+
+    storage = Snapshots(BUCKET, f'bots/{unit}/')
+    assert restore_unit(storage, unit, 1, tmp_path / 'restored') == result['manifest'] == storage.published(1)
+    assert (tmp_path / 'restored/unit/home/users/owner/memory.json').read_text() == '{"note": "cedar"}'
+    assert not (tmp_path / 'restored/unit/home/.jwt_secret').exists()
+    assert {entry.split('/')[1] for entry in stored()} == {unit, 'neighbour'}
+    assert take(state, unit)['manifest'] == result['manifest']
+    host = Host(state, 'kubernetes', idle=60, pump=RehearsedPump)
+    try:
+        assert host.execute('status')[0]['snapshot'] == {'state': None, 'epoch': 1}
+        host.execute('send', 'chat', '2', 'second')
+        until(lambda: host.store.receipt('heron', 2)['reply'])
+        host.execute('delete', 'heron')
+        until(lambda: not host.store.catalog())
+    finally:
+        host.close()
+    assert stored() == ['object:bots/neighbour/kept']
+
+
+def edit(state, *statements):
+    with closing(sqlite3.connect(state / 'control.db')) as connection:
+        for statement in statements:
+            connection.execute(statement)
+        connection.commit()
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('unit', 'not the recorded ones'), ('epoch', 'not the recorded ones'), ('never booted', 'no volume with a boot'),
+    ('no volume', 'no volume with a boot'), ('waiting mail', 'unanswered messages'), ('failed boot', 'unconfirmed last boot'),
+    ('deleting', 'being deleted'), ('due alarm', 'due alarm'), ('namespace', 'namespace replaced|cloud target differs'),
+    ('other volume', 'volume identity changed'), ('no claim', 'claim unavailable'), ('attached', 'unconfirmed'),
+    ('driver', 'require attachment'), ('open record', 'not proven stopped'), ('foreign pod', 'still present'),
+    ('left secret', 'still present'), ('no bucket', 'cannot read the snapshot manifest'),
+])
+def test_a_snapshot_is_refused_before_any_pod_is_requested(cluster, slept, case, reason):
+    state, unit, node = slept
+    base, name, volume = '/api/v1/namespaces/sandbox', 'bot-' + unit, 'pv-bot-' + unit
+    given, epoch = ('b2' * 16 if case == 'unit' else unit), (2 if case in ('epoch', 'failed boot') else 1)
+    statement = {
+        'never booted': 'DELETE FROM generations', 'no volume': 'UPDATE cloud_units SET volume=NULL',
+        'waiting mail': 'UPDATE bots SET tail=tail+1', 'failed boot': 'UPDATE generations SET issued=issued+1',
+        'deleting': 'UPDATE bots SET deleting=1', 'due alarm': "INSERT INTO alarms VALUES('heron','one',1,'wake')",
+        'other volume': "UPDATE cloud_units SET volume='pv-other'",
+    }.get(case)
+    if statement:
+        edit(state, statement)
+    record = {'unit': unit, 'boot': 'one', 'volume': volume, 'requested': True, 'pod': None, 'node': None, 'stopped': None}
+    match case:
+        case 'namespace':
+            cluster.resources[base]['metadata']['uid'] = 'another'
+        case 'no claim':
+            cluster.resources.pop(f'{base}/persistentvolumeclaims/{name}')
+        case 'attached':
+            cluster.resources[ATTACHMENTS + '/other'] = {
+                'spec': {'nodeName': 'node-b', 'source': {'persistentVolumeName': volume}}}
+        case 'driver':
+            cluster.resources[cloud.STORAGE_API + '/csidrivers/test']['spec']['attachRequired'] = False
+        case 'open record':
+            (state / 'units/heron.boot').write_text(json.dumps(record))
+        case 'foreign pod' | 'left secret':
+            kind = 'pods' if case == 'foreign pod' else 'secrets'
+            cluster.resources[f'{base}/{kind}/{name}'] = {
+                'metadata': {'name': name, 'uid': 'one', 'resourceVersion': '1', 'labels': {'deerflow.io/unit': unit}}, 'spec': {}}
+        case 'no bucket':
+            Snapshots(BUCKET, 'bots/').client.delete_bucket(Bucket=BUCKET)
+    before = json.dumps(cluster.resources)
+    with pytest.raises((RuntimeError, ValueError), match=reason):
+        take(state, given, epoch)
+    assert cluster.posts == cluster.patches == [] and json.dumps(cluster.resources) == before and not node.forwards
+    assert (state / 'units/heron.boot').exists() is (case == 'open record')
+    assert case == 'no bucket' or stored() == []
+
+
+def test_a_unit_without_a_recorded_bucket_is_refused(cluster, booted):
+    booted.store.confirm_generation('heron', booted.store.issue_generation('heron'))
+    booted.pause()
+    cluster.posts.clear()
+    with pytest.raises(SnapshotRefused, match='no recorded bucket'):
+        cloud_snapshot.snapshot(booted, booted.unit, 1)
+    assert cluster.posts == []
+
+
+def test_a_running_host_refuses_the_snapshot(cluster, slept):
+    state, unit, _node = slept
+    host = Host(state, 'kubernetes')
+    try:
+        with pytest.raises(BlockingIOError):
+            take(state, unit)
+    finally:
+        host.close()
+    assert cluster.posts == []
+
+
+@pytest.mark.parametrize('case,reason', [('epoch', 'another unit or epoch'), ('writer', 'in use'), ('file', 'notes.txt')])
+def test_a_refusal_in_the_pod_reaches_the_operator_and_ends_the_pod(cluster, slept, case, reason):
+    state, unit, node = slept
+    held = (node.volume / '.writer').open('a')
+    if case == 'epoch':
+        (node.volume / '.generation').write_text(json.dumps({'unit': unit, 'issued': 3, 'confirmed': 2}))
+    elif case == 'file':
+        (node.volume / 'notes.txt').write_text('unsupported')
+    else:
+        fcntl.flock(held, fcntl.LOCK_EX)
+    with held, pytest.raises(SnapshotRefused, match=reason):
+        take(state, unit)
+    assert node.exits and stored() == [] and 'pods' not in kinds(cluster) and not (state / 'units/heron.boot').exists()
+
+
+def abandon(state, unit, monkeypatch):
+    """End as `kill -9` would: nothing after the archive arrived runs, so the Pod and its record stay."""
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud.KubernetesRuntime, '_evict', Mock(side_effect=RuntimeError('killed')))
+        with pytest.raises(WriterFence, match='not proven stopped'):
+            take(state, unit)
+
+
+@pytest.mark.parametrize('action', ['wake', 'delete', 'stop'])
+def test_an_abandoned_maintenance_pod_fences_the_unit(cluster, slept, monkeypatch, action):
+    state, unit, node = slept
+    abandon(state, unit, monkeypatch)
+    assert node.process.poll() is None and stored() == []
+    record = json.loads((state / 'units/heron.boot').read_text())
+    cluster.posts.clear()
+    if action == 'stop':
+        with pytest.raises(WriterFence, match='not proven stopped'):
+            take(state, unit)
+        with cloud_recovery.stopped_host(state, 'heron') as runtime:
+            assert cloud_recovery.stop(runtime)['record'] is None
+        assert node.exits and take(state, unit)['recorded']
+        return
+    cluster.kubelet = False
+    host = Host(state, 'kubernetes', idle=60, pump=RehearsedPump)
+    try:
+        if action == 'wake':
+            host.execute('send', 'chat', '2', 'second')
+            row = blocked(host)
+            assert 'cloud_recovery.py' in row['error'] and row['cloud_boot']['boot'] == record['boot']
+        else:
+            host.execute('delete', 'heron')
+            until(lambda: 'delete incomplete' in (host.pumps['heron'].error or ''))
+            assert 'persistentvolumeclaims' in kinds(cluster) and node.process.poll() is None
+            pod = cluster.resources[next(path for path in cluster.resources if '/pods/' in path)]
+            pod['status']['containerStatuses'] = container_statuses(pod, {'terminated': {'exitCode': node.end()}})
+            detach(cluster, pod)
+            cluster.kubelet = True
+            host.execute('delete', 'heron')
+            until(lambda: not host.store.catalog())
+            assert kinds(cluster) == set()
+        assert cluster.posts == []
+    finally:
+        host.close()
+
+
+def test_a_silent_node_keeps_the_fence_and_uploads_nothing(cluster, slept):
+    state, unit, _node = slept
+    cluster.kubelet = False
+    with pytest.raises(WriterFence, match='nothing was uploaded.*unconfirmed'):
+        take(state, unit)
+    record = json.loads((state / 'units/heron.boot').read_text())
+    assert record['requested'] and record['node'] == 'node-a' and record['stopped'] is None
+    assert cluster.patches == [] and stored() == [] and not (state / 'units/heron.snapshot').exists()
+
+
+@pytest.mark.parametrize('kind,fenced', [('Secret', False), ('Pod', False), ('lost answer', True)])
+def test_a_refused_pod_leaves_no_fence_and_a_lost_answer_does(cluster, slept, monkeypatch, kind, fenced):
+    state, unit, _node = slept
+    if fenced:
+        monkeypatch.setattr(cloud_snapshot, '_create_maintenance', Mock(side_effect=RuntimeError('request failed')))
+    cluster.rejects = {kind}
+    with pytest.raises(RuntimeError, match='request failed' if fenced else '403'):
+        take(state, unit)
+    assert (state / 'units/heron.boot').exists() is fenced and stored() == []
+
+
+def test_a_signal_during_the_transfer_ends_the_pod(cluster, slept, monkeypatch):
+    state, unit, node = slept
+    monkeypatch.setattr(cloud_snapshot.Tunnel, '_receive', Mock(side_effect=SystemExit(143)))
+    with pytest.raises(SystemExit):
+        take(state, unit)
+    assert node.exits and 'pods' not in kinds(cluster) and stored() == []
+    assert not (state / 'units/heron.boot').exists() and not (state / 'units/heron.snapshot').exists()
+
+
+def test_a_lost_port_forward_and_a_damaged_transfer_are_repeated(cluster, slept, monkeypatch):
+    state, unit, node = slept
+    receive, outcomes = cloud_snapshot.Tunnel._receive, ['lost', 'damaged', 'intact']
+    refusals = [httpx.ConnectError('not listening yet')] * 5
+
+    def slow_start(get):
+        def answer(url):
+            if refusals:
+                raise refusals.pop()
+            return get(url)
+        return answer
+
+    def unreliable(tunnel, target, size):
+        outcome = outcomes.pop(0)
+        if outcome == 'lost':
+            tunnel.child.poll.return_value = 1
+            tunnel.client.get = slow_start(tunnel.client.get)
+            raise httpx.ReadError('lost')
+        digest = receive(tunnel, target, size)
+        return digest if outcome == 'intact' else 'damaged'
+
+    monkeypatch.setattr(cloud_snapshot.Tunnel, '_receive', unreliable)
+    assert take(state, unit)['recorded'] and outcomes == refusals == [] and len(node.forwards) == 2
+
+
+def test_a_port_forward_that_never_works_ends_the_pod(cluster, slept, monkeypatch):
+    state, unit, _ = slept
+    broken = Mock(poll=Mock(return_value=1))
+    monkeypatch.setattr(cloud_snapshot, 'SILENCE', .2)
+    monkeypatch.setattr(cloud.KubernetesRuntime, '_forward', lambda runtime, log: broken)
+    with pytest.raises(cloud.Unconfirmed, match='no answer over the port-forward'):
+        take(state, unit)
+    assert 'pods' not in kinds(cluster) and not (state / 'units/heron.boot').exists() and stored() == []
+
+
+def test_the_pod_answers_only_the_holder_of_the_token(cluster, slept, monkeypatch):
+    state, unit, node = slept
+    receive, codes = cloud_snapshot.Tunnel._receive, []
+
+    def probe(tunnel, target, size):
+        for headers in ({}, {'Authorization': 'Bearer wrong'}):
+            for path in ('/status', '/archive'):
+                codes.append(httpx.get(f'http://127.0.0.1:{node.port}{path}', headers=headers, trust_env=False).status_code)
+        return receive(tunnel, target, size)
+
+    monkeypatch.setattr(cloud_snapshot.Tunnel, '_receive', probe)
+    take(state, unit)
+    assert codes == [401] * 4
+
+
+@pytest.mark.parametrize('damage', ['other epoch', 'text', 'padding'])
+def test_an_archive_that_would_not_restore_is_never_uploaded(cluster, slept, monkeypatch, damage):
+    state, unit, node = slept
+    fetch = cloud_snapshot.Tunnel.fetch
+
+    def replaced(tunnel, target):
+        fetch(tunnel, target)
+        raw = target.read_bytes()
+        target.write_bytes({'other epoch': raw.replace(b'"epoch":1', b'"epoch":2'), 'text': b'not an archive' * 100,
+                            'padding': raw[:-1] + b'x'}[damage])
+
+    monkeypatch.setattr(cloud_snapshot.Tunnel, 'fetch', replaced)
+    with pytest.raises(SnapshotRefused, match='invalid unit archive'):
+        take(state, unit)
+    assert stored() == [] and node.exits and not (state / 'units/heron.snapshot').exists()
+
+
+def test_a_failed_upload_can_be_repeated_and_a_changed_volume_conflicts(cluster, slept, monkeypatch):
+    state, unit, node = slept
+    with monkeypatch.context() as patch:
+        patch.setattr(Snapshots, '_commit', Mock(side_effect=RuntimeError('cannot confirm the snapshot manifest')))
+        with pytest.raises(RuntimeError, match='cannot confirm'):
+            take(state, unit)
+    assert not (state / 'units/heron.boot').exists() and 'pods' not in kinds(cluster)
+    assert take(state, unit)['recorded']
+    (node.volume / 'home/users/owner/memory.json').write_text('{"note": "changed"}')
+    with pytest.raises(SnapshotConflict):
+        take(state, unit)
+
+
+def test_an_alarm_that_comes_due_meanwhile_leaves_the_snapshot_unrecorded(cluster, slept, monkeypatch):
+    state, unit, _node = slept
+    check = cloud_snapshot.check_archive
+
+    def late(*arguments):
+        check(*arguments)
+        edit(state, "INSERT INTO alarms VALUES('heron','one',1,'wake')")
+
+    monkeypatch.setattr(cloud_snapshot, 'check_archive', late)
+    result = take(state, unit)
+    assert result['recorded'] is False and Snapshots(BUCKET, f'bots/{unit}/').published(1) == result['manifest']
+
+
+def test_the_archive_check_unpacks_nothing_but_the_database(tmp_path, monkeypatch):
+    node = MaintenanceNode(Mock(), tmp_path)
+    unit = 'a1' * 16
+    node.fill(unit, 1)
+    created = Mock(wraps=unit_snapshot._create)
+    with unit_snapshot.archived_unit(node.volume, unit, 1, node.scratch) as archive:
+        monkeypatch.setattr(unit_snapshot, '_create', created)
+        unit_snapshot.check_archive(archive, unit, 1, tmp_path)
+    assert [call.args[0].name for call in created.call_args_list] == ['deerflow.db']
