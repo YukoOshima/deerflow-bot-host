@@ -328,10 +328,13 @@ class Pump(threading.Thread):
         return True
 
     def take_snapshot(self):
-        """Back up the stopped unit. Mail, a delete, a shutdown and a revoked owner end the publication."""
-        self.snapshot = 'publishing'
+        """Back up the stopped unit. Mail, a delete, a shutdown and a revoked owner end the wait and the publication."""
+        def admitted():
+            self.snapshot = 'publishing'
+
+        self.snapshot = 'queued'
         self.snapshot = self.snapshots.take(self.bot, self.runtime, self.drained,
-                                            lambda: self.shutdown.is_set() or self.revoked.is_set())
+                                            lambda: self.shutdown.is_set() or self.revoked.is_set(), admitted)
 
     def loop(self):
         last = time.monotonic()
@@ -411,6 +414,7 @@ class Host:
         if not 0 <= self.shutdown_grace <= 300:
             raise ValueError('BOT_SHUTDOWN_GRACE must be between 0 and 300 seconds')
         target = idle_snapshot.configured(self.backend)
+        publishers = idle_snapshot.publisher_limit() if target else None
         # Before the first pump: all units share these, and bad settings must stop the host.
         proxy = model_proxy.shared()
         self.model = proxy.model if proxy else None
@@ -436,7 +440,7 @@ class Host:
             raise
         self.sentinel = sentinel.Sentinel(self.store)
         self.owners = owner.Owners(gateway, self.store) if gateway else None
-        self.snapshots = idle_snapshot.IdleSnapshots(self.store, target) if target else None
+        self.snapshots = idle_snapshot.IdleSnapshots(self.store, target, publishers) if target else None
         self.sweeper = idle_snapshot.RetiredSweeper(self.store)
         self.pumps = {}
         self.tick()

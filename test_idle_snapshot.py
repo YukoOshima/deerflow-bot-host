@@ -151,7 +151,7 @@ class Bridge:
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
     for name in ('BOT_MODEL_API_KEY', 'BOT_MODEL_BASE_URL', 'BOT_MODEL', 'BOT_DEERFLOW_ROOT',
-                 'BOT_SNAPSHOT_ON_IDLE', 'BOT_SNAPSHOT_BUCKET', 'BOT_SNAPSHOT_ENDPOINT'):
+                 'BOT_SNAPSHOT_ON_IDLE', 'BOT_SNAPSHOT_BUCKET', 'BOT_SNAPSHOT_ENDPOINT', 'BOT_SNAPSHOT_PUBLISHERS'):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(model_proxy, '_shared', None)
     monkeypatch.setattr(cells, '_shared', None)
@@ -227,6 +227,8 @@ def restored_epochs(service, epoch, destination):
     ('process', {'BOT_SNAPSHOT_BUCKET': ' '}, 'requires BOT_SNAPSHOT_BUCKET'),
     ('process', {'BOT_SNAPSHOT_BUCKET': 'one/two'}, 'invalid snapshot bucket'),
     ('process', {'BOT_SNAPSHOT_ENDPOINT': 'http://example.com'}, 'expected HTTPS'),
+    *(('process', {'BOT_SNAPSHOT_PUBLISHERS': value}, 'whole number from 1 to 16')
+      for value in ('0', '17', '-1', '+2', ' 2', '2\n', '1.5', '1_0', '٢', 'many')),
 ])
 def test_unsupported_settings_stop_the_host_before_it_opens_its_state(tmp_path, monkeypatch, backend, settings, message):
     for name, value in {'BOT_SNAPSHOT_ON_IDLE': '1', 'BOT_SNAPSHOT_BUCKET': BUCKET, **settings}.items():
@@ -244,10 +246,18 @@ def test_a_missing_client_library_stops_the_host(tmp_path, monkeypatch):
         Host(tmp_path)
 
 
+@pytest.mark.parametrize(('value', 'limit'), [(None, 2), ('', 2), ('1', 1), ('16', 16)])
+def test_the_publisher_limit_has_a_default_and_a_range(monkeypatch, value, limit):
+    if value is not None:
+        monkeypatch.setenv('BOT_SNAPSHOT_PUBLISHERS', value)
+    assert idle_snapshot.publisher_limit() == limit
+
+
 @pytest.mark.parametrize('choice', [None, '', '0'])
 def test_a_bucket_alone_changes_nothing(tmp_path, monkeypatch, bridge, choice):
     monkeypatch.setenv('BOT_SNAPSHOT_BUCKET', BUCKET)
     monkeypatch.setenv('BOT_SNAPSHOT_ENDPOINT', bridge.url)
+    monkeypatch.setenv('BOT_SNAPSHOT_PUBLISHERS', 'many')
     if choice is not None:
         monkeypatch.setenv('BOT_SNAPSHOT_ON_IDLE', choice)
     service = Host(tmp_path / 'state', Unit, idle=0, pump=Answers)
@@ -430,6 +440,170 @@ def test_the_record_compares_every_part_of_the_plan(tmp_path):
         store.close()
 
 
+@pytest.fixture
+def published(monkeypatch):
+    """The Bots that got a place, in order, and the highest number of publications at the same time."""
+    publish, guard = idle_snapshot.IdleSnapshots._publish, threading.Lock()
+    record = {'order': [], 'running': 0, 'peak': 0}
+
+    def observe(self, runtime, plan, cancelled):
+        with guard:
+            record['order'].append(runtime.root.name)
+            record['running'] += 1
+            record['peak'] = max(record['peak'], record['running'])
+        try:
+            return publish(self, runtime, plan, cancelled)
+        finally:
+            with guard:
+                record['running'] -= 1
+
+    monkeypatch.setattr(idle_snapshot.IdleSnapshots, '_publish', observe)
+    return record
+
+
+@pytest.fixture
+def single(enabled, monkeypatch, published, request):
+    """A host with one publisher."""
+    monkeypatch.setenv('BOT_SNAPSHOT_PUBLISHERS', '1')
+    return request.getfixturevalue('service')
+
+
+def join_line(service, bot):
+    service.execute('register', bot, 'to-' + bot)
+    service.execute('send', 'to-' + bot, '1', 'hi')
+    settled(service, 'queued', None, bot)
+
+
+def test_idle_bots_share_two_publishers_by_default(service, bridge, published):
+    release, held = threading.Event(), []
+    bridge.releases.append(release)
+
+    def gate(method, path):
+        if method == 'PUT' and '/payload-' in path:
+            held.append(path)
+            release.wait(20)
+
+    bridge.gate = gate
+    bots = ['crane', 'robin', 'stork', 'swift']
+    for bot in bots:
+        service.execute('register', bot, 'to-' + bot)
+        service.execute('send', 'to-' + bot, '1', 'hi')
+    until(lambda: len(held) == 2 and sorted(snapshot(service, bot)['state'] or '' for bot in bots)
+          == ['publishing', 'publishing', 'queued', 'queued'])
+    time.sleep(.5)
+    assert len(held) == 2 and published['running'] == 2
+    release.set()
+    for bot in bots:
+        settled(service, 'stored', 1, bot)
+    assert published['peak'] == 2 and sorted(published['order']) == bots and not service.snapshots.line.tickets
+
+
+def test_a_queued_bot_holds_no_lock_and_leaves_no_trace(single, bridge, published):
+    arrived, release = bridge.hold()
+    send(single, 1)
+    assert arrived.wait(15)
+    join_line(single, 'crane')
+    pump = single.pumps['crane']
+    unit = pump.runtime
+    exclusive(unit.root / '.writer').close()
+    exclusive(unit.root.with_suffix('.lock')).close()
+    assert pump.phase == 'stopped' and unit.lease is None and not unit.scratch.exists()
+    assert single.store.snapshot('crane') is None and published['order'] == ['heron']
+    single.execute('alarm', 'crane', 'tomorrow', '86400', 'recall')
+    release.set()
+    settled(single, 'stored', 1, 'crane')
+    assert single.store.db.execute("SELECT alarm_rev FROM snapshots WHERE bot='crane'").fetchone()[0] == 1
+    assert published == {'order': ['heron', 'crane'], 'running': 0, 'peak': 1} and unit.boots == 1
+
+
+def test_a_plan_is_made_at_admission(single, bridge, published):
+    arrived, release = bridge.hold()
+    send(single, 1)
+    assert arrived.wait(15)
+    join_line(single, 'crane')
+    single.store.issue_generation('crane')
+    release.set()
+    settled(single, 'superseded', None, 'crane')
+    assert published['order'] == ['heron'] and single.store.snapshot('crane') is None
+
+
+@pytest.mark.parametrize('reason', ['mail', 'alarm', 'delete', 'owner'])
+def test_a_bot_leaves_the_line_at_once_and_the_next_one_moves_up(single, bridge, published, monkeypatch, reason):
+    monkeypatch.setattr(owner, 'INTERVAL', .1)
+    monkeypatch.setattr(host, 'HELD_RETRY', .05)
+    monkeypatch.setattr(host, 'REVOKE_GRACE', .1)
+    arrived, release = bridge.hold()
+    send(single, 1)
+    assert arrived.wait(15)
+    refusals = []
+    single.execute('register', 'crane', 'to-crane')
+    pump = single.pumps['crane']
+    pump.refusal = lambda: refusals[0] if refusals else None
+    single.execute('send', 'to-crane', '1', 'hi')
+    settled(single, 'queued', None, 'crane')
+    join_line(single, 'robin')
+    started = time.monotonic()
+    if reason == 'mail':
+        single.execute('send', 'to-crane', '2', 'hi')
+        until(lambda: single.store.receipt('crane', 2)['reply'])
+    elif reason == 'alarm':
+        single.execute('alarm', 'crane', 'wake', '0', 'recall')
+        until(lambda: single.tick() or single.store.receipt('crane', 2)['reply'])
+    elif reason == 'delete':
+        single.execute('delete', 'crane')
+        until(lambda: 'crane' not in [row['bot'] for row in single.store.catalog()])
+        assert single.store.retired_snapshots() == []
+    else:
+        refusals.append('revoked')
+        settled(single, 'interrupted', None, 'crane')
+        until(lambda: pump.watch is None and not pump.revoked.is_set())
+        assert pump.held == 'revoked' and pump.is_alive()
+    assert time.monotonic() - started < 5
+    assert snapshot(single)['state'] == 'publishing' and published['order'] == ['heron']
+    returns = reason in ('mail', 'alarm')
+    if returns:
+        settled(single, 'queued', None, 'crane')
+    release.set()
+    settled(single, 'stored', 1, 'robin')
+    if returns:
+        settled(single, 'stored', 2, 'crane')
+    assert published['order'] == ['heron', 'robin', *(['crane'] if returns else [])] and published['peak'] == 1
+
+
+def test_a_failed_publication_gives_its_place_to_the_next_bot(single, bridge, published):
+    arrived, release = threading.Event(), threading.Event()
+    bridge.releases.append(release)
+
+    def gate(method, path):
+        if not arrived.is_set():
+            arrived.set()
+            release.wait(20)
+            return 403
+
+    bridge.gate = gate
+    send(single, 1)
+    assert arrived.wait(15)
+    join_line(single, 'crane')
+    release.set()
+    settled(single, 'failed', None)
+    settled(single, 'stored', 1, 'crane')
+    assert published['order'] == ['heron', 'crane'] and not single.snapshots.line.tickets
+
+
+def test_a_host_stop_empties_the_line(single, bridge, published):
+    arrived, release = bridge.hold()
+    send(single, 1)
+    assert arrived.wait(15)
+    for bot in ('crane', 'robin'):
+        join_line(single, bot)
+    started = time.monotonic()
+    single.close()
+    assert time.monotonic() - started < 8
+    release.set()
+    assert [single.pumps[bot].snapshot for bot in ('heron', 'crane', 'robin')] == ['interrupted'] * 3
+    assert published['order'] == ['heron'] and not list((single.root / 'units').glob('*.snapshot'))
+
+
 # --- Failure and restart -----------------------------------------------------
 
 
@@ -470,7 +644,7 @@ def test_no_error_of_a_snapshot_reaches_the_pump(service, monkeypatch, operation
         send(service, 1)
         settled(service, 'failed', None)
     pump = service.pumps['heron']
-    assert pump.is_alive() and pump.error is None
+    assert pump.is_alive() and pump.error is None and not service.snapshots.line.tickets
     send(service, 2)
     settled(service, 'stored', 2)
 
@@ -481,6 +655,7 @@ def test_a_publication_that_hangs_ends_at_its_deadline(service, bridge, monkeypa
     send(service, 1)
     assert arrived.wait(15)
     settled(service, 'failed', None)
+    assert not service.snapshots.line.tickets
     exclusive(service.pumps['heron'].runtime.root / '.writer').close()
     release.set()
 

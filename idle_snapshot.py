@@ -2,12 +2,14 @@
 import importlib.util
 import json
 import os
+import re
 import signal
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from object_store import Snapshots
@@ -19,6 +21,8 @@ POLL = .1
 END_GRACE = 10
 SETTLE = 5
 COMMITS = 3
+PUBLISHERS = 2
+MOST_PUBLISHERS = 16
 SWEEP_POLL = 1
 SWEEP_FIRST = 60
 SWEEP_LAST = 86400
@@ -41,6 +45,14 @@ def configured(backend):
     if importlib.util.find_spec('boto3') is None:
         raise ValueError('BOT_SNAPSHOT_ON_IDLE requires boto3; see requirements-storage.txt')
     return bucket, endpoint
+
+
+def publisher_limit():
+    """How many Bots of one host publish at the same time. A bad value must stop the host."""
+    choice = os.environ.get('BOT_SNAPSHOT_PUBLISHERS') or str(PUBLISHERS)
+    if not re.fullmatch('[0-9]{1,2}', choice) or not 1 <= int(choice) <= MOST_PUBLISHERS:
+        raise ValueError(f'BOT_SNAPSHOT_PUBLISHERS must be a whole number from 1 to {MOST_PUBLISHERS}')
+    return int(choice)
 
 
 def purge(binding):
@@ -108,26 +120,68 @@ class RetiredSweeper(threading.Thread):
         return [{**record, 'error': schedule.get(record['unit'], {}).get('error')} for record in self.store.retired_snapshots()]
 
 
-class IdleSnapshots:
-    def __init__(self, store, target):
-        self.store, self.target = store, target
+class Line:
+    """Admit Bots to a limited number of places in the order of their arrival. The first `limit` tickets hold the places."""
 
-    def take(self, bot, unit, drained, cancelled):
-        """Try once to back up a unit that just stopped. Returns the state for `status`; the Bot sleeps in every case."""
+    def __init__(self, limit):
+        self.limit = limit
+        self.lock = threading.Lock()
+        self.tickets = []
+
+    @contextmanager
+    def place(self, cancelled):
+        """Wait for a place and keep it until the block ends. Yields False when the wait was cancelled."""
+        ticket = object()
+        with self.lock:
+            self.tickets.append(ticket)
+        try:
+            while not (admitted := self._admits(ticket)) and not cancelled():
+                time.sleep(POLL)
+            yield admitted
+        finally:
+            with self.lock:
+                self.tickets.remove(ticket)
+
+    def _admits(self, ticket):
+        with self.lock:
+            return self.tickets.index(ticket) < self.limit
+
+
+class IdleSnapshots:
+    def __init__(self, store, target, limit):
+        self.store, self.target, self.line = store, target, Line(limit)
+
+    def take(self, bot, unit, drained, cancelled, admitted):
+        """Try once to back up a unit that just stopped. Returns the state for `status`; the Bot sleeps in every case.
+
+        `admitted` is called when the wait for other publishers is over.
+        """
         try:
             if drained not in (None, 'drained'):
                 return self._report(bot, 'skipped', f'drain ended with {drained}')
             if reason := unit.unquiesced():
                 return self._report(bot, 'skipped', reason)
-            return self._back_up(bot, unit, cancelled)
+            return self._wait_and_back_up(bot, unit, cancelled, admitted)
         except (OSError, RuntimeError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
             return self._report(bot, 'failed', error)
 
-    def _back_up(self, bot, unit, cancelled):
+    def _wait_and_back_up(self, bot, unit, cancelled, admitted):
+        """A waiting Bot has no lock, no scratch directory and no plan, so a wake or a delete finds nothing to undo."""
+        def unwanted():
+            return cancelled() or self.store.pending(bot) is not None
+
+        with self.line.place(unwanted) as granted:
+            if not granted or cancelled():
+                return 'interrupted'
+            admitted()
+            return self._back_up(bot, unit, unwanted)
+
+    def _back_up(self, bot, unit, unwanted):
+        """Plan only now: what was true when the Bot joined the line can have changed."""
         plan = self.store.plan_snapshot(bot, *self.target)
         if not plan:
             return 'superseded'
-        manifest = self._publish(unit, plan, lambda: cancelled() or self.store.pending(bot) is not None)
+        manifest = self._publish(unit, plan, unwanted)
         if not manifest:
             return 'interrupted'
         for attempt in range(COMMITS):
