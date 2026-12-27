@@ -4,11 +4,13 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import Mock
 
+import httpx
 import pytest
 
 import cloud
+from control import Control
 from fixtures import until
-from host import Host
+from host import Host, Pump
 
 
 class Api(BaseHTTPRequestHandler):
@@ -22,6 +24,12 @@ class Api(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(int(self.headers['Content-Length'])))
 
     def do_GET(self):
+        if self.path.startswith('/api/threads/'):
+            self.server.reads.append(self.path)
+            if self.server.disconnects:
+                self.server.disconnects -= 1
+                self.close_connection = True
+                return
         if self.path in self.server.resources:
             return self.reply(self.server.resources[self.path])
         self.reply({'reason': 'NotFound'}, 404)
@@ -124,6 +132,53 @@ def test_exclusive_boot_pause_and_orphan_cleanup(cluster, tmp_path, monkeypatch)
         assert register(resumed).name != unit.name
     finally:
         resumed.close()
+
+
+@pytest.mark.parametrize('disconnects', [1, 2])
+def test_known_run_recovers_without_readmission(cluster, tmp_path, monkeypatch, disconnects):
+    api = cloud.Cluster()
+    store = Control(tmp_path, cloud=api.target)
+    store.register('heron', 'chat')
+    store.accept('chat', '1', 'hello')
+    store.record_import('heron', 1, 'run-1')
+    unit = api.runtime(tmp_path / 'units' / 'heron', store)
+    forward = Mock(side_effect=lambda log: Mock(poll=Mock(return_value=None)))
+    monkeypatch.setattr(unit, '_forward', forward)
+    path = '/api/threads/bot-heron/runs/run-1'
+    cluster.resources[path] = {'run_id': 'run-1', 'status': 'success'}
+    cluster.resources[path + '/messages'] = {'data': [{'content': {'type': 'ai', 'content': 'done'}}]}
+    cluster.resources['/health/ready'] = {'ready': True}
+    cluster.disconnects, cluster.reads = disconnects, []
+    try:
+        unit.provision()
+        unit.attach_volume()
+        env = {'BOOT_PERMIT': 'permit', 'BOT_SESSION': 'session', 'DEER_FLOW_INTERNAL_AUTH_TOKEN': 'internal'}
+        unit.child = unit._launch(env, cluster.server_port, None)
+        unit.url, unit.headers = f'http://127.0.0.1:{cluster.server_port}', {}
+        unit.client = httpx.Client(base_url=unit.url, trust_env=False)
+        pump = Pump(store, 'heron', unit, 0)
+        if disconnects == 2:
+            assert not pump.attempt(store.pending('heron'))
+            assert not unit.reconnect('run-1')
+        assert pump.attempt(store.pending('heron'))
+        receipt = store.receipt('heron', 1)
+        assert (receipt['run_id'], receipt['attempt'], receipt['reply']) == ('run-1', 1, 'done')
+        assert cluster.reads == [path] * (disconnects + 1) + [path + '/messages']
+        assert forward.call_count == disconnects
+        pod = cluster.resources[f'{unit.base}/pods/{unit.name}']
+        pod['metadata']['uid'] = 'replacement'
+        try:
+            with pytest.raises(RuntimeError, match='Pod replaced'):
+                unit.reconnect('run-2')
+            with pytest.raises(RuntimeError, match='Pod replaced'):
+                unit._evict()
+            assert forward.call_count == disconnects
+        finally:
+            pod['metadata']['uid'] = unit.pod_uid
+    finally:
+        unit.pause()
+        store.close()
+        api.close()
 
 
 def test_foreign_resource_and_failed_reclaim_block_delete(cluster, tmp_path, monkeypatch):

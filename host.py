@@ -81,14 +81,25 @@ class Pump(threading.Thread):
     def interrupt_unit(self, event):
         try:
             pending = self.store.pending(self.bot)
-            if pending and pending['run_id'] and (pending['seq'], pending['attempt']) == (event['seq'], event['attempt']):
-                run_id = pending['run_id']
-                response = self.runtime.client.get(f'/api/threads/bot-{self.bot}/runs/{run_id}',
-                                                   headers=self.runtime.headers, timeout=1)
-                response.raise_for_status()
-                run = response.json()
-                if isinstance(run, dict) and run.get('run_id') == run_id and run.get('status') in ('pending', 'running'):
-                    self.shutdown_run = (event['seq'], event['attempt'], run_id)
+            if not pending or (pending['seq'], pending['attempt']) != (event['seq'], event['attempt']):
+                return
+            run_id = pending['run_id']
+            if run_id is None:
+                if pending['admission_revision'] is not None:
+                    self.shutdown_run = (event['seq'], event['attempt'], None)
+                return
+            for probe in range(2):
+                try:
+                    response = self.runtime.client.get(f'/api/threads/bot-{self.bot}/runs/{run_id}',
+                                                       headers=self.runtime.headers, timeout=1)
+                    break
+                except httpx.TransportError:
+                    if probe:
+                        raise
+            response.raise_for_status()
+            run = response.json()
+            if isinstance(run, dict) and run.get('run_id') == run_id and run.get('status') in ('pending', 'running'):
+                self.shutdown_run = (event['seq'], event['attempt'], run_id)
         except (httpx.HTTPError, ValueError, sqlite3.Error) as error:
             print(f'{self.bot}: could not confirm active Run before shutdown: {type(error).__name__}', flush=True)
         finally:
@@ -112,10 +123,11 @@ class Pump(threading.Thread):
             self._tell(child, json.dumps(job))
             first = child.stdout.readline()
             if first:
-                run_id = json.loads(first)['run_id']
+                admission = json.loads(first)
+                run_id = admission['run_id']
                 self.after_create(child, event, run_id)
                 if child.poll() is None:
-                    self.store.record_import(self.bot, event['seq'], run_id, event['attempt'])
+                    self.store.record_import(self.bot, event['seq'], run_id, event['attempt'], admission.get('interrupted') is True)
                     self._tell(child, 'imported')
             reply = child.stdout.readline()
             code = child.wait()
@@ -125,6 +137,9 @@ class Pump(threading.Thread):
                     self.interrupt_unit(event)
                 return False
             if code == os.EX_TEMPFAIL:
+                reconnect = getattr(unit, 'reconnect', None)
+                if first and reconnect and not self.shutdown.is_set() and reconnect(run_id):
+                    return False
                 unit.confirm_exit()
                 unit.pause()
                 self.phase = 'stopped'

@@ -349,16 +349,18 @@ class Control:
             if changed.rowcount != 1:
                 raise ValueError('stale admission or persona changed before import; reconcile before retry')
 
-    def record_import(self, bot, seq, run_id, attempt=1):
+    def record_import(self, bot, seq, run_id, attempt=1, interrupted=False):
         with self.transaction() as db:
             updated = db.execute('UPDATE bots SET imported=? WHERE bot=? AND ack=? AND tail>=? AND NOT deleting',
                                  (seq, bot, seq-1, seq))
             db.execute('''INSERT INTO run_personas SELECT bot,seq,attempt,?,
                           coalesce(admission_revision,(SELECT max(revision) FROM personas WHERE bot=mail.bot),0)
                           FROM mail WHERE bot=? AND seq=? AND attempt=? AND run_id IS NULL''', (run_id, bot, seq, attempt))
-            match = db.execute('''UPDATE mail SET run_id=? WHERE bot=? AND seq=? AND attempt=?
+            match = db.execute('''UPDATE mail SET run_id=?, shutdown_run=CASE
+                WHEN run_id IS NOT NULL THEN shutdown_run
+                WHEN shutdown_run='' AND ? THEN ? END WHERE bot=? AND seq=? AND attempt=?
                 AND (run_id IS NULL OR run_id=?) AND NOT EXISTS(SELECT 1 FROM orphans WHERE run_id=?)''',
-                               (run_id, bot, seq, attempt, run_id, run_id))
+                               (run_id, interrupted, run_id, bot, seq, attempt, run_id, run_id))
             if not run_id or updated.rowcount != 1 or match.rowcount != 1:
                 raise ValueError('out-of-order import or changed Run')
 
@@ -375,9 +377,11 @@ class Control:
                        (bot, event['seq']))
 
     def confirm_shutdown_run(self, bot, seq, attempt, run_id):
+        """An empty marker awaits the first admission replay; NULL authorizes nothing."""
         with self.transaction() as db:
-            changed = db.execute('''UPDATE mail SET shutdown_run=run_id WHERE bot=? AND seq=? AND attempt=?
-                AND run_id=? AND reply IS NULL AND seq=(SELECT ack+1 FROM bots WHERE bot=? AND boot IS NULL AND NOT deleting)''',
+            changed = db.execute('''UPDATE mail SET shutdown_run=coalesce(run_id,'') WHERE bot=? AND seq=? AND attempt=?
+                AND run_id IS ? AND (run_id IS NOT NULL OR admission_revision IS NOT NULL)
+                AND reply IS NULL AND seq=(SELECT ack+1 FROM bots WHERE bot=? AND boot IS NULL AND NOT deleting)''',
                                  (bot, seq, attempt, run_id, bot))
             if changed.rowcount != 1:
                 raise ValueError('shutdown Run no longer matches the stopped queue head')
