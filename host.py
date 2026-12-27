@@ -150,7 +150,7 @@ class Pump(threading.Thread):
                 return False
             if code == os.EX_TEMPFAIL:
                 reconnect = getattr(unit, 'reconnect', None)
-                if first and reconnect and not self.shutdown.is_set() and reconnect(run_id):
+                if first and reconnect and not self.store.deleting(self.bot) and reconnect(run_id):
                     self.reconnected = True
                     return False
                 unit.confirm_exit()

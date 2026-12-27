@@ -134,7 +134,8 @@ def test_exclusive_boot_pause_and_orphan_cleanup(cluster, tmp_path, monkeypatch)
         resumed.close()
 
 
-@pytest.mark.parametrize('disconnects,shutdown', [(1, None), (2, None), (2, 'running'), (2, 'unreachable')])
+@pytest.mark.parametrize('disconnects,shutdown', [(1, None), (2, None), (2, 'running'), (2, 'unreachable'),
+                                                 (2, 'before_failure'), (0, 'before_consumer')])
 def test_known_run_recovers_without_readmission(cluster, tmp_path, monkeypatch, disconnects, shutdown):
     api = cloud.Cluster()
     store = Control(tmp_path, cloud=api.target)
@@ -157,8 +158,25 @@ def test_known_run_recovers_without_readmission(cluster, tmp_path, monkeypatch, 
         unit.url, unit.headers = f'http://127.0.0.1:{cluster.server_port}', {}
         unit.client = httpx.Client(base_url=unit.url, trust_env=False)
         pump = Pump(store, 'heron', unit, 0)
+        if shutdown == 'before_consumer':
+            cluster.resources[path]['status'] = 'running'
+
+            def interrupt_before_start(event):
+                pump.shutdown.set()
+                pump.interrupt_turn()
+                return Pump.attempt(pump, event)
+
+            monkeypatch.setattr(pump, 'attempt', interrupt_before_start)
+            pump.phase = 'busy'
+            pump.run()
+            assert pump.phase == 'stopped' and not pump.error
+            assert store.pending('heron')['shutdown_run'] == 'run-1'
+            assert cluster.reads == [path]
+            return
         if shutdown:
             reconnect = unit.reconnect
+            if shutdown == 'before_failure':
+                monkeypatch.setattr(pump, 'before_send', lambda child, event: pump.shutdown.set())
 
             def stop_during_reconnect(run_id):
                 pump.shutdown.set()
@@ -172,17 +190,20 @@ def test_known_run_recovers_without_readmission(cluster, tmp_path, monkeypatch, 
             pump.run()
             assert pump.phase == 'stopped' and not pump.error
             pending = store.pending('heron')
-            assert pending['shutdown_run'] == ('run-1' if shutdown == 'running' else None)
+            assert pending['shutdown_run'] == (None if shutdown == 'unreachable' else 'run-1')
             assert pending['attempt'] == 1 and pending['reply'] is None
-            assert cluster.reads == [path] * (3 if shutdown == 'running' else 4)
+            assert cluster.reads == [path] * (4 if shutdown == 'unreachable' else 3)
             return
         if disconnects == 2:
             assert not pump.attempt(store.pending('heron'))
             assert not unit.reconnect('run-1')
             deadline = pump.deadline
+            tell = Mock(wraps=pump._tell)
+            monkeypatch.setattr(pump, '_tell', tell)
         assert pump.attempt(store.pending('heron'))
         if disconnects == 2:
             assert pump.deadline == deadline
+            assert json.loads(tell.call_args_list[0].args[1])['deadline'] == deadline
         receipt = store.receipt('heron', 1)
         assert (receipt['run_id'], receipt['attempt'], receipt['reply']) == ('run-1', 1, 'done')
         assert cluster.reads == [path] * (disconnects + 1) + [path + '/messages']
