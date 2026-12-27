@@ -161,7 +161,7 @@ The command prints the manifest. `recorded` says whether `control.db` now names 
 2. It checks the conditions below. A refusal here has requested no Pod.
 3. It records a boot in `units/<bot>.boot`, with a name that starts with `maintenance-`, and creates a Secret and a Pod. The Pod has **the name, the finalizer and the record of a Gateway Pod**, so the two can never exist together.
 4. The Pod checks `.generation` against the unit and epoch, takes the writer lock and builds [the archive](#what-the-archive-holds). It offers the archive on Pod loopback only.
-5. The host fetches the archive over `kubectl port-forward`, up to three times if the transfer breaks, and compares size and SHA-256.
+5. The host fetches the archive over `kubectl port-forward`, up to three times if the transfer breaks or is too short, and compares size and SHA-256. More bytes than announced end the command at once.
 6. The host deletes the Pod and waits for the [proof of a stopped writer](CLOUD.md#what-counts-as-a-stopped-writer). Without the proof nothing is uploaded.
 7. The host checks the archive as a restore would, and publishes it under `bots/<unit>/` in the bucket of the registration. There is no option for another bucket or prefix.
 
@@ -172,6 +172,7 @@ The command prints the manifest. `recorded` says whether `control.db` now names 
 | No Pod or Secret of the unit exists, and no recorded boot may still run | host |
 | The claim is bound to the recorded volume, both are exclusive, and no `VolumeAttachment` is left | host |
 | Every message is answered, no alarm is due, and the Bot is not being deleted | host |
+| `control.db` holds no open boot of the Bot (`bots.boot`) | host |
 | The bucket answers a read | host |
 | `.generation` names the same unit and epoch, and `.writer` is free | Pod |
 
@@ -186,6 +187,14 @@ After an error, Ctrl-C, SIGTERM or a closed terminal, the command ends the Pod i
 **If the Pod is not proven stopped, the Bot can neither wake nor be deleted.** This is the case when the node does not answer, and after a `kill -9` or a crash of this machine. The record is still there then, and `status` shows it as `cloud_boot`. A new snapshot is refused too. Use `cloud_recovery.py stop`, or `release` if the node is lost, as for a [Gateway](CLOUD.md#recover-after-host-loss). A `delete` ends an abandoned Pod itself if its node answers. Nothing forces a delete or takes a finalizer of someone else off.
 
 An abandoned Pod ends its program after one hour and stays as evidence. After a `kill -9`, its `kubectl port-forward` can run until then, and `<bot>.snapshot` keeps a copy of the archive until the next start of the host, snapshot or delete.
+
+**The refusal that starts with `the Bot has unanswered messages` lists every reason it can have.** One is a boot that the host did not end: the last host stopped, for example in a crash, and left it open in `control.db`. The command does not clear it, because an open boot is no proof of an idle Bot, and neither do `stop` and `release`. No Pod was requested. Let the host settle it:
+
+1. Run `inspect`. If `record` or `pod` is not `null`, use `stop` or `release` first, as [after a host loss](CLOUD.md#recover-after-host-loss). Both work with an open boot.
+2. Start the host with the same settings. Its start ends the open boots of all Bots and marks their interrupted external writes as `unknown`.
+3. Wait until `status` shows the phase `stopped`, `boot` as `null` and `cloud_boot` as `null`. Then stop the host, run `inspect` again for the current epoch, and repeat the snapshot.
+
+Do not edit `bots.boot` by hand. The current Kubernetes backend offers no external writes and so opens no such boot; the check covers a ledger that has one anyway.
 
 ### Limits of the cloud snapshot
 
