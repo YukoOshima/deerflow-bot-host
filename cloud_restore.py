@@ -4,10 +4,12 @@ This only reads: it creates no volume, changes no record of the Bot and clears n
 it is not used here. See SNAPSHOTS.md.
 """
 import json
-from contextlib import closing
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 
-from cloud import STORAGE_API, Cluster, section
+from cloud import STORAGE_API, Cluster, KubernetesRuntime, section
 from cloud_journal import is_name
 from unit_recovery import (
     continuity_blockers,
@@ -60,6 +62,15 @@ def registration_blockers(row, registration, owner_mode):
     return [message for message, blocked in checks.items() if blocked] + continuity_blockers(row)
 
 
+def open_restore(root, bot):
+    """The unfinished restore of the Bot, or None. A ledger that no newer host opened has no table for it."""
+    with open_ledger(root) as connection:
+        if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='restores'").fetchone():
+            return None
+        row = connection.execute('SELECT * FROM restores WHERE bot=?', (bot,)).fetchone()
+        return dict(row) if row else None
+
+
 def is_inline_csi(volume):
     """Whether this is the complete CSI source of a volume that a Pod defines inline, so that no PersistentVolume belongs to it."""
     source = volume.get('csi') if isinstance(volume, dict) else None
@@ -67,57 +78,93 @@ def is_inline_csi(volume):
             and isinstance(source.get('volumeHandle'), str) and source['volumeHandle'] != '')
 
 
-def attached_nodes(unit):
-    """Nodes that still have the lost volume, by one listing: another one could differ from the answer that was validated.
+def attached_nodes(unit, *others):
+    """Nodes that still have the lost volume or one of the others, by one listing: another one could differ from the validated answer.
 
     Every attachment must have exactly one valid source, because an unclear one could be the one of the lost volume.
     """
-    nodes = []
+    volumes, nodes = {unit.volume, *others}, []
     for item in unit.cluster.listing(STORAGE_API + '/volumeattachments'):
         spec = section(item, 'spec', 'volume attachment')
         source = section(spec, 'source', 'source of a volume attachment')
         name, node = source.get('persistentVolumeName'), spec.get('nodeName')
         valid = is_inline_csi(source.get('inlineVolumeSpec')) if 'inlineVolumeSpec' in source else is_name(name)
-        if len(source) != 1 or not valid or (name == unit.volume and not is_name(node)):
+        if len(source) != 1 or not valid or (name in volumes and not is_name(node)):
             raise RuntimeError('malformed volume attachment; cannot show that the volume is detached')
-        if name == unit.volume:
+        if name in volumes:
             nodes.append(node)
     return nodes
 
 
-def cluster_blockers(unit):
+def cluster_blockers(unit, *others):
     """What is left of the lost volume or of a writer. A denied, partial or malformed answer raises: it shows no absence."""
     unit.cluster.verify_namespace()
     present = [kind for kind in ('pods', 'secrets', 'persistentvolumeclaims') if unit._get(kind)]
-    volumes = {*unit._claimed_volumes(), *([unit.volume] if unit._volume() else [])}
+    volumes = {*unit._claimed_volumes(), *(name for name in (unit.volume, *others) if unit._volume(name))}
     checks = {
         'a cloud boot is still recorded; settle it with `cloud_recovery.py stop` or `release`': unit.journal.read(),
         f'the cluster still has {present} of the unit': present,
         f'the cluster still has the volumes {sorted(volumes)} of the unit': volumes,
-        'the lost volume is still attached to a node': attached_nodes(unit),
+        'the lost volume is still attached to a node': attached_nodes(unit, *others),
     }
     return [message for message, blocked in checks.items() if blocked]
 
 
-def verify_restore(root, bot, identity, epoch, owner_mode=False):
-    """Verify the recorded snapshot down to its database, and that nothing of the lost volume is left before and after that."""
+@dataclass(frozen=True)
+class Loss:
+    """A Bot whose volume is gone, with the ledger entries that were read under the locks."""
+    state: Path
+    bot: str
+    row: dict
+    registration: dict
+    unit: KubernetesRuntime
+
+    def refuse_remains(self):
+        refuse(cluster_blockers(self.unit) + storage_blockers(self.unit.snapshots, self.row))
+
+
+@contextmanager
+def registered_unit(state, bot, volume):
+    """The registration, and its unit on the cluster that it names. Nothing here can register another volume."""
+    registration = read_registration(state, bot)
+    with closing(Cluster()) as cluster:
+        if registration['target'] != cluster.target:
+            raise SnapshotRefused('the cloud target differs from the registration or its snapshot')
+        registered = registration['unit'], registration['volume']
+        yield registration, cluster.runtime(volume, SimpleNamespace(cloud_unit=lambda name: registered))
+
+
+@contextmanager
+def lost_registration(root, bot, identity, epoch, owner_mode=False):
+    """Hold the locks of the ledger and the unit, and yield the loss once the ledger alone shows nothing against a restore."""
     with locked_unit(root, bot) as (state, row, volume):
-        registration = read_registration(state, bot)
-        refuse(registration_blockers(row, registration, owner_mode) + host_file_blockers(volume))
+        if pending := open_restore(state, bot):
+            raise SnapshotRefused(f'the restore {pending["operation"]} is unfinished; see SNAPSHOTS.md, "If the restore fails"')
+        refuse(registration_blockers(row, read_registration(state, bot), owner_mode) + host_file_blockers(volume))
         if (identity, epoch) != (row['unit'], row['epoch']):
             raise SnapshotRefused('that unit and epoch are not the recorded ones; inspect again')
-        with closing(Cluster()) as cluster:
-            if registration['target'] != cluster.target or (row['bucket'], row['endpoint']) != (cluster.bucket, cluster.endpoint):
+        with registered_unit(state, bot, volume) as (registration, unit):
+            if (row['bucket'], row['endpoint']) != (unit.cluster.bucket, unit.cluster.endpoint):
                 raise SnapshotRefused('the cloud target differs from the registration or its snapshot')
-            registered = registration['unit'], registration['volume']
-            unit = cluster.runtime(volume, SimpleNamespace(cloud_unit=lambda name: registered))
-            refuse(cluster_blockers(unit) + storage_blockers(unit.snapshots, row))
-            with private_work(volume) as work:
-                archive = work / 'snapshot.tar'
-                manifest = unit.snapshots.restore(epoch, archive)
-                if manifest != json.loads(row['manifest']):
-                    raise SnapshotRefused('the published manifest is not the recorded one')
-                check_archive(archive, identity, epoch, work)
-            refuse(cluster_blockers(unit) + storage_blockers(unit.snapshots, row))
-    return {'bot': bot, 'unit': identity, 'epoch': epoch, 'lost_volume': registration['volume'], 'manifest': manifest,
-            'waiting': row['waiting'], 'verified': True, 'meaning': MEANING}
+            yield Loss(state, bot, row, registration, unit)
+
+
+@contextmanager
+def verified_archive(loss):
+    """Yield the downloaded snapshot after it passed the checks of a restore, with nothing left of the volume before and after that."""
+    loss.refuse_remains()
+    with private_work(loss.unit.root) as work:
+        archive = work / 'snapshot.tar'
+        manifest = loss.unit.snapshots.restore(loss.row['epoch'], archive)
+        if manifest != json.loads(loss.row['manifest']):
+            raise SnapshotRefused('the published manifest is not the recorded one')
+        check_archive(archive, loss.row['unit'], loss.row['epoch'], work)
+        loss.refuse_remains()
+        yield archive, manifest
+
+
+def verify_restore(root, bot, identity, epoch, owner_mode=False):
+    """Verify the recorded snapshot down to its database, and that nothing of the lost volume is left before and after that."""
+    with lost_registration(root, bot, identity, epoch, owner_mode) as loss, verified_archive(loss) as (_, manifest):
+        return {'bot': bot, 'unit': identity, 'epoch': epoch, 'lost_volume': loss.registration['volume'], 'manifest': manifest,
+                'waiting': loss.row['waiting'], 'verified': True, 'meaning': MEANING}

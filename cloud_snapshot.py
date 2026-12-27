@@ -109,36 +109,37 @@ class Tunnel:
                 self.child.kill()
 
 
-def _create_maintenance(unit, boot):
+def _create_maintenance(unit, boot, *mode):
     """`-E` and `-s` keep the module paths of the Gateway image and of the volume out of this program."""
     return unit._create_pod(boot, 'JOB', SCRATCH, {
         'name': 'maintenance', 'workingDir': '/',
-        'command': [PYTHON, '-E', '-s', PROGRAM, '/unit', '/tmp', '/boot/JOB', str(PORT)],
+        'command': [PYTHON, '-E', '-s', PROGRAM, *mode, '/unit', '/tmp', '/boot/JOB', str(PORT)],
     })
 
 
 @contextmanager
-def _maintenance_pod(unit, epoch):
+def maintenance_pod(unit, job, consequence, *mode, tunnel=Tunnel):
     """Run the Pod for one archive. It ends with the evidence that a Gateway needs, or its record keeps the unit fenced."""
     token = secrets.token_hex(32)
     try:
-        unit._open_boot({'JOB': json.dumps({'unit': unit.unit, 'epoch': epoch, 'token': token})},
-                        lambda boot: _create_maintenance(unit, boot), 'maintenance-' + secrets.token_hex(8))
+        unit._open_boot({'JOB': json.dumps({**job, 'token': token})},
+                        lambda boot: _create_maintenance(unit, boot, *mode), 'maintenance-' + secrets.token_hex(8))
         cloud.wait_for(unit._running)
-        with closing(Tunnel(unit, token)) as tunnel:
-            yield tunnel
+        with closing(tunnel(unit, token)) as connected:
+            yield connected
     finally:
         failure = sys.exception()
         try:
             unit._evict()
         except (OSError, RuntimeError) as error:
-            earlier = f'. Before that, the snapshot failed: {failure}' if failure else ''
-            raise WriterFence(f'the maintenance Pod is not proven stopped, so nothing was uploaded and the Bot can neither wake '
+            earlier = f'. Before that, the work failed: {failure}' if failure else ''
+            raise WriterFence(f'the maintenance Pod is not proven stopped, so {consequence} and the Bot can neither wake '
                               f'nor be deleted. Run `cloud_recovery.py stop` for it: {error}{earlier}') from error
 
 
 def _verify_stopped(unit, identity, epoch):
     """Everything that must hold before a Pod is requested. Nothing here creates, binds or releases a resource."""
+    unit.refuse_restoration()
     generation = unit.store.generation(unit.root.name)
     if not unit.snapshots:
         raise SnapshotRefused('the unit was registered without BOT_SNAPSHOT_BUCKET, so there is no recorded bucket')
@@ -166,7 +167,7 @@ def snapshot(unit, identity, epoch):
     unit.scratch.mkdir(mode=0o700)
     try:
         archive = unit.scratch / 'snapshot.tar'
-        with _maintenance_pod(unit, epoch) as tunnel:
+        with maintenance_pod(unit, {'unit': unit.unit, 'epoch': epoch}, 'nothing was uploaded') as tunnel:
             tunnel.fetch(archive)
         check_archive(archive, identity, epoch, unit.scratch)
         manifest = storage.publish(epoch, archive)

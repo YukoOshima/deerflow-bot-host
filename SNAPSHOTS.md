@@ -1,6 +1,6 @@
 # Epoch snapshots in object storage
 
-`object_store.py` stores one archive file per epoch under the S3 prefix of one Bot registration. `unit_snapshot.py` makes that archive from a stopped unit and restores it into a new staging directory. `idle_snapshot.py` lets the host do the first part after an idle stop. `unit_recovery.py` puts a missing unit back from such a snapshot, by hand. `cloud_recovery.py snapshot` archives the volume of a stopped Kubernetes unit through a maintenance Pod, and `cloud_recovery.py verify-restore` checks such a snapshot after the volume was lost. The maintenance Pod can also [install one in a fresh volume](#restore-into-a-fresh-volume-in-the-pod), but no command uses that yet. Together they cover the storage part of the "verified epoch-scoped snapshot" and "`MANIFEST`-last" clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332).
+`object_store.py` stores one archive file per epoch under the S3 prefix of one Bot registration. `unit_snapshot.py` makes that archive from a stopped unit and restores it into a new staging directory. `idle_snapshot.py` lets the host do the first part after an idle stop. `unit_recovery.py` puts a missing unit back from such a snapshot, by hand. `cloud_recovery.py snapshot` archives the volume of a stopped Kubernetes unit through a maintenance Pod, and `cloud_recovery.py verify-restore` checks such a snapshot after the volume was lost. `cloud_recovery.py restore` [installs it in a new volume](#restore-a-lost-kubernetes-volume) and registers that one, by hand. Together they cover the storage part of the "verified epoch-scoped snapshot" and "`MANIFEST`-last" clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332).
 
 **Status:** a library, manual operator commands and an opt-in for the `process` backend. **By default no Bot is backed up automatically**, and no unit is ever restored automatically. The code was tested offline against a simulated S3 and a simulated Kubernetes API, never against a real bucket or cluster, and never on a mounted cloud volume.
 
@@ -199,7 +199,7 @@ Do not edit `bots.boot` by hand. The current Kubernetes backend offers no extern
 ### Limits of the cloud snapshot
 
 - **It was never run against a real cluster.** The tests run the real program of the Pod as a local process behind a simulated API, without `kubectl`, a container, a CSI driver or a kubelet.
-- **There is no way back into service.** `unit_recovery.py` refuses a cloud Bot. You can only [check the snapshot](#check-a-snapshot-against-a-lost-kubernetes-volume) or [restore into a staging directory](#restore-into-a-staging-directory) for inspection.
+- `unit_recovery.py` refuses a cloud Bot. The only way back into service is a [restore after the volume was lost](#restore-a-lost-kubernetes-volume). A snapshot never replaces a volume that still exists.
 - The host cannot tell how the last Gateway ended, only that it did. A Gateway that was killed can leave memory work unfinished, although every message is answered.
 - The archive must be ready within 30 minutes, building and transfer together may take one hour, and the command gives up when the port-forward does not answer for two minutes. None of this is configurable.
 - The node needs up to 12 GiB of ephemeral storage for the copies in the Pod, and the host needs room for the archive and a second copy of the database. Neither is checked first. The copies are plain text, and the one on the node goes with the Pod.
@@ -209,7 +209,7 @@ Do not edit `bots.boot` by hand. The current Kubernetes backend offers no extern
 
 ## Check a snapshot against a lost Kubernetes volume
 
-For one case: the host is stopped, and the claim and the volume of a cloud Bot are gone. `verify-restore` answers whether the last recorded snapshot holds everything that the Bot ever did, can be read down to its database, and has no trace of the old volume or of a writer beside it. **It restores nothing.** There is no command yet that puts a cloud Bot back into service.
+For one case: the host is stopped, and the claim and the volume of a cloud Bot are gone. `verify-restore` answers whether the last recorded snapshot holds everything that the Bot ever did, can be read down to its database, and has no trace of the old volume or of a writer beside it. **It restores nothing.** To put the Bot back into service, use [`restore`](#restore-a-lost-kubernetes-volume), which repeats every check.
 
 1. **Stop the host** and keep its state directory. Use the same `BOT_KUBE_*` and `BOT_SNAPSHOT_*` settings as the host.
 2. **Read the identity** with `cloud_recovery.py inspect`. If `record`, `pod` or `secret` is not empty, settle it first, as [after a host loss](CLOUD.md#recover-after-host-loss).
@@ -262,9 +262,83 @@ The archive and its database are plain text in `<bot>.snapshot`, open to your ac
 
 It was tested against a simulated Kubernetes API and a simulated S3 only, never against a real cluster or bucket.
 
+## Restore a lost Kubernetes volume
+
+For one case: the host is stopped, the claim and the volume of a cloud Bot are gone, and the last recorded snapshot holds everything that the Bot ever did. `restore` creates a new volume, lets the maintenance Pod fill it, and registers it in `control.db`. It does not start the Bot. **It is manual, one Bot at a time, and was tested against a simulated Kubernetes API and a simulated S3 only.**
+
+1. **Stop the host.** Build and push the current `Dockerfile.cloud` first; an image without the [restore mode](#restore-into-a-fresh-volume-in-the-pod) fails after the claim was created.
+2. **Cut off the old writer.** Nothing may still write the lost volume or its disk, also not a node that the cluster has forgotten. Confirm this at the infrastructure provider. The command sees only the objects of the cluster.
+3. **Make sure that this state is the original** of the last host, not a restored backup and not a copy. An old `control.db` would bring back an old Bot, and later boots that published nothing leave no trace that the command could find.
+4. **Read the identity** with `cloud_recovery.py inspect`: `generation.unit`, `generation.issued` and `volume`. `record`, `pod` and `restore` must be `null`, and `secret` must be `false`.
+5. **Restore:**
+
+   ```sh
+   .venv/bin/python cloud_recovery.py --root .state/cloud restore heron --unit <unit> --epoch <issued> \
+     --lost-volume <volume> --writer-fenced --ledger-current
+   ```
+6. **Start the host.** The next message wakes the Bot as usual: the host verifies the owner, checks the claim and the volume, and issues the next epoch.
+
+`--writer-fenced` and `--ledger-current` are your statements for steps 2 and 3. **If one is wrong, two writers can exist or messages of the Bot are lost.** Nothing can check them, and there is no default and no override of any other condition. With a release, use `botctl call recover restore` with the same arguments. For a host in owner mode, add `--owner-mode` before the command; `botctl` does that itself.
+
+Exit code 0 and `"restored": true` mean that the new volume is registered. The answer names it as `volume`.
+
+### Steps of the restore
+
+The command holds the locks of the ledger and of the unit from the first check to the last write.
+
+1. It does everything that [`verify-restore`](#check-a-snapshot-against-a-lost-kubernetes-volume) does, and keeps the verified archive.
+2. It lists every volume of the cluster by name, UID and disk.
+3. It opens a **record of the restore** in `control.db`, with a random operation ID. From here on the Bot can neither wake nor be deleted, and a snapshot, a check or another restore is refused.
+4. It creates the claim `bot-<unit>` with the annotation `deerflow.io/restore: <operation>`, and goes on only with the answer to this request. The UIDs of the claim and its volume go into the record.
+5. It requires a new volume: not in the list of step 2 by name, UID or disk, provisioned by its CSI driver, the only one of the claim, exclusive, and attached nowhere.
+6. It records a boot and starts the maintenance Pod with the name, finalizer and record of a Gateway Pod. The boot record names the lost volume, because that one is still registered.
+7. It checks the claim and the volume again and uploads the archive, up to three times. **Only the status `restored` with the values of this job counts**, never the answer to the upload.
+8. It ends the Pod, waits for the [proof of a stopped writer](CLOUD.md#what-counts-as-a-stopped-writer), and waits until the new volume is detached.
+9. It checks again: the login, `MANIFEST` and later epochs, the namespace, the UIDs of the claim and the volume, no Pod, Secret or boot record, no lost volume, and no attachment of either one.
+10. In one transaction it compares the whole ledger entry of the Bot with the one from step 1, replaces the lost volume by the new one, and ends the record. No epoch, message or snapshot entry changes.
+
+### If the restore fails
+
+An error before step 3 has changed nothing. So has a claim that the API server refused, except with `409`. Fix the cause and repeat the command.
+
+**After every other error, Ctrl-C, SIGTERM, `kill -9` or crash the record stays, and the Bot can neither wake nor be deleted.** `inspect` shows it as `restore`. The old volume stays registered. The command cannot continue an earlier restore, not even one whose Pod had finished, and never uses its volume again. Remove what is left and start over:
+
+1. Stop the host if it runs, and run `inspect`. If `restore` is `null`, there is nothing to discard: either no restore began, or it was registered and `volume` names the new volume.
+2. If `record`, `pod` or `secret` is not empty, use `cloud_recovery.py stop`. If the node is lost, use `release` as [after a host loss](CLOUD.md#recover-after-host-loss). `attached` includes the new volume here. Both leave the record of the restore.
+3. Look at the claim. **Go on only if its annotation `deerflow.io/restore` is `restore.operation`, and its UID is `restore.claim` if that is set.** Any other claim is not of this restore; find out whose it is first.
+
+   ```sh
+   kubectl -n <namespace> get pvc bot-<unit> -o yaml
+   ```
+4. Delete that claim, and wait until its volume is gone too. This removes only the copy in the new volume; the snapshot stays in the bucket. Do not take off a finalizer. If the volume stays, see [a volume is left without its claim](CLOUD.md#a-volume-is-left-without-its-claim).
+
+   ```sh
+   kubectl -n <namespace> delete pvc bot-<unit>
+   ```
+5. Discard the record:
+
+   ```sh
+   .venv/bin/python cloud_recovery.py --root .state/cloud discard-restore heron --operation <restore.operation>
+   ```
+6. Repeat the restore, or start the host and delete the Bot.
+
+`discard-restore` deletes nothing in the cluster. It refuses while a boot record, a Pod, a Secret, the claim, one of the two volumes or an attachment of them is there, and when an answer is denied, partial or malformed. If the answer to the claim request was lost, the claim can also appear after the discard. It then blocks the next restore, and a wake refuses it, because its volume is not the registered one.
+
+After a `kill -9`, the archive in `<bot>.snapshot` stays until the next start of the host, and the `kubectl port-forward` can run for up to an hour.
+
+### Limits of the restore
+
+- **It was never run against a real cluster, CSI driver or bucket.** The tests run the real program of the Pod as a local process.
+- The storage class must bind with `Immediate`, as for every cloud unit. The driver must report the same name as provisioner and in the volume.
+- The disk is compared with the volumes that the cluster lists. A disk that only the storage provider knows is not found; the Pod still refuses it unless it is empty.
+- It works for the last recorded snapshot only, and refuses whenever `verify-restore` does, for example after a failed boot.
+- What the archive leaves out is new or gone, as for a [staging restore](#restore-into-a-staging-directory). Cluster and storage rights are those of a snapshot and a normal wake.
+- The time limits of a [snapshot](#limits-of-the-cloud-snapshot) apply to the upload and the installation.
+- An older release does not know the record. Do not downgrade while a restore is unfinished.
+
 ## Restore into a fresh volume, in the Pod
 
-This is the Pod side only, for a later recovery of a lost Kubernetes volume. **No command of the host uses it yet**, and it does not bring a Bot back: nothing here creates a claim or a volume, starts a Pod, changes `control.db` or wakes a Bot.
+This is the Pod side of a [restore](#restore-a-lost-kubernetes-volume). Alone it does not bring a Bot back: nothing here creates a claim or a volume, starts a Pod, changes `control.db` or wakes a Bot.
 
 `unit_maintenance.py` has two modes. Without a mode it makes a [snapshot](#snapshot-a-stopped-kubernetes-unit), with the same arguments, job and answers as before. The restore must be named:
 
@@ -324,14 +398,14 @@ The program never deletes what is at its final place, and it cannot continue an 
 
 ### Marker and handoff
 
-The marker is `{"unit": ..., "issued": <epoch>}`, as in a [local recovery](#put-a-missing-unit-back). It says that this volume holds the snapshot of that epoch. **It is no permission to boot.** The Pod cannot know whether the epoch is the last one, or whether the old volume is gone. The host that uses this must:
+The marker is `{"unit": ..., "issued": <epoch>}`, as in a [local recovery](#put-a-missing-unit-back). It says that this volume holds the snapshot of that epoch. **It is no permission to boot.** The Pod cannot know whether the epoch is the last one, or whether the old volume is gone. So `cloud_recovery.py restore`, and anything else that uses this, must:
 
 - hold the lock of the ledger from before the check until after the handoff, and have every condition of [`verify-restore`](#check-a-snapshot-against-a-lost-kubernetes-volume) met;
 - take `unit`, `epoch`, `size` and `sha256` from the recorded snapshot, never from the volume or from an operator's guess;
 - record the Pod as a boot before it requests it, as for a snapshot, so that no Gateway can exist beside it;
 - mount a new, exclusive volume at `/unit`. The program checks its content, not which volume it is. It cannot tell an empty volume of someone else from the right one;
 - accept only `restored` with the values of its own job, and then prove that the Pod stopped, before it registers the volume. A lost answer, a `refused` or a Pod that is gone counts as a failure, and the volume must be discarded;
-- register the new volume in `control.db` as a step of its own. Until then a wake is refused with `registered cloud volume missing`. The next wake issues `epoch + 1`, as after any stop.
+- register the new volume in `control.db` as a step of its own. Until then the open record of the restore refuses every wake. The next wake issues `epoch + 1`, as after any stop.
 
 ### Limits of the Pod side
 

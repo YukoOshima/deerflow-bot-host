@@ -227,14 +227,15 @@ class KubernetesRuntime(ProcessRuntime):
         """
         return [self.volume] if self._volume() else self._claimed_volumes()
 
-    def attachments(self):
-        """Nodes that the cluster still lists for the volume."""
-        if not self.volume:
+    def attachments(self, *others):
+        """Nodes that the cluster still lists for the volume, or for one of the others."""
+        volumes = {self.volume, *others} - {None}
+        if not volumes:
             return []
         found = self.cluster.listing(STORAGE_API + '/volumeattachments')
         try:
             return [item['spec']['nodeName'] for item in found
-                    if item['spec']['source'].get('persistentVolumeName') == self.volume]
+                    if item['spec']['source'].get('persistentVolumeName') in volumes]
         except (AttributeError, KeyError, TypeError) as error:
             raise RuntimeError('malformed volume attachment; cannot show that the volume is detached') from error
 
@@ -248,8 +249,8 @@ class KubernetesRuntime(ProcessRuntime):
         self.cluster.verify_driver(source['driver'])
         wait_for(lambda: not self.attachments())
 
-    def _bound(self, claim=None):
-        """Whether the claim is bound. The volume is registered only after claim and volume prove that they match."""
+    def _match(self, claim=None):
+        """The volume that proves to belong to the claim, and whether the claim is bound, or None before it names one."""
         if claim is None:
             claim = self._get('persistentvolumeclaims')
         if not claim or claim['metadata'].get('deletionTimestamp'):
@@ -259,7 +260,7 @@ class KubernetesRuntime(ProcessRuntime):
             raise RuntimeError('expected exclusive storage class and ReadWriteOncePod')
         name = spec.get('volumeName')
         if name is None or name == '':
-            return False
+            return None
         phase = section(claim, 'status', 'claim').get('phase')
         if not is_name(name) or not is_name(phase):
             raise RuntimeError('the claim names a malformed volume or phase')
@@ -274,9 +275,29 @@ class KubernetesRuntime(ProcessRuntime):
             raise RuntimeError('a CSI volume with Delete reclaim policy is required')
         if not isinstance(pins, list) or 'external-provisioner.volume.kubernetes.io/finalizer' not in pins:
             raise RuntimeError('CSI deletion protection is required')
+        return name, volume, phase == 'Bound'
+
+    def _bound(self, claim=None):
+        """Whether the claim is bound. The volume is registered only after claim and volume prove that they match."""
+        matched = self._match(claim)
+        if not matched:
+            return False
+        name, _, bound = matched
         self.store.bind_volume(self.unit, name)
         self.volume = name
-        return phase == 'Bound'
+        return bound
+
+    def refuse_restoration(self):
+        """An unfinished restore can have a claim, a volume or a Pod that no other record names."""
+        if pending := self.store.restoration(self.root.name):
+            raise WriterFence(f'the restore {pending["operation"]} of the lost volume is unfinished; '
+                              'stop the host and see SNAPSHOTS.md, "If the restore fails"')
+
+    def _create_claim(self, metadata=None):
+        return self._create('persistentvolumeclaims', 'PersistentVolumeClaim', metadata=metadata, spec={
+            'accessModes': ['ReadWriteOncePod'], 'storageClassName': self.cluster.storage,
+            'resources': {'requests': {'storage': '10Gi'}},
+        })
 
     def _booted_before(self):
         """Not on this disk: the volume of a cloud unit holds its marker, and only the launcher in the Pod can read it."""
@@ -292,16 +313,14 @@ class KubernetesRuntime(ProcessRuntime):
             self.journal.clear()
 
     def provision(self):
+        self.refuse_restoration()
         self.cluster.verify_namespace()
         super().provision()
         self._require_stopped()
         if not self._get('persistentvolumeclaims'):
             if self.volume:
                 raise RuntimeError('registered cloud volume missing')
-            self._create('persistentvolumeclaims', 'PersistentVolumeClaim', spec={
-                'accessModes': ['ReadWriteOncePod'], 'storageClassName': self.cluster.storage,
-                'resources': {'requests': {'storage': '10Gi'}},
-            })
+            self._create_claim()
         wait_for(self._bound)
         self._verify_exclusive()
 
@@ -477,6 +496,7 @@ class KubernetesRuntime(ProcessRuntime):
             self._evict()
 
     def destroy(self):
+        self.refuse_restoration()
         super().destroy()
         claim = self._get('persistentvolumeclaims')
         if claim:

@@ -1,6 +1,7 @@
 """Exercise the host and Kubernetes SDK with a local API endpoint and an isolated S3 store."""
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -21,6 +22,7 @@ import pytest
 import cloud
 import cloud_acceptance
 import cloud_recovery
+import cloud_replace
 import cloud_restore
 import cloud_snapshot
 import unit_maintenance
@@ -36,6 +38,7 @@ from control import Control
 from fixtures import until
 from host import Host, Pump
 from object_store import SnapshotConflict, Snapshots
+from runtime import PLUGIN, exclusive
 from unit_snapshot import SnapshotRefused, restore_unit
 
 
@@ -74,19 +77,25 @@ class Api(BaseHTTPRequestHandler):
         path = self.path + '/' + name
         if path in self.server.resources:
             return self.reply({'reason': 'AlreadyExists'}, 409)
-        uid = data['metadata']['uid'] = 'uid-' + name
+        self.server.created += self.server.renewed
+        suffix = f'-{self.server.created}' if self.server.renewed else ''
+        uid = data['metadata']['uid'] = 'uid-' + name + suffix
         data['metadata']['resourceVersion'] = '1'
         if data['kind'] == 'Pod':
             self.schedule(data)
         if data['kind'] == 'PersistentVolumeClaim':
-            data['spec']['volumeName'] = 'pv-' + name
+            volume = data['spec']['volumeName'] = 'pv-' + name + suffix
             data['status'] = {'phase': 'Bound'}
-            self.server.resources['/api/v1/persistentvolumes/pv-' + name] = {
-                'metadata': {'name': 'pv-' + name, 'finalizers': ['external-provisioner.volume.kubernetes.io/finalizer']},
+            self.server.resources['/api/v1/persistentvolumes/' + volume] = {
+                'metadata': {'name': volume, 'uid': 'uid-' + volume, 'annotations': {'pv.kubernetes.io/provisioned-by': 'test'},
+                             'finalizers': ['external-provisioner.volume.kubernetes.io/finalizer']},
                 'spec': {'claimRef': {'namespace': self.path.split('/')[4], 'name': name, 'uid': uid},
-                         'persistentVolumeReclaimPolicy': 'Delete', 'csi': {'driver': 'test'},
+                         'persistentVolumeReclaimPolicy': 'Delete', 'csi': {'driver': 'test', 'volumeHandle': 'disk-' + volume},
                          'accessModes': data['spec']['accessModes']}}
         self.server.resources[path] = data
+        if data['kind'] in self.server.unanswered:
+            self.close_connection = True
+            return
         self.reply(data, 201)
 
     def schedule(self, pod):
@@ -100,7 +109,11 @@ class Api(BaseHTTPRequestHandler):
         pod['spec']['nodeName'] = 'node-a'
         pod['status'] = {'phase': 'Running', 'containerStatuses': container_statuses(pod, {'running': {}})}
         self.server.resources[attachment] = {
-            'spec': {'nodeName': 'node-a', 'source': {'persistentVolumeName': 'pv-' + claim}}}
+            'spec': {'nodeName': 'node-a', 'source': {'persistentVolumeName': self.claimed_volume(claim)}}}
+
+    def claimed_volume(self, claim):
+        found = self.server.resources.get(self.path.replace('/pods', '/persistentvolumeclaims/') + claim)
+        return found['spec']['volumeName'] if found else 'pv-' + claim
 
     def do_DELETE(self):
         current = self.server.resources[self.path]
@@ -163,6 +176,7 @@ def cluster(monkeypatch):
         server.kubelet, server.forced, server.conflicts = True, False, 0
         server.end_containers = lambda: 0
         server.patches, server.rejects, server.forbidden = [], set(), set()
+        server.renewed, server.created, server.unanswered = False, 0, set()
         server.resources = {'/api/v1/namespaces/sandbox': {'metadata': {'uid': 'cluster-a'}},
                             cloud.STORAGE_API + '/csidrivers/test': {'spec': {'attachRequired': True}}}
         configuration = kubernetes.client.Configuration()
@@ -1543,6 +1557,7 @@ class MaintenanceNode:
     def __init__(self, cluster, root):
         self.cluster, self.volume, self.scratch = cluster, root / 'volume', root / 'node-scratch'
         self.permit, self.log = root / 'JOB', root / 'node.log'
+        self.spare = root / 'spare'
         self.scratch.mkdir()
         self.process = None
         self.forwards = []
@@ -1575,11 +1590,15 @@ class MaintenanceNode:
             self.permit.write_text(secret['JOB'])
             command = pod['containers'][0]['command']
             assert command[:4] == [cloud_snapshot.PYTHON, '-E', '-s', cloud_snapshot.PROGRAM]
-            assert command[4:] == ['/unit', '/tmp', '/boot/JOB', '8001']
+            *mode, volume, scratch, permit, port = command[4:]
+            assert mode in ([], ['restore']) and [volume, scratch, permit, port] == ['/unit', '/tmp', '/boot/JOB', '8001']
+            if mode:
+                self.volume = self.spare / str(len(self.forwards))
+                (self.volume / 'lost+found').mkdir(parents=True)
             program = Path(cloud_snapshot.__file__).with_name(Path(cloud_snapshot.PROGRAM).name)
             with self.log.open('a') as output:
                 self.process = subprocess.Popen(
-                    [sys.executable, '-E', '-s', program, self.volume, self.scratch, self.permit, str(self.port)],
+                    [sys.executable, '-E', '-s', program, *mode, self.volume, self.scratch, self.permit, str(self.port)],
                     env={'PATH': os.environ['PATH']}, stdout=output, stderr=output)
         unit.forward_port = self.port
         child = Mock(poll=Mock(return_value=None))
@@ -2586,3 +2605,529 @@ def test_an_interrupted_preflight_leaves_no_private_copy(cluster, vanished, monk
     with pytest.raises(type(ending)):
         cloud_restore.verify_restore(state, 'heron', unit, 1)
     assert seen == [0o700, 0o700, 0o600] and footprint(cluster, state) == before
+
+
+@pytest.fixture
+def lost(cluster, slept, vanished):
+    """The same loss, on a cluster that gives every later object an identity of its own."""
+    cluster.renewed = True
+    return *vanished, slept[2]
+
+
+def reinstate(state, unit, epoch=1, lost_volume=None, **options):
+    confirmed = {'writer_fenced': True, 'ledger_current': True, **options}
+    return cloud_replace.restore(state, 'heron', unit, epoch, lost_volume or 'pv-bot-' + unit, **confirmed)
+
+
+def ledger(state, query):
+    with closing(sqlite3.connect(state / 'control.db')) as connection:
+        return connection.execute(query).fetchall()
+
+
+def registered(state):
+    (volume,), = ledger(state, 'SELECT volume FROM cloud_units')
+    return volume
+
+
+def record(state):
+    found = cloud_restore.open_restore(state, 'heron')
+    return found and {key: found[key] for key in ('claim', 'volume', 'volume_uid')}
+
+
+def remove_claim(cluster):
+    """What the operator and the CSI driver do with a failed restore."""
+    for path in [path for path in cluster.resources if path.startswith(VOLUMES + '/') or '/persistentvolumeclaims/' in path]:
+        cluster.resources.pop(path)
+
+
+def command(monkeypatch, state, *arguments):
+    monkeypatch.setattr(cloud_recovery.signal, 'signal', Mock())
+    monkeypatch.setattr('sys.argv', ['cloud_recovery.py', '--root', str(state), *arguments])
+    cloud_recovery.main()
+
+
+def confirmed_restore(unit):
+    return ('restore', 'heron', '--unit', unit, '--epoch', '1', '--lost-volume', 'pv-bot-' + unit, '--writer-fenced', '--ledger-current')
+
+
+def test_a_restore_registers_a_new_volume_and_the_next_wake_uses_it(cluster, lost, monkeypatch, capsys):
+    state, unit, manifest, node = lost
+    host = Host(state, 'kubernetes', idle=60, pump=RehearsedPump)
+    try:
+        host.execute('send', 'chat', '2', 'waits')
+        blocked(host)
+    finally:
+        host.close()
+    edit(state, 'DROP TABLE restores')
+    before = ledger(state, 'SELECT * FROM bots'), ledger(state, 'SELECT * FROM generations'), ledger(state, 'SELECT * FROM snapshots')
+    create_claim, create_pod, seen = cloud.KubernetesRuntime._create_claim, cloud.KubernetesRuntime._create_pod, []
+
+    def locked(step):
+        seen.append((step, record(state), registered(state)))
+        for lock in ('.control.lock', 'units/heron.lock'):
+            with pytest.raises(BlockingIOError):
+                exclusive(state / lock)
+
+    def claiming(runtime, metadata=None):
+        locked('claim')
+        return create_claim(runtime, metadata)
+
+    def starting(runtime, *arguments):
+        locked('pod')
+        return create_pod(runtime, *arguments)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud.KubernetesRuntime, '_create_claim', claiming)
+        patch.setattr(cloud.KubernetesRuntime, '_create_pod', starting)
+        command(patch, state, *confirmed_restore(unit))
+    output = capsys.readouterr().out
+    result, old = json.loads(output), 'pv-bot-' + unit
+    volume = result['volume']
+    claim = cluster.resources[f'/api/v1/namespaces/sandbox/persistentvolumeclaims/bot-{unit}']
+    assert volume != old and claim['metadata']['annotations'] == {cloud_replace.RESTORE: result['operation']}
+    assert seen == [('claim', {'claim': None, 'volume': None, 'volume_uid': None}, old),
+                    ('pod', {'claim': claim['metadata']['uid'], 'volume': volume, 'volume_uid': 'uid-' + volume}, old)]
+    assert (result['restored'], result['epoch'], result['lost_volume'], result['manifest'], result['waiting']) == (True, 1, old, manifest, 1)
+    assert registered(state) == volume and record(state) is None
+    assert (ledger(state, 'SELECT * FROM bots'), ledger(state, 'SELECT * FROM generations'), ledger(state, 'SELECT * FROM snapshots')) == before
+    assert [path.rsplit('/', 1)[1] for path in cluster.posts] == ['persistentvolumeclaims', 'secrets', 'pods']
+    assert kinds(cluster) == {'persistentvolumeclaims', 'persistentvolumes'} and node.exits[-1] == 128 + signal.SIGTERM
+    assert not (state / 'units/heron.boot').exists() and not (state / 'units/heron.snapshot').exists()
+    token = json.loads(node.permit.read_text())['token']
+    assert not any(value in output + (state / 'units/heron.log').read_text() for value in (token, *CREDENTIALS.values()))
+    assert (node.volume / 'home/users/owner/memory.json').read_text() == '{"note": "cedar"}'
+    with pytest.raises(SnapshotRefused, match='still has'):
+        reinstate(state, unit, lost_volume=volume)
+
+    host = Host(state, 'kubernetes', idle=60, pump=RehearsedPump)
+    try:
+        until(lambda: host.store.receipt('heron', 2)['reply'])
+        assert host.store.receipt('heron', 2)['attempt'] == 1 and host.pumps['heron'].runtime.volume == volume
+        generation = host.store.issue_generation('heron')
+        assert generation == {'unit': unit, 'issued': 2, 'confirmed': 1}
+        source = importlib.util.spec_from_file_location('unit_launch', PLUGIN / 'launch.py')
+        launch = importlib.util.module_from_spec(source)
+        source.loader.exec_module(launch)
+        assert launch.advance(node.volume, generation) == generation
+        host.execute('delete', 'heron')
+        until(lambda: not host.store.catalog())
+    finally:
+        host.close()
+    assert kinds(cluster) == set() and stored() == []
+
+
+@pytest.mark.parametrize('options,reason', [
+    ({'writer_fenced': False}, '--writer-fenced'), ({'ledger_current': False}, '--ledger-current'),
+    ({'epoch': 2}, 'not the recorded ones'), ({'unit': 'b2' * 16, 'lost_volume': 'pv-other'}, 'not the recorded ones'),
+    ({'lost_volume': 'pv-other'}, 'not the registered one'), ({'owner_mode': True}, 'other mode'),
+])
+def test_a_restore_needs_every_confirmation_and_the_exact_identity(cluster, lost, options, reason):
+    state, unit, _manifest, _node = lost
+    before = footprint(cluster, state)
+    with pytest.raises(SnapshotRefused, match=reason):
+        reinstate(state, **{'unit': unit, **options})
+    assert footprint(cluster, state) == before
+
+
+def test_a_restore_repeats_the_whole_preflight_before_the_first_change(cluster, lost, monkeypatch):
+    state, unit, _manifest, _node = lost
+    check = cloud_restore.check_archive
+
+    def late(*arguments):
+        check(*arguments)
+        cluster.resources[ATTACHMENTS + '/one'] = {'spec': {'nodeName': 'node-a', 'source': {'persistentVolumeName': 'pv-bot-' + unit}}}
+
+    monkeypatch.setattr(cloud_restore, 'check_archive', late)
+    with pytest.raises(SnapshotRefused, match='still attached'):
+        reinstate(state, unit)
+    assert cluster.posts == [] and record(state) is None
+
+
+class Killed(BaseException):
+    pass
+
+
+def interrupt(cluster, state, unit, monkeypatch, step):
+    """End a restore at one step, as `kill -9` would: no Pod is stopped afterwards."""
+    dies = Mock(side_effect=Killed)
+    with monkeypatch.context() as patch:
+        match step:
+            case 'before the claim':
+                patch.setattr(cloud.KubernetesRuntime, '_create_claim', dies)
+            case 'claim without an answer':
+                cluster.unanswered = {'PersistentVolumeClaim'}
+            case 'claim without a volume':
+                patch.setattr(cloud_replace.Replacement, '_bound', dies)
+            case 'before the pod':
+                patch.setattr(cloud_replace.Replacement, 'fill', dies)
+            case 'pod without an answer':
+                cluster.unanswered = {'Pod'}
+                patch.setattr(cloud.KubernetesRuntime, '_evict', dies)
+            case 'transfer':
+                patch.setattr(cloud_replace.Delivery, '_send', dies)
+                patch.setattr(cloud.KubernetesRuntime, '_evict', dies)
+            case 'restored':
+                patch.setattr(cloud.KubernetesRuntime, '_evict', dies)
+            case 'stopped':
+                patch.setattr(cloud_replace.Replacement, 'register', dies)
+            case 'inside the commit':
+                change = cloud_replace.change_one
+
+                def last(connection, statement, values):
+                    change(connection, statement, values)
+                    if 'cloud_units' in statement:
+                        raise Killed
+
+                patch.setattr(cloud_replace, 'change_one', last)
+        with pytest.raises((Killed, WriterFence)):
+            reinstate(state, unit)
+    cluster.unanswered = set()
+
+
+STEPS = ('before the claim', 'claim without an answer', 'claim without a volume', 'before the pod', 'pod without an answer',
+         'transfer', 'restored', 'stopped', 'inside the commit')
+
+
+@pytest.mark.parametrize('step', STEPS)
+def test_an_interrupted_restore_blocks_everything_until_it_is_discarded(cluster, lost, monkeypatch, capsys, step):
+    state, unit, _manifest, node = lost
+    interrupt(cluster, state, unit, monkeypatch, step)
+    assert 'If the restore fails' in capsys.readouterr().err or step == 'claim without an answer'
+    pending, old = cloud_restore.open_restore(state, 'heron'), 'pv-bot-' + unit
+    assert registered(state) == old and pending['lost_volume'] == old
+    assert bool(pending['claim']) is (step not in STEPS[:2]) and bool(pending['volume']) is (step not in STEPS[:3])
+    left = json.dumps(cluster.resources)
+    cluster.posts.clear()
+    host = Host(state, 'kubernetes', idle=60, pump=RehearsedPump)
+    try:
+        host.execute('send', 'chat', '2', 'waits')
+        assert f'restore {pending["operation"]} of the lost volume is unfinished' in blocked(host)['error']
+        with pytest.raises(RuntimeError, match='unfinished'):
+            host.store.issue_generation('heron')
+    finally:
+        host.close()
+    for attempt in (lambda: reinstate(state, unit), lambda: take(state, unit), lambda: cloud_restore.verify_restore(state, 'heron', unit, 1)):
+        with pytest.raises(RuntimeError, match='unfinished'):
+            attempt()
+    if step != 'before the claim':
+        with pytest.raises(SnapshotRefused, match='the cluster still has'):
+            cloud_replace.discard(state, 'heron', pending['operation'])
+    assert json.dumps(cluster.resources) == left and cluster.posts == [] and registered(state) == old
+    assert cloud_restore.open_restore(state, 'heron') == pending
+
+    with cloud_recovery.stopped_host(state, 'heron') as runtime:
+        seen = cloud_recovery.stop(runtime)
+        assert seen['record'] is None and seen['restore']['operation'] == pending['operation']
+    remove_claim(cluster)
+    assert cloud_replace.discard(state, 'heron', pending['operation'])['discarded'] == pending['operation']
+    result = reinstate(state, unit)
+    assert result['waiting'] == 1 and registered(state) == result['volume'] != pending['volume']
+    assert (node.volume / 'home/users/owner/memory.json').read_text() == '{"note": "cedar"}'
+
+
+@pytest.mark.parametrize('step', ['claim without an answer', 'transfer'])
+def test_a_delete_waits_for_the_discard_of_an_unfinished_restore(cluster, lost, monkeypatch, step):
+    state, unit, _manifest, _node = lost
+    interrupt(cluster, state, unit, monkeypatch, step)
+    left, objects = json.dumps(cluster.resources), stored()
+    host = Host(state, 'kubernetes', idle=60, pump=RehearsedPump)
+    try:
+        host.execute('delete', 'heron')
+        until(lambda: 'delete incomplete' in (host.pumps['heron'].error or ''))
+        assert 'unfinished' in host.pumps['heron'].error
+        with pytest.raises(RuntimeError, match='unfinished'):
+            host.store.finish_delete('heron')
+    finally:
+        host.close()
+    assert json.dumps(cluster.resources) == left and stored() == objects
+    with cloud_recovery.stopped_host(state, 'heron') as runtime:
+        operation = cloud_recovery.stop(runtime)['restore']['operation']
+    remove_claim(cluster)
+    cloud_replace.discard(state, 'heron', operation)
+    host = Host(state, 'kubernetes', idle=60, pump=RehearsedPump)
+    try:
+        until(lambda: not host.store.catalog())
+    finally:
+        host.close()
+    assert stored() == [] and kinds(cluster) == set()
+
+
+@pytest.mark.parametrize('status,fenced', [(403, False), (409, True)])
+def test_only_a_definite_refusal_of_the_claim_leaves_no_record(cluster, lost, monkeypatch, status, fenced):
+    state, unit, _manifest, _node = lost
+    create_claim = cloud.KubernetesRuntime._create_claim
+    if fenced:
+        def twice(runtime, metadata=None):
+            create_claim(runtime, metadata)
+            return create_claim(runtime, metadata)
+        monkeypatch.setattr(cloud.KubernetesRuntime, '_create_claim', twice)
+    else:
+        cluster.rejects = {'PersistentVolumeClaim'}
+    with pytest.raises(RuntimeError, match=str(status)):
+        reinstate(state, unit)
+    assert bool(record(state)) is fenced and registered(state) == 'pv-bot-' + unit and 'pods' not in kinds(cluster)
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('name', 'existed before'), ('uid', 'existed before'), ('disk', 'existed before'), ('lost name', 'existed before'),
+    ('static', 'not provisioned'), ('second volume', 'not the only one'), ('shared', 'not ReadWriteOncePod'), ('driver', 'require attachment'),
+    ('attached', 'attached before its first Pod'), ('handle', 'malformed CSI driver or handle'),
+])
+def test_a_restore_never_uses_a_volume_that_may_not_be_new(cluster, lost, monkeypatch, case, reason):
+    state, unit, _manifest, _node = lost
+    create_claim = cloud.KubernetesRuntime._create_claim
+    old = {'metadata': {'name': 'pv-old', 'uid': 'uid-old'}, 'spec': {'csi': {'driver': 'test', 'volumeHandle': 'disk-old'}}}
+    if case in ('name', 'uid', 'disk'):
+        cluster.resources[VOLUMES + '/pv-old'] = old
+
+    def bound_elsewhere(runtime, metadata=None):
+        claim = create_claim(runtime, metadata)
+        name = claim['spec']['volumeName']
+        volume = cluster.resources[f'{VOLUMES}/{name}']
+        match case:
+            case 'name' | 'lost name':
+                chosen = 'pv-old' if case == 'name' else runtime.volume
+                volume['metadata']['name'] = chosen
+                cluster.resources[f'{VOLUMES}/{chosen}'] = cluster.resources.pop(f'{VOLUMES}/{name}')
+                path = f'{runtime.base}/persistentvolumeclaims/{runtime.name}'
+                cluster.resources[path]['spec']['volumeName'] = chosen
+            case 'uid':
+                volume['metadata']['uid'] = 'uid-old'
+            case 'disk':
+                volume['spec']['csi']['volumeHandle'] = 'disk-old'
+            case 'handle':
+                volume['spec']['csi'].pop('volumeHandle')
+            case 'static':
+                volume['metadata']['annotations'] = {}
+            case 'shared':
+                volume['spec']['accessModes'] = ['ReadWriteOnce']
+            case 'driver':
+                cluster.resources[cloud.STORAGE_API + '/csidrivers/test']['spec']['attachRequired'] = False
+            case 'second volume':
+                cluster.resources[VOLUMES + '/pv-second'] = {'metadata': {'name': 'pv-second'}, 'spec': {'claimRef': volume['spec']['claimRef']}}
+            case 'attached':
+                cluster.resources[ATTACHMENTS + '/one'] = {'spec': {'nodeName': 'node-b', 'source': {'persistentVolumeName': name}}}
+        return claim
+
+    monkeypatch.setattr(cloud.KubernetesRuntime, '_create_claim', bound_elsewhere)
+    with pytest.raises(WriterFence, match=reason):
+        reinstate(state, unit)
+    assert [path.rsplit('/', 1)[1] for path in cluster.posts] == ['persistentvolumeclaims']
+    assert record(state) and registered(state) == 'pv-bot-' + unit
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('claim uid', 'gone or was replaced'), ('claim annotation', 'gone or was replaced'), ('no claim', 'gone or was replaced'),
+    ('volume uid', 'volume of the restore was replaced'), ('claim released', 'exclusive claim unavailable'),
+    ('lost volume', 'lost volume is back'), ('lost attachment', 'unconfirmed'), ('new attachment', 'unconfirmed'),
+    ('unclear attachment', 'malformed volume attachment'), ('pod', 'Pod or Secret'), ('boot', 'still recorded'),
+    ('namespace', 'namespace replaced'), ('manifest', 'not the recorded one'), ('later epoch', 'later epochs'), ('login', 'no usable login'),
+    ('mail', 'ledger entry of the Bot changed'), ('generation', 'ledger entry of the Bot changed'), ('deleting', 'ledger entry of the Bot changed'),
+    ('registration', 'ledger entry of the Bot changed'), ('record', 'record of the restore'),
+])
+def test_a_restore_checks_all_evidence_again_before_it_registers(cluster, lost, monkeypatch, case, reason):
+    state, unit, _manifest, _node = lost
+    register_volume = cloud_replace.Replacement.register
+    base, name = '/api/v1/namespaces/sandbox', 'bot-' + unit
+
+    def changed(replacement):
+        assert (state / 'units/heron.boot').exists() is False and 'pods' not in kinds(cluster)
+        claim = cluster.resources[f'{base}/persistentvolumeclaims/{name}']
+        resource = {'metadata': {'name': name, 'uid': 'one', 'resourceVersion': '1', 'labels': {'deerflow.io/unit': unit}}, 'spec': {}}
+        attached = {'lost attachment': {'persistentVolumeName': replacement.unit.volume}, 'unclear attachment': {},
+                    'new attachment': {'persistentVolumeName': replacement.volume}}
+        statement = {'mail': 'UPDATE bots SET tail=tail+1', 'generation': 'UPDATE generations SET issued=issued+1',
+                     'deleting': 'UPDATE bots SET deleting=1', 'registration': "UPDATE cloud_units SET volume='pv-other'",
+                     'record': "UPDATE restores SET volume_uid='other'"}.get(case)
+        if statement:
+            edit(state, statement)
+        match case:
+            case 'claim uid':
+                claim['metadata']['uid'] = 'other'
+            case 'claim annotation':
+                claim['metadata']['annotations'] = {}
+            case 'claim released':
+                claim['metadata']['deletionTimestamp'] = 'now'
+            case 'no claim':
+                cluster.resources.pop(f'{base}/persistentvolumeclaims/{name}')
+            case 'volume uid':
+                cluster.resources[f'{VOLUMES}/{replacement.volume}']['metadata']['uid'] = 'other'
+            case 'lost volume':
+                cluster.resources[f'{VOLUMES}/{replacement.unit.volume}'] = {'metadata': {'name': replacement.unit.volume}, 'spec': {}}
+            case 'lost attachment' | 'new attachment' | 'unclear attachment':
+                cluster.resources[ATTACHMENTS + '/one'] = {'spec': {'nodeName': 'node-b', 'source': attached[case]}}
+            case 'pod':
+                cluster.resources[f'{base}/pods/{name}'] = resource
+                replacement.unit.pod_uid = None
+            case 'boot':
+                replacement.unit.journal.open()
+            case 'namespace':
+                cluster.resources[base]['metadata']['uid'] = 'another'
+            case 'manifest' | 'later epoch':
+                storage = replacement.unit.snapshots
+                if case == 'manifest':
+                    storage.client.delete_object(Bucket=BUCKET, Key=storage.prefix + 'epochs/1/MANIFEST')
+                else:
+                    storage.client.put_object(Bucket=BUCKET, Key=storage.prefix + 'epochs/4/payload-one', Body=b'one')
+            case 'login':
+                (state / 'units/heron.login').unlink()
+        register_volume(replacement)
+
+    monkeypatch.setattr(cloud_replace.Replacement, 'register', changed)
+    with pytest.raises(WriterFence, match=reason):
+        reinstate(state, unit)
+    assert record(state) and registered(state) == ('pv-other' if case == 'registration' else 'pv-bot-' + unit)
+
+
+@pytest.mark.parametrize('volume', [
+    {'metadata': {'name': 'pv-old'}, 'spec': {}}, {'metadata': {'name': 'pv-old', 'uid': ['one']}, 'spec': {}},
+    *({'metadata': {'name': 'pv-old', 'uid': 'one'}, 'spec': {'csi': source}} for source in (
+        None, [], {'driver': 'test'}, {'driver': 'test', 'volumeHandle': ['one']}, {'driver': {}, 'volumeHandle': 'one'})),
+])
+def test_an_unclear_volume_ends_the_restore_before_its_record(cluster, lost, volume):
+    state, unit, _manifest, _node = lost
+    cluster.resources[VOLUMES + '/pv-old'] = volume
+    with pytest.raises(RuntimeError, match='malformed'):
+        reinstate(state, unit)
+    assert cluster.posts == [] and record(state) is None
+
+
+def test_the_bind_guard_refuses_another_volume_after_a_restore(cluster, lost):
+    state, unit, _manifest, _node = lost
+    volume = reinstate(state, unit)['volume']
+    claim = cluster.resources[f'/api/v1/namespaces/sandbox/persistentvolumeclaims/bot-{unit}']
+    other = json.loads(json.dumps(cluster.resources[f'{VOLUMES}/{volume}']))
+    other['metadata'].update(name='pv-other', uid='uid-other')
+    cluster.resources[VOLUMES + '/pv-other'] = other
+    claim['spec']['volumeName'] = 'pv-other'
+    cluster.posts.clear()
+    host = Host(state, 'kubernetes', idle=60, pump=RehearsedPump)
+    try:
+        host.execute('send', 'chat', '2', 'waits')
+        assert 'cloud volume identity changed' in blocked(host)['error']
+    finally:
+        host.close()
+    assert cluster.posts == [] and registered(state) == volume
+
+
+def test_a_claim_that_was_replaced_before_the_pod_gets_no_archive(cluster, lost, monkeypatch):
+    state, unit, _manifest, node = lost
+    create_pod = cloud.KubernetesRuntime._create_pod
+
+    def replaced(runtime, *arguments):
+        cluster.resources[f'{runtime.base}/persistentvolumeclaims/{runtime.name}']['metadata']['uid'] = 'other'
+        return create_pod(runtime, *arguments)
+
+    monkeypatch.setattr(cloud.KubernetesRuntime, '_create_pod', replaced)
+    with pytest.raises(WriterFence, match='gone or was replaced'):
+        reinstate(state, unit)
+    assert not node.exits[1:] and node.volume.name == 'volume' and not node.spare.exists()
+    assert 'pods' not in kinds(cluster) and record(state) and registered(state) == 'pv-bot-' + unit
+
+
+def test_a_silent_node_keeps_both_fences_and_release_sees_the_new_volume(cluster, lost):
+    state, unit, _manifest, node = lost
+    cluster.kubelet = False
+    with pytest.raises(WriterFence, match='new volume was not registered.*unfinished'):
+        reinstate(state, unit)
+    pending = cloud_restore.open_restore(state, 'heron')
+    boot = json.loads((state / 'units/heron.boot').read_text())
+    assert boot['requested'] and boot['stopped'] is None and boot['volume'] == registered(state) == 'pv-bot-' + unit
+    with cloud_recovery.stopped_host(state, 'heron') as runtime:
+        assert cloud_recovery.inspect(runtime)['attached'] == ['node-a']
+        with pytest.raises(WriterFence, match='still attached'):
+            cloud_recovery.release(runtime, boot['boot'], 'node-a', True)
+        node.end()
+        detach(cluster, cluster.resources[pod_path(runtime)])
+        cluster.forced = True
+        assert cloud_recovery.release(runtime, boot['boot'], 'node-a', True)['restore']['volume'] == pending['volume']
+    with pytest.raises(SnapshotRefused, match='still has'):
+        cloud_replace.discard(state, 'heron', pending['operation'])
+    assert record(state) and registered(state) == 'pv-bot-' + unit
+
+
+@pytest.mark.parametrize('damaged', [1, 3])
+def test_a_restore_repeats_a_damaged_upload_within_its_bound(cluster, lost, monkeypatch, damaged):
+    state, unit, _manifest, node = lost
+    send, sizes = cloud_replace.Delivery._send, []
+
+    def unreliable(delivery, archive, size):
+        sizes.append(size)
+        if len(sizes) <= damaged:
+            broken = archive.with_name('broken')
+            broken.write_bytes(bytes(size))
+            archive = broken
+        send(delivery, archive, size)
+
+    monkeypatch.setattr(cloud_replace.Delivery, '_send', unreliable)
+    if damaged == 1:
+        assert reinstate(state, unit)['restored'] and len(sizes) == 2
+        return
+    with pytest.raises(WriterFence, match='did not arrive intact in 3 transfers'):
+        reinstate(state, unit)
+    assert len(sizes) == 3 and [path.name for path in node.volume.iterdir()] == ['lost+found']
+    assert registered(state) == 'pv-bot-' + unit and record(state) and 'pods' not in kinds(cluster)
+
+
+def test_the_status_decides_when_the_answer_to_an_upload_is_lost(cluster, lost, monkeypatch):
+    state, unit, _manifest, _node = lost
+    send, sent = cloud_replace.Delivery._send, []
+
+    def unanswered(delivery, archive, size):
+        sent.append(size)
+        send(delivery, archive, size)
+        delivery.child.poll.return_value = 1
+        delivery.client.put = Mock(side_effect=httpx.ReadError('lost'))
+        send(delivery, archive, size)
+
+    monkeypatch.setattr(cloud_replace.Delivery, '_send', unanswered)
+    assert reinstate(state, unit)['restored'] and len(sent) == 1
+
+
+JOB = {'unit': 'a1' * 16, 'epoch': 1, 'size': 7, 'sha256': 'c3' * 32}
+
+
+@pytest.mark.parametrize('reports,reason', [
+    ([{'state': 'restored', **JOB}], 'unexpected answer'),
+    *([[{'state': 'waiting', 'failures': 0}, {'state': 'restored', **JOB, **change}], 'unexpected answer'] for change in (
+        {'epoch': 2}, {'epoch': True}, {'epoch': 1.0}, {'unit': 'b2' * 16}, {'size': 8}, {'sha256': 'd4' * 32}, {'extra': 1})),
+    ([{'state': 'waiting', 'failures': 0}, {'state': 'restored'}], 'unexpected answer'),
+    ([{'state': 'ready'}], 'unexpected answer'), ([['restored']], 'unexpected answer'),
+    ([{'state': 'refused', 'error': 'the volume is not fresh'}], 'refused the restore.*not fresh'),
+    ([{'state': 'waiting', 'failures': 0}, {'state': 'installing'}, {'state': 'restored', **JOB}], None),
+])
+def test_only_the_exact_restored_status_after_an_upload_counts(monkeypatch, reports, reason):
+    monkeypatch.setattr(cloud_snapshot, 'POLL', 0)
+    delivery = cloud_replace.Delivery(Mock(), 'token')
+    delivery._url, delivery._send, delivery.client = Mock(), Mock(), Mock()
+    delivery.client.get.side_effect = [Mock(is_success=True, json=Mock(return_value=report)) for report in reports]
+    if reason:
+        with pytest.raises(RuntimeError, match=reason):
+            delivery.deliver(Path('archive'), JOB)
+    else:
+        delivery.deliver(Path('archive'), JOB)
+        delivery._send.assert_called_once_with(Path('archive'), 7)
+
+
+def test_a_discard_needs_the_exact_operation_and_an_empty_cluster(cluster, lost, monkeypatch, capsys):
+    state, unit, _manifest, _node = lost
+    with pytest.raises(SnapshotRefused, match='not the unfinished restore'):
+        cloud_replace.discard(state, 'heron', 'one')
+    interrupt(cluster, state, unit, monkeypatch, 'before the pod')
+    pending = cloud_restore.open_restore(state, 'heron')
+    remove_claim(cluster)
+    for operation, options, reason in (('one', {}, 'not the unfinished restore'), (pending['operation'], {'owner_mode': True}, 'other mode')):
+        with pytest.raises(SnapshotRefused, match=reason):
+            cloud_replace.discard(state, 'heron', operation, **options)
+    cluster.resources[ATTACHMENTS + '/one'] = {'spec': {'nodeName': 'node-b', 'source': {'persistentVolumeName': pending['volume']}}}
+    with pytest.raises(SnapshotRefused, match='still attached'):
+        cloud_replace.discard(state, 'heron', pending['operation'])
+    cluster.resources.pop(ATTACHMENTS + '/one')
+    cluster.resources[f'{VOLUMES}/{pending["volume"]}'] = {'metadata': {'name': pending['volume']}, 'spec': {}}
+    with pytest.raises(SnapshotRefused, match=pending['volume']):
+        cloud_replace.discard(state, 'heron', pending['operation'])
+    remove_claim(cluster)
+    capsys.readouterr()
+    command(monkeypatch, state, 'discard-restore', 'heron', '--operation', pending['operation'])
+    assert json.loads(capsys.readouterr().out)['registered_volume'] == registered(state) == 'pv-bot-' + unit
+    assert record(state) is None
