@@ -207,6 +207,7 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 | `host.py`, `consumer.py` | CLI over private Unix socket, alarm tick, one serial pump per Bot, one subprocess per delivery attempt. The consumer gets session data on stdin, not argv. No direct unit DB access. |
 | `cloud.py`, `object_store.py` | Optional Kubernetes runtime and verified S3 prefix cleanup. See [cloud setup](#kubernetes-sandbox). |
 | `unit_snapshot.py` | [Publish a stopped unit or restore it into a new staging directory](SNAPSHOTS.md). |
+| `unit_recovery.py` | [Put the missing unit of a stopped `process` host back](SNAPSHOTS.md#put-a-missing-unit-back) from its last idle snapshot. |
 | `idle_snapshot.py`, `test_idle_snapshot.py` | [Opt-in snapshot at every idle stop](SNAPSHOTS.md#snapshot-at-every-idle-stop) of a `process` unit, and its offline tests. |
 | `runtime.py`, `unit/launch.py` | `BotSandboxRuntime` with `provision`, `attach_volume`, `resume`, `pause`, `destroy`, `status`; process and Docker backends. One-use boot permit, host attachment lock and inherited writer lock before `exec` of single-worker Uvicorn. |
 | `unit/config.yaml`, `unit/extensions.json`, `unit/bot.py` | Required extension router, trusted lead middleware for persona, deterministic LangChain provider for event rules. Native tool-mode DeerMem plus read/write tools, optional catalog models, skills and approved read-only MCP tools. |

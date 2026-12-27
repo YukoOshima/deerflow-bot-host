@@ -12,7 +12,7 @@ base = "python:3.12-slim-bookworm"
 digest = "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
 
 [files]
-entrypoints = ["host.py", "desk.py", "im_bridge.py", "cloud_recovery.py", "cloud_acceptance.py", "unit_snapshot.py"]
+entrypoints = ["host.py", "desk.py", "im_bridge.py", "cloud_recovery.py", "cloud_acceptance.py", "unit_snapshot.py", "unit_recovery.py"]
 guides = ["README.md", "DEPLOY.md", "OWNER.md", "IM.md", "CLOUD.md"]
 assets = [
     "Dockerfile",
