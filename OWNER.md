@@ -55,7 +55,7 @@ On a refusal while awake the host ends the unit's write key, the stream and the 
    mv /srv/bot-tokens/alice.new /srv/bot-tokens/alice
    ```
 
-The owner can now create Bots at `/workspace/bots`. An operator can also run `register-for ACCOUNT BOT ROUTE`. In `status`, `held` states why a Bot is not verified.
+The owner can now create Bots at `/workspace/bots`. An operator can also run `register-for ACCOUNT BOT ROUTE`. In `status`, `held` states why a Bot is not verified. "the Gateway does not require authentication" means that the anonymous request got a `200` with a JSON body. "the Gateway check failed: …" means that the Gateway gave no usable verdict. It ends with the HTTP status, the error type such as `ConnectError`, or `deadline`, and never contains a credential.
 
 To end an authorization, disable the account, or revoke the PAT with `DELETE /api/v1/auth/pats/{id}`. Removing the token file has the same effect.
 
