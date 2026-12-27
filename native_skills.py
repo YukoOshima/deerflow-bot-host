@@ -84,7 +84,8 @@ class Skills:
         file = self.root / 'config.yaml'
         config = yaml.safe_load(file.read_text('utf-8')) if file.exists() else {}
         source = (config or {}).get('skills') or {}
-        self.skills = self.root / (source.get('path') or os.getenv('DEER_FLOW_SKILLS_PATH') or 'skills')
+        skill_path = source.get('path') or os.getenv('DEER_FLOW_SKILLS_PATH') or 'skills'
+        self.skills = (self.root / skill_path).resolve()
         settings = (config or {}).get('database') or {}
         backend = settings.get('backend', 'sqlite')
         sqlite_dir = settings.get('sqlite_dir', '.deer-flow/data')

@@ -43,6 +43,25 @@ def test_projection_drops_hidden_content_tools_history_and_untrusted_fields():
                       encode('end', None)]
 
 
+def test_late_join_projects_only_visible_suffix_after_metadata_eviction():
+    def replay(index, **fields):
+        frame = encode('messages', [{**CHUNK, **fields}, CONTEXT])
+        return frame[:-1] + f'id: 1730000000000-{index}\n\n'.encode()
+
+    retained = [replay(index, content=str(index)) for index in range(346, 601)]
+    actual = feed(replay(345, hidden=True), *retained, replay(601, content='live'), encode('end', {}))
+    assert actual[0] == encode('metadata', {**IDENTITY, 'partial': True})
+    assert actual[1:-1] == [encode('messages', [{'type': 'AIMessageChunk', 'id': 'run-1-0', 'content': text}, {'partial': True}])
+                            for text in [*map(str, range(346, 601)), 'live']]
+    assert actual[-1] == encode('end', None)
+    for invalid in (0, 'not-a-cursor'):
+        assert feed(replay(invalid)) == []
+    with pytest.raises(ValueError, match='mismatched'):
+        feed(replay(345), encode('metadata', {**IDENTITY, 'run_id': 'other'}))
+    with pytest.raises(ValueError, match='missing Run metadata'):
+        feed(b'event: metadata\n\n', replay(345))
+
+
 def test_stream_does_not_forward_errors_or_follow_a_different_run():
     for mismatch in [{'thread_id': 'other'}, {'run_id': 'other'}]:
         with pytest.raises(ValueError, match='mismatched'):

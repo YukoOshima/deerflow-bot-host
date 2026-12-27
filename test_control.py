@@ -170,6 +170,8 @@ def test_original_route_only_and_unknown(store):
     store.accept('room', 'a', 'msg')
     store.record_import('heron', 1, 'run-a')
     outcome = {'run_id': 'run-a', 'status': 'success'}
+    for invalid in (['text'], {}, 42, None, '  '):
+        assert store.send_once('heron', 1, 'room', invalid, **outcome).status == 'rejected_before_send'
     assert store.send_once('heron', 1, 'wrong', 'OK', **outcome).status == 'rejected_before_send'
     store.db.execute('PRAGMA query_only=ON')
     assert store.send_once('heron', 1, 'room', 'OK', **outcome).status == 'unknown'
@@ -301,6 +303,28 @@ def test_policy_validation_and_legacy_profile_migration(tmp_path):
         assert store.personas('heron') == []
     finally:
         store.close()
+
+
+def test_persona_pinned_before_import_survives_restart(tmp_path):
+    policy = {'avatar': 'bot', 'model': 'fixture', 'skills': [], 'tools': []}
+    first = Control(tmp_path)
+    first.register('heron', 'room', 'Assistant', 'First', policy)
+    first.accept('room', '1', 'hello')
+    first.prepare_admission('heron', 1, 1)
+    first.update('heron', 'room', 'Assistant', 'Second', policy, blocked=True)
+    first.close()
+    second = Control(tmp_path)
+    try:
+        with pytest.raises(ValueError, match='persona changed'):
+            second.prepare_admission('heron', 1, 1)
+        second.record_import('heron', 1, 'original')
+        assert second.receipt('heron', 1)['run_personas'][0]['revision'] == 1
+        second.operator_retry('heron', 'room')
+        second.prepare_admission('heron', 1, 2)
+        second.record_import('heron', 1, 'replacement', 2)
+        assert second.receipt('heron', 1)['run_personas'][1]['revision'] == 2
+    finally:
+        second.close()
 
 
 def test_run_persona_links_survive_retry_until_delete(store):

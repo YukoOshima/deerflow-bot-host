@@ -90,6 +90,26 @@ def test_configured_directory_and_aggregate_limit(catalog):
         skills.resolve(['alpha', 'beta'])
 
 
+@pytest.mark.parametrize('path', ['alias', 'backend/../shared'])
+def test_configured_skill_root_is_pinned_but_child_links_are_rejected(catalog, path):
+    shared = catalog.root / 'shared'
+    alias = catalog.root / 'alias'
+    install(shared / 'public', 'reader')
+    alias.symlink_to(shared)
+    (catalog.root / 'config.yaml').write_text(f'skills: {{path: {path}}}')
+    skills = Skills(catalog.root)
+    assert [item['id'] for item in skills.options()] == ['reader']
+    alias.unlink()
+    assert skills.resolve(['reader']) == {'reader': 'Instructions'}
+    public = shared / 'public'
+    moved = public.rename(catalog.root / 'moved')
+    public.symlink_to(moved)
+    with pytest.raises(ValueError, match='skill catalog unavailable'):
+        skills.options()
+    with pytest.raises(ValueError, match='skill unavailable'):
+        skills.resolve(['reader'])
+
+
 def test_unsupported_enrollment_database_is_not_bypassed(catalog):
     install(catalog.skills / 'public', 'reader')
     (catalog.root / 'config.yaml').write_text('database: {backend: postgres}')

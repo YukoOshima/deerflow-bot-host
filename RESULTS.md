@@ -1,5 +1,11 @@
 # Local evidence — DeerFlow #9332
 
+## Queue and stream recovery (2026-12-27)
+
+The process Gateway and a loopback model fixture emitted 600 text chunks before completion. A late JavaScript SDK subscriber through the desk received a partial suffix while the model was still held open. Disconnecting the viewer and releasing the provider left all 600 chunks in the saved reply. The consumer tests separately use a simulated clock and structured blocks to verify a successful reply after 601 seconds through the SQLite receipt.
+
+The process crash drill passed K0–K3 with acknowledgements in order. The separate drain drill on DeerFlow fc42f0ca7 rejected all 13 new admissions, then recovered the stored memory and both ordered deliveries after SIGKILL. This is an opt-in runtime snapshot, not evidence that the default runtime implements drain.
+
 
 ## Local Bot desk (2026-12-27)
 
