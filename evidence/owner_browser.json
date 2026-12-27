@@ -1,26 +1,24 @@
 {
-  "passed": false,
+  "passed": true,
   "verdict": {
     "scenario_finished": true,
-    "every_check_passed": false,
+    "every_check_passed": true,
     "no_cross_user_request_or_text": true,
     "stored_data_belongs_to_its_user": true,
     "no_credential_in_logs_or_state": true
   },
-  "failed_checks": [
-    "the login page tells a suspended user why, and lets another user sign in"
-  ],
+  "failed_checks": [],
   "tested": {
     "deerflow": {
-      "commit": "e1a2f5d9248c1ce91450786abf2f9c62795403df",
+      "commit": "afb20b462c1fa4c5b41022054bb23a946402e637",
       "files": 4379,
-      "sha256": "ead9b7938e6586f05ff2087355208dbb1cd00c24d41bbdf99dce0165241fd7e3",
+      "sha256": "c9ce496aeb443a67f7b7f436ba9209ea7dc37a5b9fd69640652a47dbdfc75350",
       "uncommitted": {}
     },
     "host": {
-      "commit": "42b57ca9c953ab7b696b07cb5056d3c9bba812ab",
+      "commit": "f3c0c120ac1a2a67f25eb3d56b15e2142e6e0b61",
       "files": 53,
-      "sha256": "d904f783110516beb3340b3f29e44443517ca505fabd9cb0f48eb815d80c8282",
+      "sha256": "0a1b125a0efd45b3869139049dbfb977006915cea4ec4a761ec96c095dda3f53",
       "uncommitted": {}
     },
     "unit_runtime": {
@@ -29,7 +27,7 @@
       "sha256": "d237389ad0a03e58e0c00c0a0744c34ffb22f1d865e38b0af5988b50aebe496d"
     }
   },
-  "build_id": "LuWNC0RUPnW7Kob6JDypY",
+  "build_id": "TzQXPJobys0X1q3E6x9S9",
   "changed_since_build": {
     "deerflow": [],
     "host": []
@@ -46,7 +44,6 @@
   },
   "platform": "Darwin arm64",
   "browser": "151.0.7922.34",
-  "workaround": "cookies cleared, because the login page did not open with the session of a suspended account",
   "checks": {
     "A gets a private Bot reply and a Classic reply": {
       "passed": true
@@ -205,9 +202,9 @@
       "passed": true
     },
     "the login page tells a suspended user why, and lets another user sign in": {
-      "passed": false,
+      "passed": true,
       "detail": {
-        "page": "This page couldn’t load\n\nReload to try again, or go back.\n\nReload\nBack"
+        "page": "DeerFlow\n\nSign in to your account\n\nEmail\nPassword\nKeep me signed in\nKeep this browser session when possible. DeerFlow stores only your email, never your password.\n\nThis account has been disabled. Cont"
       }
     },
     "the host stops the Bot of A only": {
@@ -233,7 +230,7 @@
       "passed": true,
       "detail": {
         "phase": "stopped",
-        "held": "the Gateway does not require authentication"
+        "held": "the Gateway check failed: ConnectError"
       }
     },
     "the outage shows nothing of A to B": {
@@ -275,20 +272,19 @@
     }
   },
   "timings": {
-    "suspension_to_stopped_bot": 22414,
-    "outage_to_paused_bot": 13254,
-    "token_revocation_to_notice": 22933
+    "suspension_to_stopped_bot": 5021,
+    "outage_to_paused_bot": 15153,
+    "token_revocation_to_notice": 22945
   },
   "violations": [],
   "classic_text_after_switch": [],
   "counts": {
-    "requests": 1216,
+    "requests": 1219,
     "desk": {
-      "bots 200": 28,
-      "bots 401": 1,
+      "bots 200": 32,
       "bots 403 probe": 4,
-      "bots 403": 6,
-      "bots 503": 8,
+      "bots 403": 4,
+      "bots 503": 10,
       "create 200": 2,
       "create 403 probe": 2,
       "create 403": 1,
@@ -296,12 +292,12 @@
       "delete 409 probe": 2,
       "handoff 403 probe": 2,
       "handoff 409 probe": 2,
-      "history 200": 90,
+      "history 200": 102,
       "history 401": 1,
       "history 403 probe": 2,
       "history 403": 1,
       "history 409 probe": 4,
-      "history 503": 9,
+      "history 503": 10,
       "options 200": 3,
       "options 403 probe": 2,
       "retry 403 probe": 2,
@@ -309,79 +305,39 @@
       "send 202": 6,
       "send 403 probe": 2,
       "send 409 probe": 4,
-      "stream 200": 5,
+      "stream 200": 6,
       "stream 403 probe": 2,
       "stream 409 probe": 2,
       "stream 409": 7,
       "update 403 probe": 2,
       "update 409 probe": 2
     },
-    "frames": 222,
+    "frames": 213,
     "session_changes": 13,
     "responses_with_own_bot_data": {
-      "A": 78,
-      "B": 48
+      "A": 91,
+      "B": 53
     },
     "first_refusal_in_the_open_tab": [
       {
         "after": "second",
-        "milliseconds": 1938
+        "milliseconds": 1949
       },
       {
         "after": "operator",
-        "milliseconds": 1578
+        "milliseconds": 681
       }
     ],
     "unread_responses": {
+      "/api/langgraph/threads/:id 200": 1,
       "/github-stars 204": 10,
-      "desk stream 200": 4,
-      "page data 200": 65
+      "desk stream 200": 6,
+      "page data 200": 63
     },
     "unidentified_requests": 0
   },
-  "page_errors": [
-    {
-      "step": "suspend",
-      "page": "second",
-      "milliseconds_after_session_change": 1905,
-      "message": "Minified React error #130; visit https://react.dev/errors/130?args[]=undefined&args[]= for the full message or use the non-minified dev environment for full errors and additional helpful warnings.",
-      "stack": [
-        "at rC (http://localhost:63750/_next/static/chunks/3h2jbhpf8o0jc.js:1:57233)",
-        "at i (http://localhost:63750/_next/static/chunks/3h2jbhpf8o0jc.js:1:68776)",
-        "at http://localhost:63750/_next/static/chunks/3h2jbhpf8o0jc.js:1:70900",
-        "at oK (http://localhost:63750/_next/static/chunks/3h2jbhpf8o0jc.js:1:93196)",
-        "at id (http://localhost:63750/_next/static/chunks/3h2jbhpf8o0jc.js:1:104492)",
-        "at ih (http://localhost:63750/_next/static/chunks/3h2jbhpf8o0jc.js:1:110658)",
-        "at sw (http://localhost:63750/_next/static/chunks/3h2jbhpf8o0jc.js:1:151607)",
-        "at http://localhost:63750/_next/static/chunks/3h2jbhpf8o0jc.js:1:151452"
-      ],
-      "requests_before": [
-        "GET /login 500"
-      ]
-    }
-  ],
-  "settings_dialog_reopened": [
-    {
-      "step": "switch A to B",
-      "viewer": "B"
-    },
-    {
-      "step": "switch B to A",
-      "viewer": "A"
-    },
-    {
-      "step": "stale tab",
-      "viewer": "B"
-    },
-    {
-      "step": "stale tab",
-      "viewer": "A"
-    },
-    {
-      "step": "recovery",
-      "viewer": "A"
-    }
-  ],
+  "page_errors": [],
+  "settings_dialog_reopened": [],
   "stored": {
     "bots": {
       "A": [
