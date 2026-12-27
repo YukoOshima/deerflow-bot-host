@@ -18,6 +18,18 @@ def store(tmp_path):
     control.close()
 
 
+def test_handoff_checks_target_before_inserting(store):
+    store.begin_delete('heron')
+    store.finish_delete('heron')
+    store.register('crane', 'room', 'Reader', '')
+    for target in [('heron', 'Reader'), ('crane', 'Old name')]:
+        with pytest.raises(ValueError):
+            store.accept('room', '1', 'private', source='web', target=target)
+    assert not store.history('room')
+    for attempt in range(2):
+        assert store.accept('room', '1', 'approved', source='web', target=('crane', 'Reader')) == {'bot': 'crane', 'seq': 1}
+
+
 def test_history_is_scoped_bounded_and_fenced(store):
     store.register('crane', 'other')
     store.accept('other', '1', 'private')
@@ -275,14 +287,46 @@ def test_policy_validation_and_legacy_profile_migration(tmp_path):
                         {'avatar': prefix + base64.b64encode(jpeg[:-2] + b'x\xff\xd9').decode()},
                         {'model': 'other'}, {'skills': ['plan', 'plan']}, {'skills': ['other']},
                         {'tools': ['read_file', 'read_file']}, {'tools': ['unknown']}, {'tools': 'bash'},
-                        {'tools': [[]]}, {'extra': True}):
+                        {'tools': [[]]}, {'extra': True}, {'model': 'deerflow:'}, {'skills': ['skill:']},
+                        {'mcp': ['bash']}, {'mcp': ['mcp_one', 'mcp_one']}, {'mcp': 'mcp_one'}):
             with pytest.raises(ValueError):
                 store.update('heron', 'room', 'New', 'New note', {**policy, **invalid})
             assert store.catalog()[0] == old
         store.update('heron', 'room', 'New', 'New note', policy)
         assert store.catalog()[0]['policy'] == policy
+        store.update('heron', 'room', 'New', 'New note', {**policy, 'tools': []})
+        assert store.personas('heron') == [{'revision': 1, 'display_name': 'Old', 'instructions': 'Note'},
+                                          {'revision': 2, 'display_name': 'New', 'instructions': 'New note'}]
+        store.begin_delete('heron')
+        assert store.personas('heron') == []
     finally:
         store.close()
+
+
+def test_volume_generation_rejects_stale_boot_rollback_and_reuse(store, tmp_path):
+    from unit.launch import advance
+
+    first = store.issue_generation('heron')
+    assert advance(tmp_path, first) == first
+    with pytest.raises(RuntimeError, match='replayed'):
+        advance(tmp_path, first)
+    second = store.issue_generation('heron')
+    with pytest.raises(RuntimeError, match='stale'):
+        store.confirm_generation('heron', first)
+    advance(tmp_path, second)
+    store.confirm_generation('heron', second)
+    third = store.issue_generation('heron')
+    with pytest.raises(RuntimeError, match='wrong volume'):
+        advance(tmp_path, {**third, 'unit': 'other'})
+    (tmp_path / '.generation').unlink()
+    with pytest.raises(RuntimeError, match='rolled back'):
+        advance(tmp_path, third)
+    store.begin_delete('heron')
+    with pytest.raises(ValueError):
+        store.issue_generation('heron')
+    store.finish_delete('heron')
+    store.register('heron', 'new')
+    assert store.issue_generation('heron')['unit'] != first['unit']
 
 
 def test_profile_edits_require_matching_route_and_quiescent_bot(store):

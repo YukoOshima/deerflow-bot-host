@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 
 import runtime
@@ -19,6 +20,20 @@ def load_unit(monkeypatch, tools):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_every_sqlite_writer_must_confirm_wal_full_on_each_boot(tmp_path):
+    unit = runtime.ProcessRuntime(tmp_path)
+    unit.headers = {}
+    writers = dict.fromkeys(('application', 'checkpointer', 'store', 'sync-0'), 'wal/full')
+    with httpx.Client(base_url='http://unit', transport=httpx.MockTransport(lambda request: httpx.Response(200, json=report))) as unit.client:
+        report = {**writers, 'sync-1': 'wal/full'}
+        unit._verify_sqlite()
+        assert unit.sqlite == report
+        for report in [None, {}, {'application': 'wal/full'}, {**writers, 'application': 'wal/normal'},
+                       {**writers, 'sync-1': 'wal/normal'}, {**writers, 'store': 'memory/full'}]:
+            with pytest.raises(RuntimeError, match='SQLite writers must report wal/full'):
+                unit._verify_sqlite()
 
 
 def test_service_admission_tracks_each_policy(tmp_path, monkeypatch):

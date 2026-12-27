@@ -23,12 +23,15 @@ SKILLS = {
     'plan': 'When planning, state the goal and constraints, break work into ordered steps with dependencies, and give a verification criterion for each step.',
 }
 POLICY = json.loads(os.environ.pop('BOT_POLICY')) if 'BOT_POLICY' in os.environ else None
-ALLOWED = frozenset(POLICY['tools']) if POLICY is not None else None
+MCP = POLICY.get('mcp', []) if POLICY else []
+ALLOWED = frozenset([*POLICY['tools'], *MCP]) if POLICY is not None else None
 PERSONA = (f'You are {DISPLAY_NAME}.\n{INSTRUCTIONS}' if INSTRUCTIONS else f'You are {DISPLAY_NAME}, a private notebook bot.')
 PERSONA += ' Reply only to the originating chat.'
 if POLICY is not None:
+    instructions = json.loads(os.environ.pop('BOT_SKILL_TEXT', '{}'))
     for skill in POLICY['skills']:
-        PERSONA += f'\n{skill}: {SKILLS[skill]}'
+        text = instructions[skill[6:]] if skill.startswith('skill:') else SKILLS[skill]
+        PERSONA += f'\n{skill}: {text}'
 NOTE = '/mnt/user-data/workspace/note.txt'
 GATE = Path('crash-gate').read_text() if Path('crash-gate').exists() else None
 PRAGMAS = ('journal_mode', 'synchronous')
@@ -61,7 +64,19 @@ def external_write_tool(resource: str, content: str) -> str:
         return json.dumps({'status': 'unknown', 'detail': f'the host did not answer: {type(error).__name__}'})
 
 
+def selected_tools():
+    if not MCP:
+        return []
+    from native_tools import tools
+    selected = tools()
+    if sorted(item.name for item in selected) != sorted(MCP):
+        raise RuntimeError('MCP tool registration mismatch')
+    return selected
+
+
 class Persona(AgentMiddleware):
+    tools = selected_tools()
+
     def _prepare(self, request):
         blocks = [*request.system_message.content_blocks, {'type': 'text', 'text': PERSONA}]
         tools = request.tools if ALLOWED is None else [item for item in request.tools if getattr(item, 'name', None) in ALLOWED]
@@ -135,6 +150,12 @@ router = APIRouter(prefix='/api/bot-unit')
 def this_boot(request):
     if not secrets.compare_digest(request.headers.get('x-boot', ''), os.environ['BOT_SESSION']):
         raise HTTPException(403, 'not this boot')
+
+
+@router.get('/generation')
+async def generation(request: Request):
+    this_boot(request)
+    return json.loads(os.environ.get('BOT_GENERATION', 'null'))
 
 
 @router.get('/policy')
