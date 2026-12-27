@@ -303,7 +303,7 @@ def _read_index(source, unit, epoch):
     return index, raw
 
 
-def _sync_directory(path):
+def sync_directory(path):
     descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(descriptor)
@@ -355,7 +355,29 @@ def _unpack(archive, staging, unit, epoch):
     except sqlite3.Error as error:
         raise SnapshotRefused(f'the restored database cannot be read: {error}') from error
     for directory, _, _ in os.walk(staging):
-        _sync_directory(directory)
+        sync_directory(directory)
+
+
+def stage_unit(snapshots, unit, epoch, work, expected=None):
+    """Download, verify and unpack a snapshot in a private directory. Returns the manifest and the directory with `snapshot.json` and `unit/`."""
+    archive, staging = work / 'snapshot.tar', work / 'staging'
+    manifest = snapshots.restore(epoch, archive)
+    if expected not in (None, manifest):
+        raise SnapshotRefused('the published manifest is not the expected one')
+    _unpack(archive, staging, unit, epoch)
+    return manifest, staging
+
+
+def mark_generation(volume, unit, epoch):
+    """Give a staged volume the boot marker of its epoch, which the archive leaves out.
+
+    Only `unit_recovery.py` may call this, after control.db confirmed that no later boot exists. The true `confirmed`
+    of that boot is not recorded. The boot guard does not read it, and epoch - 1 is the highest value it can have had.
+    """
+    with _create(volume / '.generation') as target:
+        target.write(json.dumps({'unit': unit, 'issued': epoch, 'confirmed': epoch - 1}).encode())
+        _sync(target)
+    sync_directory(volume)
 
 
 def restore_unit(snapshots, unit, epoch, destination):
@@ -370,16 +392,14 @@ def restore_unit(snapshots, unit, epoch, destination):
         if any(os.path.lexists(ancestor / name) for name in LIVE):
             raise SnapshotRefused(f'{ancestor} holds live state; choose a destination outside it')
     with tempfile.TemporaryDirectory(prefix='.unit-restore-', dir=parent) as work:
-        archive, staging = Path(work) / 'snapshot.tar', Path(work) / 'staging'
-        manifest = snapshots.restore(epoch, archive)
-        _unpack(archive, staging, unit, epoch)
+        manifest, staging = stage_unit(snapshots, unit, epoch, Path(work))
         destination.mkdir(mode=0o700)
         try:
             staging.rename(destination)
         except BaseException:
             destination.rmdir()
             raise
-        _sync_directory(parent)
+        sync_directory(parent)
     return manifest
 
 

@@ -1,8 +1,8 @@
 # Epoch snapshots in object storage
 
-`object_store.py` stores one archive file per epoch under the S3 prefix of one Bot registration. `unit_snapshot.py` makes that archive from a stopped unit and restores it into a new staging directory. `idle_snapshot.py` lets the host do the first part after an idle stop. Together they cover the storage part of the "verified epoch-scoped snapshot" and "`MANIFEST`-last" clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332).
+`object_store.py` stores one archive file per epoch under the S3 prefix of one Bot registration. `unit_snapshot.py` makes that archive from a stopped unit and restores it into a new staging directory. `idle_snapshot.py` lets the host do the first part after an idle stop. `unit_recovery.py` puts a missing unit back from such a snapshot, by hand. Together they cover the storage part of the "verified epoch-scoped snapshot" and "`MANIFEST`-last" clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332).
 
-**Status:** a library, a manual operator command and an opt-in for the `process` backend. **By default no Bot is backed up automatically**, and nothing starts a Bot from a snapshot. The code was tested offline against a simulated S3, never against a real bucket, and never on a mounted cloud volume.
+**Status:** a library, two manual operator commands and an opt-in for the `process` backend. **By default no Bot is backed up automatically**, and no unit is ever restored automatically. The code was tested offline against a simulated S3, never against a real bucket, and never on a mounted cloud volume.
 
 ## Snapshot at every idle stop
 
@@ -87,7 +87,7 @@ bot forget-snapshots <unit>    # ends the sweeps and deletes nothing in S3
 - An upload that lands after the delete stays until the next successful [sweep](#after-a-delete). The scheduling interval is at most a day, but a backlog, host downtime or storage failures can delay cleanup further.
 - Every deleted Bot that had a stored target costs one small record and at least three S3 list requests per sweep until you forget it. Nothing limits the number of records.
 - Records are lost with `control.db`, and a restored backup lacks those of later deletes. Bots deleted by a release without these records have none. An older release keeps the records but does not sweep. In these cases check `bots/<unit>/` yourself.
-- A `kill -9` of the child or a power loss can leave private copies in `<state>/units/<bot>.snapshot`. The next start of the host removes them, and so does a delete.
+- A `kill -9` of the child or a power loss can leave private copies in `<state>/units/<bot>.snapshot`. The next start of the host removes them, and so does a delete. A killed [recovery](#put-a-missing-unit-back) leaves them there too.
 
 ## Snapshot a stopped unit
 
@@ -143,14 +143,61 @@ The destination must not exist. Its parent must exist, and may not be inside a u
 
 The unit and epoch in the archive, every path, all sizes and every tar header are checked against the index. The database must pass its integrity check. The destination gets its name only after that; a failure leaves nothing, and a killed process can leave a `.unit-restore-*` directory.
 
-**This is for inspection and manual recovery. It does not start a Bot or authorize a boot.** There is no `.generation`, no permit and no lock file in the result, and no epoch is changed. The boot guard therefore refuses the data for a registration that already confirmed a boot. **It does not refuse it for a new registration**, which takes a volume without a marker as a fresh one. So keep `unit/` out of every unit root and volume. Do not add a `.generation` by hand to get past the guard: the host may have confirmed later epochs, and their messages and external writes would be forgotten. No supported way back into service exists yet. To return a local instance to an earlier state, use the [backup](DEPLOY.md), which keeps `control.db` and all volumes of one moment together.
+**This is for inspection. It does not start a Bot or authorize a boot.** There is no `.generation`, no permit and no lock file in the result, and no epoch is changed. The boot guard therefore refuses the data for a registration that already confirmed a boot. **It does not refuse it for a new registration**, which takes a volume without a marker as a fresh one. So keep `unit/` out of every unit root and volume. Do not add a `.generation` by hand to get past the guard: the host may have confirmed later epochs, and their messages and external writes would be forgotten. The only supported way back into service is the [next section](#put-a-missing-unit-back), which does not use this directory. To return a local instance to an earlier state, use the [backup](DEPLOY.md), which keeps `control.db` and all volumes of one moment together.
 
-### Limits of the command
+## Put a missing unit back
 
-- The command does not run by itself; see [above](#snapshot-at-every-idle-stop) for the idle stop. A fenced boot from a snapshot is not built.
+For one case only: a `process` host is stopped, the directory `<state>/units/<bot>` is gone, and the last idle snapshot holds everything that the Bot ever did. `control.db` and `<bot>.login` beside the unit must still be there.
+
+1. **Stop the host before the Bot gets a message.** A wake without the unit uses up the next epoch and creates an empty directory. After that the recovery refuses.
+2. **Confirm that the old writer is stopped.** No Gateway may run on the lost directory, also not where someone moved it. The locks cannot show this, because they went with the directory. Such a Gateway knows its files by path and would write into the recovered unit.
+3. **Ask what stands against it.** `inspect` changes no data; it can create an empty lock file, and SQLite can leave its `-wal` and `-shm` files beside `control.db`. Exit code 0 means ready.
+
+   ```sh
+   .venv/bin/python unit_recovery.py --root .state inspect heron
+   ```
+4. **Recover**, with the `unit` and `epoch` that `inspect` showed.
+
+   ```sh
+   .venv/bin/python unit_recovery.py --root .state recover heron \
+     --unit <unit> --epoch <epoch> --writer-stopped
+   ```
+5. **Start the host.** The next message wakes the Bot as usual: the host verifies the owner first and issues the next epoch.
+
+Both commands need `boto3`, the AWS credentials and a region, like the host. The credentials need `s3:GetObject` and the three list rights that a [cleanup](README.md#kubernetes-sandbox) uses. The commands take the bucket and the endpoint from `control.db`, never from the settings. They hold the lock of the ledger and of the unit, so no host can start meanwhile. They only read `control.db`: no epoch, message or acknowledgement changes, and waiting mail is answered after the next start.
+
+### What is checked
+
+| Condition | Otherwise |
+| --- | --- |
+| The recorded snapshot has the same unit as the Bot, and its epoch is the last one issued and confirmed | A later boot, even a failed one, can have changed data that is not in the snapshot |
+| All messages up to the snapshot are answered, and no boot has seen a later one | Work of the Bot would be missing |
+| The Bot is not being deleted, no boot is open, and it is no cloud Bot | |
+| Nothing is at the place of the unit, not even an empty directory or a link | An existing unit is never replaced |
+| `<bot>.login` is readable. Its password is not compared with the database | The host could not sign in, and the failed boot would use up the epoch |
+| `MANIFEST` in the bucket is exactly the recorded one | It was replaced or removed |
+| The bucket has no object of a later epoch, and nothing foreign under the prefix | `control.db` is older than the Bot |
+
+`inspect` does not download the archive, so a damaged payload shows up only in `recover`. That command verifies the archive as for a [staging restore](#restore-into-a-staging-directory), in `<bot>.snapshot` beside the unit. It then moves the finished directory into place with one rename. Before the rename nothing is at the place of the unit, also after an error, Ctrl-C or SIGTERM, and you can repeat the command. If only the last sync after the rename fails, the command reports an error although the unit is in place. `inspect` then says that it exists.
+
+**The command writes the `.generation` marker itself**, which the archive leaves out. This is why the boot guard accepts the unit, and why the conditions are strict. The marker names the unit and epoch that `control.db` confirmed. Its third field, `confirmed`, was never recorded; it is set to the epoch minus one, and the boot guard does not read it. No permit, key or login is copied.
+
+### Limits of the recovery
+
+- It is manual, one Bot at a time, and for idle snapshots only. An epoch published by hand is not in `control.db`.
+- After a crash, a host stop during a turn, or a wake without the unit, it refuses. There is no override. Only the [backup](DEPLOY.md#back-up-upgrade-and-roll-back) helps then.
+- **Never use it on a restored backup of the state.** Objects of later epochs reveal an old `control.db`, but later boots that published nothing do not.
+- If all of `<state>/units` is lost, the login is lost too, and it refuses.
+- What the archive leaves out is new or gone, as for a staging restore. Files of the unit that were changed by hand after the stop are not in it.
+- It needs room for the archive and the unpacked unit at the same time, and does not check the free space.
+- It was tested with one real Gateway on macOS and a simulated S3. The Bot found its earlier memory, file and conversation database. Power loss was not tested.
+
+## Limits of `unit_snapshot.py`
+
+- The command does not run by itself; see [above](#snapshot-at-every-idle-stop) for the idle stop. No host boots from a snapshot by itself.
 - The host's own data is not included: `control.db`, the message ledger, the Sentinel ledger, and the `.login` file that opens the unit's account.
 - Without `.credentials_key`, tokens that DeerFlow encrypted with it cannot be read after a restore. A new `.jwt_secret` ends old sessions.
-- DeerFlow treats `.retrieval` as a derived index. That it rebuilds after a restore was not tested, and no Gateway was started on restored data.
+- DeerFlow treats `.retrieval` as a derived index. A real Gateway found a memory fact by search after a [recovery](#put-a-missing-unit-back); larger or damaged indexes were not tested.
 - Modification times, owners, extended attributes and exact modes are not kept. Workspaces that sandbox containers share need their modes set again.
 - Custom agents, custom skills, integrations and project files are not supported, and their files are refused.
 - The limits are 100,000 files and directories, 64 levels, and 5 GiB of data.
@@ -229,4 +276,4 @@ Beyond the rights for [cleanup](README.md#kubernetes-sandbox), the credentials n
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -I -m pytest -q test_object_store.py test_idle_snapshot.py
 ```
 
-`test_idle_snapshot.py` starts the real publisher process, which reaches the simulated S3 over loopback. With the snapshot of `setup.sh` it also backs up one native Gateway.
+`test_idle_snapshot.py` starts the real publisher process, which reaches the simulated S3 over loopback. With the snapshot of `setup.sh` it also backs up one native Gateway, and wakes another one on a recovered unit.
