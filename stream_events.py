@@ -53,6 +53,21 @@ def hidden(fields):
     return not isinstance(tags, list) or any(tag in tags for tag in ('langsmith:hidden', 'langsmith:nostream', 'nostream', 'middleware:summarize'))
 
 
+def visible_text(content):
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ''
+    parts = []
+    for block in content:
+        if isinstance(block, str):
+            parts.append(block)
+        elif (isinstance(block, dict) and block.get('type') in ('text', 'output_text')
+              and not hidden(block) and isinstance(block.get('text'), str)):
+            parts.append(block['text'])
+    return ''.join(parts)
+
+
 def visible(payload):
     if not isinstance(payload, list) or len(payload) != 2:
         return
@@ -69,11 +84,7 @@ def visible(payload):
         return
     if any(hidden(fields) for fields in (context, message, message.get('additional_kwargs', {}), message.get('response_metadata', {}))):
         return
-    content = message.get('content')
-    if isinstance(content, list):
-        content = ''.join(block['text'] for block in content if isinstance(block, dict)
-                          and block.get('type') in ('text', 'output_text') and not hidden(block) and isinstance(block.get('text'), str))
-    if isinstance(content, str) and content:
+    if content := visible_text(message.get('content')):
         return message['id'], message['type'], content
 
 

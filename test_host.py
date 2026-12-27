@@ -370,6 +370,61 @@ def test_invalid_turn_budget_rejected_before_opening_store(tmp_path, monkeypatch
     assert not (tmp_path / 'control.db').exists()
 
 
+def test_mixed_model_content_reaches_receipts_without_retries(tmp_path, monkeypatch):
+    provider = FakeProvider()
+    contents = iter([['Hello ', {'type': 'text', 'text': 'world'}], ['Hello world']])
+    provider.answer = lambda body: ({'role': 'assistant', 'content': next(contents)}, 'stop')
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
+    monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    monkeypatch.delenv('BOT_DEERFLOW_ROOT', raising=False)
+    service = Host(tmp_path)
+    try:
+        service.execute('register', 'heron', 'chat')
+        for seq in (1, 2):
+            service.execute('send', 'chat', str(seq), 'hello')
+            until(lambda seq=seq: service.store.receipt('heron', seq)['reply'] or service.pumps['heron'].error, timeout=90)
+            receipt = service.store.receipt('heron', seq)
+            assert (receipt['reply'], receipt['attempt']) == ('Hello world', 1)
+        assert len(provider.seen) == 2 and service.store.catalog()[0]['ack'] == 2
+    finally:
+        service.close()
+        provider.close()
+
+
+def test_shutdown_grace_preserves_unfinished_turn_for_restart(tmp_path, monkeypatch):
+    provider = FakeProvider()
+    provider.gate.clear()
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
+    monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    monkeypatch.setenv('BOT_SHUTDOWN_GRACE', '1')
+    monkeypatch.delenv('BOT_DEERFLOW_ROOT', raising=False)
+    service = Host(tmp_path)
+    try:
+        service.execute('register', 'heron', 'chat')
+        service.execute('send', 'chat', 'one', 'first')
+        service.execute('send', 'chat', 'two', 'second')
+        until(lambda: provider.seen, timeout=90)
+        run_id = until(lambda: service.store.pending('heron')['run_id'])
+        worker = service.pumps['heron']
+    finally:
+        started = time.monotonic()
+        service.close()
+        elapsed = time.monotonic() - started
+        provider.gate.set()
+        provider.close()
+    assert 0.9 <= elapsed < 10
+    assert not worker.is_alive() and worker.runtime.status() == 'stopped'
+    store = Control(tmp_path)
+    try:
+        pending = store.pending('heron')
+        assert (pending['seq'], pending['attempt'], pending['run_id'], pending['reply']) == (1, 1, run_id, None)
+        assert store.receipt('heron', 2)['run_id'] is None
+    finally:
+        store.close()
+
+
 def test_terminal_interrupt_finishes_current_turn(monkeypatch):
     provider = FakeProvider()
     provider.gate.clear()
@@ -579,6 +634,26 @@ def test_idle_stop_recovers_after_confirmed_second_pause(service):
     service.execute('send', 'chat', '2', 'next')
     until(lambda: service.store.receipt('heron', 2)['reply'] == 'ok', timeout=5)
     assert pump.runtime.boots == 2
+
+
+def test_recheck_idle_stop_reuses_runtime_and_fences_queued_mail(service):
+    pump = service.pumps['heron']
+    pump.runtime.fail_pause = 3
+    service.execute('send', 'chat', '1', 'hi')
+    pump.join(5)
+    token = service.execute('status')[0]['stop_token']
+    service.execute('send', 'chat', '2', 'next')
+    with pytest.raises(ValueError):
+        service.execute('confirm-stop', 'heron', 'stale')
+    service.execute('confirm-stop', 'heron', token)
+    service.pumps['heron'].join(5)
+    assert service.store.catalog()[0]['ack'] == 1 and pump.runtime.boots == 1
+    with pytest.raises(ValueError):
+        service.execute('confirm-stop', 'heron', token)
+    service.execute('confirm-stop', 'heron', service.execute('status')[0]['stop_token'])
+    until(lambda: service.store.receipt('heron', 2)['reply'] == 'ok', timeout=5)
+    assert service.pumps['heron'].runtime is pump.runtime and pump.runtime.boots == 2
+    assert 'stop_token' not in service.execute('status')[0]
 
 
 def test_a_failed_cleanup_is_reported_and_delete_continues(service):

@@ -36,7 +36,15 @@ class Pump(threading.Thread):
         self.error = self.drained = None
         self.attached = False
         self.retry_token = None
+        self.stop_token = None
         self.turn_timeout = turn_timeout()
+        self.interrupted = threading.Event()
+        self.consumer = None
+
+    def interrupt_turn(self):
+        self.interrupted.set()
+        if child := self.consumer:
+            child.kill()
 
     def recoverable(self):
         return self.phase == 'blocked' and not self.is_alive() and self.retry_token is not None
@@ -78,6 +86,11 @@ class Pump(threading.Thread):
         with subprocess.Popen([sys.executable, ROOT / 'consumer.py'], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True, start_new_session=True,
                               env={'PATH': os.environ['PATH'], 'BOT_TURN_TIMEOUT': str(self.turn_timeout)}) as child:
+            self.consumer = child
+            if self.interrupted.is_set():
+                child.kill()
+                self._kill()
+                return False
             self.before_send(child, event)
             self._tell(child, json.dumps(job))
             first = child.stdout.readline()
@@ -89,7 +102,10 @@ class Pump(threading.Thread):
                     self._tell(child, 'imported')
             reply = child.stdout.readline()
             code = child.wait()
+            self.consumer = None
             if code == -signal.SIGKILL:
+                if self.interrupted.is_set():
+                    self._kill()
                 return False
             if code == os.EX_TEMPFAIL:
                 unit.confirm_exit()
@@ -118,6 +134,8 @@ class Pump(threading.Thread):
     def run(self):
         try:
             if not self.store.deleting(self.bot):
+                if self.phase == 'draining' and not self.finish_idle_stop():
+                    return
                 self.loop()
         except (OSError, ValueError, RuntimeError, KeyError, sqlite3.Error, httpx.HTTPError, subprocess.SubprocessError) as error:
             if not self.store.deleting(self.bot):
@@ -143,6 +161,14 @@ class Pump(threading.Thread):
             traceback.print_exc()
         else:
             self.phase, self.error = 'deleted', None
+
+    def finish_idle_stop(self):
+        if not self.confirm_stop():
+            self.stop_token = secrets.token_hex(16)
+            self.phase = 'blocked'
+            return False
+        self.phase = 'stopped'
+        return True
 
     def loop(self):
         last = time.monotonic()
@@ -179,8 +205,7 @@ class Pump(threading.Thread):
                 try:
                     self.runtime.pause()
                 except (OSError, RuntimeError, subprocess.SubprocessError):
-                    if not self.confirm_stop():
-                        self.phase = 'blocked'
+                    if not self.finish_idle_stop():
                         return
                 self.phase = 'stopped'
             else:
@@ -192,6 +217,9 @@ class Host:
         # A name, or for a drill a runtime class. It is set before the first tick, which starts the units of a restart.
         self.root, self.backend, self.idle, self.pump = root, BACKENDS.get(backend, backend), idle, pump
         turn_timeout()
+        self.shutdown_grace = int(os.environ.get('BOT_SHUTDOWN_GRACE', '15'))
+        if not 0 <= self.shutdown_grace <= 300:
+            raise ValueError('BOT_SHUTDOWN_GRACE must be between 0 and 300 seconds')
         # Before the first pump: all units share these, and bad settings must stop the host.
         proxy = model_proxy.shared()
         self.model = proxy.model if proxy else None
@@ -241,8 +269,14 @@ class Host:
                 worker.start()
 
     def close(self):
+        deadline = time.monotonic() + self.shutdown_grace
         for worker in self.pumps.values():
             worker.shutdown.set()
+        for worker in self.pumps.values():
+            worker.join(max(0, deadline - time.monotonic()))
+        for worker in self.pumps.values():
+            if worker.is_alive():
+                worker.interrupt_turn()
         for worker in self.pumps.values():
             worker.join()
         self.sentinel.close()
@@ -313,6 +347,16 @@ class Host:
                 worker.runtime.instructions = instructions.strip()
                 worker.runtime.policy = deepcopy(policy)
                 return {'bot': bot, 'route': route}
+            case 'confirm-stop', (bot, token):
+                worker = self.pumps.get(bot)
+                if (not worker or worker.is_alive() or not worker.stop_token or token != worker.stop_token
+                        or self.store.deleting(bot)):
+                    raise ValueError('no matching unconfirmed idle stop')
+                replacement = self.pump(self.store, bot, worker.runtime, self.idle)
+                replacement.phase = 'draining'
+                self.pumps[bot] = replacement
+                replacement.start()
+                return {'confirming_stop': bot}
             case 'retry', (bot, route, token):
                 worker = self.pumps.get(bot)
                 if not worker or not worker.recoverable() or token != worker.retry_token:
@@ -366,10 +410,11 @@ class Host:
                              fenced=[item['resource'] for item in self.store.intents(row['bot']) if item['state'] == 'unknown'],
                              **({'editable_blocked': True, 'retry_token': pump.retry_token}
                                 if not row['deleting'] and pump.recoverable() else {}),
+                             **({'stop_token': pump.stop_token} if not row['deleting'] and pump.stop_token and not pump.is_alive() else {}),
                              **({'cloud_unit': pump.runtime.unit} if self.cloud else {}))
                         for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected options, register, update, personas, send, web, alarm, history, receipt, grant, intents, intent, status or delete; see README')
+                raise ValueError('expected options, register, update, retry, confirm-stop, personas, send, web, alarm, history, receipt, grant, intents, intent, status or delete; see README')
 
 
 class Handler(socketserver.StreamRequestHandler):
