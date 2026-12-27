@@ -207,8 +207,9 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 | `host.py`, `consumer.py` | CLI over private Unix socket, alarm tick, one serial pump per Bot, one subprocess per delivery attempt. The consumer gets session data on stdin, not argv. No direct unit DB access. |
 | `cloud.py`, `object_store.py` | Optional Kubernetes runtime and verified S3 prefix cleanup. See [cloud setup](#kubernetes-sandbox). |
 | `unit_snapshot.py` | [Publish a stopped unit or restore it into a new staging directory](SNAPSHOTS.md). |
-| `cloud_snapshot.py`, `unit_maintenance.py` | [Snapshot a stopped Kubernetes unit](SNAPSHOTS.md#snapshot-a-stopped-kubernetes-unit) through a maintenance Pod: the host side, and the program in the Pod. That program can also [fill a fresh volume](SNAPSHOTS.md#restore-into-a-fresh-volume-in-the-pod), which no host command uses yet. |
+| `cloud_snapshot.py`, `unit_maintenance.py` | [Snapshot a stopped Kubernetes unit](SNAPSHOTS.md#snapshot-a-stopped-kubernetes-unit) through a maintenance Pod: the host side, and the program in the Pod. That program also [fills the new volume](SNAPSHOTS.md#restore-into-a-fresh-volume-in-the-pod) of a restore. |
 | `cloud_restore.py` | [Check the last snapshot against a lost Kubernetes volume](SNAPSHOTS.md#check-a-snapshot-against-a-lost-kubernetes-volume). Read-only; restores nothing. |
+| `cloud_replace.py` | [Restore a lost Kubernetes volume](SNAPSHOTS.md#restore-a-lost-kubernetes-volume) from that snapshot into a new one, by hand, and discard a failed restore. |
 | `unit_recovery.py` | [Put the missing unit of a stopped `process` host back](SNAPSHOTS.md#put-a-missing-unit-back) from its last idle snapshot. |
 | `idle_snapshot.py`, `test_idle_snapshot.py` | [Opt-in snapshot at every idle stop](SNAPSHOTS.md#snapshot-at-every-idle-stop) of a `process` unit, and its offline tests. |
 | `runtime.py`, `unit/launch.py` | `BotSandboxRuntime` with `provision`, `attach_volume`, `resume`, `pause`, `destroy`, `status`; process and Docker backends. One-use boot permit, host attachment lock and inherited writer lock before `exec` of single-worker Uvicorn. |

@@ -84,7 +84,7 @@ For a host in owner mode, add `--owner-mode` before the command.
 
 No command of this tool does the recovery of a host start. Open boots in `control.db` and external writes in progress stay as the last host left them, for every Bot, until the next host starts. `inspect`, `stop` and `release` work regardless; [`snapshot` refuses an open boot](SNAPSHOTS.md#if-it-fails).
 
-The same tool can [snapshot a stopped unit](SNAPSHOTS.md#snapshot-a-stopped-kubernetes-unit) to the bucket of its registration, and [check the last snapshot](SNAPSHOTS.md#check-a-snapshot-against-a-lost-kubernetes-volume) after the claim and the volume were lost. That check only reads, and a pass releases no fence and authorizes no new volume. The image also has the [Pod side of a restore](SNAPSHOTS.md#restore-into-a-fresh-volume-in-the-pod), which no command uses yet.
+The same tool can [snapshot a stopped unit](SNAPSHOTS.md#snapshot-a-stopped-kubernetes-unit) to the bucket of its registration, and [check the last snapshot](SNAPSHOTS.md#check-a-snapshot-against-a-lost-kubernetes-volume) after the claim and the volume were lost. That check only reads, and a pass releases no fence and authorizes no new volume. `restore` then [installs the snapshot in a new volume](SNAPSHOTS.md#restore-a-lost-kubernetes-volume) and registers it. While a restore is unfinished, the Bot can neither wake nor be deleted, `inspect` shows it as `restore`, and only `discard-restore` ends it.
 
 Each read checks the types of the record, that its fields fit together, that its stop evidence has a known form for the same Pod and node, and that its volume is the registered one. A record that fails blocks boot, delete and the tool, `release` included. Prove that the writer stopped before you move that file away.
 
@@ -176,7 +176,7 @@ These need changes outside the cloud modules:
 
 ## Limits
 
-- Snapshots are manual and need a stopped host. No Bot returns to service from one; see [the limits](SNAPSHOTS.md#limits-of-the-cloud-snapshot).
+- Snapshots are manual and need a stopped host. A Bot returns to service from one only by a [manual restore](SNAPSHOTS.md#restore-a-lost-kubernetes-volume) after its volume was lost; see [the limits](SNAPSHOTS.md#limits-of-the-restore).
 - Every abrupt node loss needs a manual release, including a reclaimed spot node and a deleted Node object. Use nodes that end gracefully.
 - While the host is down, a deleted Pod stays `Terminating` because of the finalizer. This also holds up `kubectl drain`. Start the host or run `stop`.
 - The proof trusts the kubelet, the Kubernetes API and its administrators. Someone who edits Pod status or finalizers can forge it.

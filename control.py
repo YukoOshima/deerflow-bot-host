@@ -14,6 +14,9 @@ from runtime import exclusive
 
 MAX_ATTEMPTS = 3
 TOOLS = ('read_file', 'write_file', 'memory_add', 'memory_search', 'external_write', 'bash')
+RESTORES = '''CREATE TABLE IF NOT EXISTS restores(
+    bot TEXT PRIMARY KEY, operation TEXT NOT NULL UNIQUE, unit TEXT NOT NULL UNIQUE, epoch INTEGER NOT NULL,
+    lost_volume TEXT NOT NULL, claim TEXT, volume TEXT, volume_uid TEXT)'''
 
 
 def valid_avatar(avatar):
@@ -118,6 +121,7 @@ class Control:
             CREATE TABLE IF NOT EXISTS retired_snapshots(
                 unit TEXT PRIMARY KEY, bucket TEXT NOT NULL, endpoint TEXT, retired REAL NOT NULL, clean REAL NOT NULL);
         ''')
+        self.db.execute(RESTORES)
         if not any(row['name'] == 'attempt' for row in self.db.execute('PRAGMA table_info(mail)')):
             self.db.execute('ALTER TABLE mail ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0')
         if not any(row['name'] == 'admission_revision' for row in self.db.execute('PRAGMA table_info(mail)')):
@@ -266,8 +270,20 @@ class Control:
                               (volume, unit, volume)).rowcount:
                 raise RuntimeError('cloud volume identity changed')
 
+    def restoration(self, bot):
+        """The unfinished restore of a lost cloud volume, or None. While there is one, the Bot can neither boot nor be forgotten."""
+        with self.lock:
+            row = self.db.execute('SELECT operation,epoch,lost_volume,claim,volume,volume_uid FROM restores WHERE bot=?', (bot,)).fetchone()
+            return dict(row) if row else None
+
+    @staticmethod
+    def _refuse_restoration(db, bot):
+        if db.execute('SELECT 1 FROM restores WHERE bot=?', (bot,)).fetchone():
+            raise RuntimeError('a restore of the Bot is unfinished')
+
     def issue_generation(self, bot):
         with self.transaction() as db:
+            self._refuse_restoration(db, bot)
             binding = db.execute('''SELECT cloud_units.unit FROM bots LEFT JOIN cloud_units USING(bot)
                                     WHERE bot=? AND NOT deleting''', (bot,)).fetchone()
             if not binding:
@@ -364,6 +380,7 @@ class Control:
         with self.transaction() as db:
             if not db.execute('SELECT 1 FROM bots WHERE bot=? AND deleting', (bot,)).fetchone():
                 raise ValueError('not deleting')
+            self._refuse_restoration(db, bot)
             for table in ('mail', 'orphans', 'alarms', 'intents', 'grants', 'generations'):
                 db.execute(f'DELETE FROM {table} WHERE bot=?', (bot,))
         with self.lock:
