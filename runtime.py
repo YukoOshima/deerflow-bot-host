@@ -8,6 +8,7 @@ import secrets
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -147,8 +148,27 @@ class ProcessRuntime:
         self.root.parent.mkdir(parents=True, exist_ok=True)  # a Bot can be deleted before its first boot
         self.lease = exclusive(self._beside('.lock'))
 
+    def _booted_before(self):
+        """Whether a Gateway already confirmed a boot on the unit root, so that only the same root may boot again."""
+        return bool(self.generations and self.generations.confirmed_generation(self.root.name))
+
+    def _marked(self):
+        try:
+            return stat.S_ISREG((self.root / '.generation').lstat().st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+
     def provision(self):
-        (self.root / 'db').mkdir(parents=True, exist_ok=True)
+        """Create the unit root before the first confirmed boot only.
+
+        The launcher refuses a later root without its marker, but by then the wake has used up an epoch,
+        and `unit_recovery.py` accepts the last snapshot only while no later epoch exists.
+        """
+        booted = self._booted_before()
+        if booted and not self._marked():
+            raise RuntimeError(f'the unit is lost: {self.root} or its .generation marker is missing. No boot was tried and '
+                               'the messages wait. Stop the host before you put the unit back; see SNAPSHOTS.md')
+        (self.root / 'db').mkdir(parents=not booted, exist_ok=True)
 
     def attach_volume(self):
         self._hold()

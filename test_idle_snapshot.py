@@ -26,6 +26,7 @@ from fixtures import until
 from host import Host
 from object_store import Snapshots
 from runtime import SOURCE, ProcessRuntime, exclusive
+from unit.launch import advance
 from unit_snapshot import SnapshotRefused, restore_unit
 
 BUCKET = 'snapshots'
@@ -1011,7 +1012,7 @@ def test_a_recovered_unit_wakes_at_the_next_epoch_and_answers_waiting_mail(lost)
     done = subprocess.run(lost.command(*arguments, '--writer-stopped'), capture_output=True, text=True, check=True)
     assert json.loads(done.stdout)['recovered'] == str(lost.volume) and lost.ledger() == ledger
     assert {path.relative_to(lost.volume).as_posix() for path in lost.volume.rglob('*')} == {'.generation', 'db', 'db/deerflow.db'}
-    assert json.loads((lost.volume / '.generation').read_text()) == {'unit': lost.unit, 'issued': 2, 'confirmed': 1}
+    assert json.loads((lost.volume / '.generation').read_text()) == {'unit': lost.unit, 'issued': 2}
     assert lost.volume.stat().st_mode & 0o777 == 0o700 and not lost.volume.with_suffix('.snapshot').exists()
     assert_blocked(lost, 'never replaced')
 
@@ -1024,6 +1025,100 @@ def test_a_recovered_unit_wakes_at_the_next_epoch_and_answers_waiting_mail(lost)
         assert dict(later.store.db.execute('SELECT issued,confirmed FROM generations').fetchone()) == {'issued': 3, 'confirmed': 3}
     finally:
         later.close()
+
+
+def assert_wake_refused(service, volume):
+    """The Bot is blocked with its one message as it arrived. Nothing of a boot exists, on the disk or in the ledger."""
+    pump = service.pumps['heron']
+    boots = pump.runtime.boots
+    until(lambda: pump.phase == 'blocked')
+    pump.join(5)
+    row, = service.execute('status')
+    assert 'the unit is lost' in row['error'] and 'SNAPSHOTS.md' in row['error']
+    assert not {'retry_token', 'editable_blocked', 'stop_token'} & row.keys()
+    with pytest.raises(ValueError, match='stale retry'):
+        service.execute('retry', 'heron', 'chat', None)
+    assert (row['tail'], row['imported'], row['ack'], row['boot']) == (3, 2, 2, None)
+    assert dict(service.store.db.execute('SELECT issued,confirmed FROM generations').fetchone()) == {'issued': 2, 'confirmed': 2}
+    receipt = service.store.receipt('heron', 3)
+    assert receipt['attempt'] == 1 and not receipt['run_personas']
+    assert {receipt[name] for name in ('run_id', 'reply', 'admission_revision', 'shutdown_run')} == {None}
+    assert pump.runtime.boots == boots and pump.runtime.lease is None and not os.path.lexists(volume)
+    assert snapshot(service)['epoch'] == 2
+
+
+def lose_awake(service, aside):
+    """Two answered and stored messages, then the unit directory disappears while the host runs."""
+    for seq in (1, 2):
+        send(service, seq)
+        settled(service, 'stored', seq)
+    volume = service.pumps['heron'].runtime.root
+    volume.with_suffix('.login').write_text(json.dumps({'email': 'unit@example.com', 'password': 'synthetic'}))
+    volume.rename(aside)
+    return volume
+
+
+@pytest.mark.parametrize('wake', ['message', 'alarm', 'restart'])
+def test_a_wake_without_the_unit_is_blocked_and_leaves_the_recovery_open(service, tmp_path, wake):
+    volume = lose_awake(service, tmp_path / 'aside')
+    if wake == 'message':
+        send(service, 3)
+    elif wake == 'alarm':
+        service.execute('alarm', 'heron', 'wake', '0', 'recall')
+        until(lambda: service.tick() or service.store.catalog()[0]['tail'] == 3)
+    if wake != 'restart':
+        assert_wake_refused(service, volume)
+    service.close()
+    if wake == 'restart':
+        store = Control(service.root)
+        store.accept('chat', '3', 'waits')
+        store.close()
+    again = Host(service.root, Unit, idle=0, pump=Answers)
+    try:
+        assert_wake_refused(again, volume)
+    finally:
+        again.close()
+
+    report = unit_recovery.inspect(service.root, 'heron')
+    assert report['ready'] and (report['epoch'], report['waiting']) == (2, 1), report
+    unit_recovery.recover(service.root, 'heron', report['unit'], 2, True)
+    later = Host(service.root, Unit, idle=0, pump=Answers)
+    try:
+        settled(later, 'stored', 3)
+        receipt = later.store.receipt('heron', 3)
+        assert (receipt['reply'], receipt['attempt'], receipt['run_id']) == ('ok', 1, 'run-heron-3')
+        row, = later.execute('status')
+        assert (row['tail'], row['ack'], row['error']) == (3, 3, None) and later.pumps['heron'].runtime.boots == 1
+        with closing(sqlite3.connect(volume / 'db/deerflow.db')) as connection:
+            assert [epoch for epoch, in connection.execute('SELECT epoch FROM boots ORDER BY epoch')] == [1, 2, 3]
+    finally:
+        later.close()
+
+
+def test_a_bot_that_is_blocked_without_its_unit_can_be_deleted(service, tmp_path):
+    volume = lose_awake(service, tmp_path / 'aside')
+    send(service, 3)
+    assert_wake_refused(service, volume)
+    assert objects()
+    service.execute('delete', 'heron')
+    until(lambda: not service.store.catalog())
+    assert objects() == [] and not list(volume.parent.iterdir())
+    service.execute('register', 'heron', 'chat')
+    send(service, 1)
+    settled(service, 'stored', 1)
+
+
+def test_the_boot_guard_checks_the_unit_and_epoch_of_a_recovered_marker(lost):
+    lost.recover()
+    marker = lost.volume / '.generation'
+    recovered = marker.read_text()
+    for permit in ({'issued': 2, 'confirmed': 1}, {'issued': 1, 'confirmed': 0}, {'issued': 4, 'confirmed': 3},
+                   {'issued': 3, 'confirmed': 2, 'unit': 'b' * 32}):
+        with pytest.raises(RuntimeError, match='wrong volume, rolled back generation or replayed permit'):
+            advance(lost.volume, {'unit': lost.unit, **permit})
+        assert marker.read_text() == recovered
+    following = {'unit': lost.unit, 'issued': 3, 'confirmed': 2}
+    assert advance(lost.volume, following) == following == json.loads(marker.read_text())
 
 
 def test_a_recovered_unit_stays_stopped_until_its_owner_is_verified(lost):
@@ -1163,38 +1258,68 @@ def test_a_damaged_payload_or_a_manifest_that_changes_after_the_check_leaves_not
     assert lost.files() == before
 
 
-def test_the_unit_appears_complete_or_not_at_all(lost, monkeypatch):
-    before, mark, rename = lost.files(), unit_recovery.mark_generation, Path.rename
+def occupy(place, kind):
+    if kind == 'file':
+        place.write_text('kept')
+    elif kind == 'link':
+        place.symlink_to('nothing')
+    else:
+        place.mkdir()
+        if kind == 'full':
+            (place / 'kept').write_text('kept')
 
-    def late(volume, unit, epoch):
-        assert not lost.volume.exists()
-        mark(volume, unit, epoch)
-        lost.volume.mkdir()
-        (lost.volume / 'kept').write_text('kept')
+
+@pytest.mark.parametrize('kind', ['empty', 'full', 'file', 'link'])
+def test_what_appears_during_a_recovery_is_never_replaced(lost, monkeypatch, kind):
+    before, mark, seen = lost.files(), unit_recovery.mark_generation, []
+
+    def late(staged, unit, epoch):
+        mark(staged, unit, epoch)
+        occupy(lost.volume, kind)
+        seen.append(lost.volume.lstat())
+
+    monkeypatch.setattr(unit_recovery, 'mark_generation', late)
+    with pytest.raises(SnapshotRefused, match='appeared during the recovery'):
+        lost.recover()
+    after = lost.volume.lstat()
+    assert (after.st_ino, after.st_mtime_ns) == (seen[0].st_ino, seen[0].st_mtime_ns)
+    if kind == 'full':
+        assert (lost.volume / 'kept').read_text() == 'kept'
+        shutil.rmtree(lost.volume)
+    elif kind == 'empty':
+        lost.volume.rmdir()
+    else:
+        lost.volume.unlink()
+    assert lost.files() == before
+
+
+def test_files_that_reach_the_claimed_place_are_kept(lost, monkeypatch):
+    rename = Path.rename
 
     def race(source, target):
-        late(source, lost.unit, 2)
+        (target / 'kept').write_text('kept')
         return rename(source, target)
 
-    def full(volume, unit, epoch):
-        raise OSError('No space left on device')
+    monkeypatch.setattr(Path, 'rename', race)
+    with pytest.raises(OSError, match='not empty'):
+        lost.recover()
+    assert [path.name for path in lost.volume.iterdir()] == ['kept'] and not lost.volume.with_suffix('.snapshot').exists()
+
+
+@pytest.mark.parametrize(('target', 'name'), [(unit_recovery, 'mark_generation'), (Path, 'rename')])
+@pytest.mark.parametrize('failure', [OSError('No space left on device'), SystemExit(143)])
+def test_a_recovery_that_fails_before_the_move_leaves_nothing(lost, monkeypatch, target, name, failure):
+    before = lost.files()
+
+    def fail(*arguments):
+        raise failure
 
     with monkeypatch.context() as patch:
-        patch.setattr(unit_recovery, 'mark_generation', full)
-        with pytest.raises(OSError, match='No space left'):
+        patch.setattr(target, name, fail)
+        with pytest.raises(type(failure)):
             lost.recover()
     assert lost.files() == before
-    for target, name, replacement, error in ((unit_recovery, 'mark_generation', late, SnapshotRefused),
-                                             (Path, 'rename', race, OSError)):
-        with monkeypatch.context() as patch:
-            if name == 'rename':
-                patch.setattr(unit_recovery, 'mark_generation', lambda *arguments: None)
-            patch.setattr(target, name, replacement)
-            with pytest.raises(error):
-                lost.recover()
-        assert (lost.volume / 'kept').read_text() == 'kept' and not lost.volume.with_suffix('.snapshot').exists()
-        shutil.rmtree(lost.volume)
-        assert lost.files() == before
+    lost.recover()
 
 
 @pytest.mark.parametrize('ending', [signal.SIGTERM, signal.SIGHUP, signal.SIGKILL])
@@ -1270,8 +1395,7 @@ def test_a_real_unit_is_backed_up_without_host_credentials_and_wakes_again(tmp_p
 
 @pytest.mark.skipif(not (SOURCE.parent / 'revision').is_file(), reason='needs the snapshot of setup.sh')
 def test_a_real_gateway_wakes_on_a_recovered_unit_with_its_memory_and_files(tmp_path, enabled):
-    def answered(service, seq, text):
-        send(service, seq, text)
+    def answered(service, seq):
         until(lambda: service.store.receipt('heron', seq)['reply'] or service.pumps['heron'].error, timeout=90)
         until(lambda: snapshot(service)['state'] in ('failed', 'skipped') or snapshot(service)['epoch'] == seq, timeout=60)
         assert snapshot(service) == {'state': 'stored', 'epoch': seq}, service.execute('status')
@@ -1280,22 +1404,32 @@ def test_a_real_gateway_wakes_on_a_recovered_unit_with_its_memory_and_files(tmp_
     service = Host(tmp_path / 'state', ProcessRuntime, idle=.2)
     try:
         service.execute('register', 'heron', 'chat')
-        assert 'write_file: OK' in answered(service, 1, 'remember cedar')
+        send(service, 1, 'remember cedar')
+        assert 'write_file: OK' in answered(service, 1)
         unit, root = identity(service), service.pumps['heron'].runtime.root
+        until(lambda: service.pumps['heron'].phase == 'stopped')
+        root.rename(tmp_path / 'aside')
+        send(service, 2, 'recall')
+        until(lambda: service.pumps['heron'].phase == 'blocked')
+        assert 'the unit is lost' in service.pumps['heron'].error and not root.exists()
+        row, = service.execute('status')
+        assert (row['tail'], row['imported'], row['ack'], row['boot']) == (2, 1, 1, None)
     finally:
         service.close()
-    root.rename(tmp_path / 'aside')
-    assert unit_recovery.inspect(service.root, 'heron')['ready']
+    report = unit_recovery.inspect(service.root, 'heron')
+    assert report['ready'] and (report['epoch'], report['waiting']) == (1, 1), report
     unit_recovery.recover(service.root, 'heron', unit, 1, True)
     assert not [name for name in ('.permit', 'unit.yaml', 'home/.jwt_secret', 'home/.credentials_key') if (root / name).exists()]
     later = Host(service.root, ProcessRuntime, idle=.2)
     try:
-        reply = answered(later, 2, 'recall')
+        reply = answered(later, 2)
         assert 'Notebook preference: cedar' in reply and 'File entry: cedar' in reply, reply
         assert dict(later.store.db.execute('SELECT unit,issued,confirmed FROM generations').fetchone()) == {
             'unit': unit, 'issued': 2, 'confirmed': 2}
-        runs = later.store.receipt('heron', 1)['run_id'], later.store.receipt('heron', 2)['run_id']
+        receipts = [later.store.receipt('heron', seq) for seq in (1, 2)]
+        assert [receipt['attempt'] for receipt in receipts] == [1, 1]
         with closing(sqlite3.connect(f'{(root / "db/deerflow.db").as_uri()}?mode=ro', uri=True)) as connection:
-            assert {row[0] for row in connection.execute('SELECT run_id FROM runs')} >= set(runs)
+            runs = [run for run, in connection.execute('SELECT run_id FROM runs')]
+        assert sorted(runs) == sorted(receipt['run_id'] for receipt in receipts)
     finally:
         later.close()

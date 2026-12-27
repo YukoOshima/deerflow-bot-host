@@ -1,4 +1,5 @@
 import base64
+import shutil
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -7,7 +8,7 @@ import pytest
 
 from control import MAX_ATTEMPTS, Control, Delivery
 from host import Pump
-from runtime import ProcessRuntime, exclusive
+from runtime import CellRuntime, DockerRuntime, ProcessRuntime, exclusive
 
 
 @pytest.fixture
@@ -431,6 +432,42 @@ def test_volume_generation_rejects_stale_boot_rollback_and_reuse(store, tmp_path
     store.finish_delete('heron')
     store.register('heron', 'new')
     assert store.issue_generation('heron')['unit'] != first['unit']
+
+
+@pytest.mark.parametrize('backend', [ProcessRuntime, DockerRuntime, CellRuntime])
+def test_only_a_unit_without_a_confirmed_boot_gets_a_new_root(store, tmp_path, backend):
+    unit = backend(tmp_path / 'units/heron')
+    unit.generations = store
+    marker = unit.root / '.generation'
+
+    def refused():
+        before = sorted(unit.root.parent.rglob('*'))
+        with pytest.raises(RuntimeError, match='the unit is lost'):
+            unit.provision()
+        assert sorted(unit.root.parent.rglob('*')) == before
+
+    unit.provision()
+    first = store.issue_generation('heron')
+    shutil.rmtree(unit.root)
+    unit.provision()
+    assert (unit.root / 'db').is_dir()
+    store.confirm_generation('heron', first)
+    refused()
+    marker.symlink_to(tmp_path / 'elsewhere')
+    refused()
+    marker.unlink()
+    marker.write_text('{}')
+    unit.provision()
+    shutil.rmtree(unit.root)
+    refused()
+    unit.root.write_text('a file')
+    refused()
+    unit.root.unlink()
+    unit._marked = lambda: True
+    with pytest.raises(FileNotFoundError):
+        unit.provision()
+    assert not unit.root.exists()
+    assert store.issue_generation('heron')['issued'] == 2
 
 
 def test_profile_edits_require_matching_route_and_quiescent_bot(store):
