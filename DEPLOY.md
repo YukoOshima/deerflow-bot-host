@@ -186,7 +186,7 @@ botctl start
 - Never run the original and the restored copy at the same time.
 - The archive contains conversations and the local Gateway logins in plain text, but not `secrets/`. Deleting a Bot does not remove it from backups.
 - With [snapshots at idle](SNAPSHOTS.md#gaps), a restore repeats epochs that are already published. Read the gaps there first. Never use [unit recovery](SNAPSHOTS.md#put-a-missing-unit-back) on a restored state.
-- On Kubernetes `backup` refuses, because the volumes are in the cluster. `botctl call recover snapshot` stores [one volume](SNAPSHOTS.md#snapshot-a-stopped-kubernetes-unit) in the bucket, without `control.db`, and is no replacement for a backup. After an upgrade from a release without this command, build the cloud image again first.
+- On Kubernetes `backup` refuses, because the volumes are in the cluster. `botctl call recover snapshot` stores [one volume](SNAPSHOTS.md#snapshot-a-stopped-kubernetes-unit) in the bucket, without `control.db`, and is no replacement for a backup. `botctl call recover verify-restore` [checks that snapshot](SNAPSHOTS.md#check-a-snapshot-against-a-lost-kubernetes-volume) after the volume was lost, and restores nothing. After an upgrade from a release without this command, build the cloud image again first.
 
 To uninstall, stop the instance and delete Bots first if they have resources outside the instance. Then remove the services, the instance and the prefix.
 

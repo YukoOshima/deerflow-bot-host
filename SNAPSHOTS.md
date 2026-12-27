@@ -1,8 +1,8 @@
 # Epoch snapshots in object storage
 
-`object_store.py` stores one archive file per epoch under the S3 prefix of one Bot registration. `unit_snapshot.py` makes that archive from a stopped unit and restores it into a new staging directory. `idle_snapshot.py` lets the host do the first part after an idle stop. `unit_recovery.py` puts a missing unit back from such a snapshot, by hand. `cloud_recovery.py snapshot` archives the volume of a stopped Kubernetes unit through a maintenance Pod. Together they cover the storage part of the "verified epoch-scoped snapshot" and "`MANIFEST`-last" clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332).
+`object_store.py` stores one archive file per epoch under the S3 prefix of one Bot registration. `unit_snapshot.py` makes that archive from a stopped unit and restores it into a new staging directory. `idle_snapshot.py` lets the host do the first part after an idle stop. `unit_recovery.py` puts a missing unit back from such a snapshot, by hand. `cloud_recovery.py snapshot` archives the volume of a stopped Kubernetes unit through a maintenance Pod, and `cloud_recovery.py verify-restore` checks such a snapshot after the volume was lost. Together they cover the storage part of the "verified epoch-scoped snapshot" and "`MANIFEST`-last" clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332).
 
-**Status:** a library, three manual operator commands and an opt-in for the `process` backend. **By default no Bot is backed up automatically**, and no unit is ever restored automatically. The code was tested offline against a simulated S3 and a simulated Kubernetes API, never against a real bucket or cluster, and never on a mounted cloud volume.
+**Status:** a library, manual operator commands and an opt-in for the `process` backend. **By default no Bot is backed up automatically**, and no unit is ever restored automatically. The code was tested offline against a simulated S3 and a simulated Kubernetes API, never against a real bucket or cluster, and never on a mounted cloud volume.
 
 ## Snapshot at every idle stop
 
@@ -199,13 +199,68 @@ Do not edit `bots.boot` by hand. The current Kubernetes backend offers no extern
 ### Limits of the cloud snapshot
 
 - **It was never run against a real cluster.** The tests run the real program of the Pod as a local process behind a simulated API, without `kubectl`, a container, a CSI driver or a kubelet.
-- **There is no way back into service.** `unit_recovery.py` refuses a cloud Bot. You can only [restore into a staging directory](#restore-into-a-staging-directory) for inspection.
+- **There is no way back into service.** `unit_recovery.py` refuses a cloud Bot. You can only [check the snapshot](#check-a-snapshot-against-a-lost-kubernetes-volume) or [restore into a staging directory](#restore-into-a-staging-directory) for inspection.
 - The host cannot tell how the last Gateway ended, only that it did. A Gateway that was killed can leave memory work unfinished, although every message is answered.
 - The archive must be ready within 30 minutes, building and transfer together may take one hour, and the command gives up when the port-forward does not answer for two minutes. None of this is configurable.
 - The node needs up to 12 GiB of ephemeral storage for the copies in the Pod, and the host needs room for the archive and a second copy of the database. Neither is checked first. The copies are plain text, and the one on the node goes with the Pod.
 - A Pod that never starts, for example because its image cannot be pulled, may leave no proof of its end and then needs the manual release.
 - Another image can bring another SQLite version and so other bytes. A repeat for a published epoch then raises `SnapshotConflict`, and the first snapshot stays.
 - The other limits of [`unit_snapshot.py`](#limits-of-unit_snapshotpy) apply too, such as 5 GiB and unsupported files.
+
+## Check a snapshot against a lost Kubernetes volume
+
+For one case: the host is stopped, and the claim and the volume of a cloud Bot are gone. `verify-restore` answers whether the last recorded snapshot holds everything that the Bot ever did, can be read down to its database, and has no trace of the old volume or of a writer beside it. **It restores nothing.** There is no command yet that puts a cloud Bot back into service.
+
+1. **Stop the host** and keep its state directory. Use the same `BOT_KUBE_*` and `BOT_SNAPSHOT_*` settings as the host.
+2. **Read the identity** with `cloud_recovery.py inspect`. If `record`, `pod` or `secret` is not empty, settle it first, as [after a host loss](CLOUD.md#recover-after-host-loss).
+3. **Check**, with `generation.unit` and `generation.issued` from there:
+
+   ```sh
+   .venv/bin/python cloud_recovery.py --root .state/cloud verify-restore heron --unit <unit> --epoch <issued>
+   ```
+
+With a release, use `botctl call recover verify-restore heron --unit <unit> --epoch <issued>`. For a host in owner mode, add `--owner-mode` before the command; `botctl` does that itself.
+
+Exit code 0 and `"verified": true` mean that every check passed. Anything else is a refusal with its reasons and a non-zero exit code. There is no override.
+
+| Condition | Source |
+| --- | --- |
+| No host runs, and none can start until the command ends | locks of the ledger and the unit |
+| The Bot is in the given mode, its owner is enrolled, and it is not being deleted | `control.db` |
+| The unit of the registration, of its boots and of the snapshot is the same one, and `--unit` and `--epoch` name it | `control.db` |
+| The snapshot is of the last epoch issued and confirmed, and no boot is open | `control.db` |
+| Every message up to the snapshot is answered, no boot has seen a later one, and the queue has no gap | `control.db` |
+| `<bot>.login` is readable. Its content is not compared with the snapshot | host disk |
+| No boot is recorded in `units/<bot>.boot`, not even a settled one | host disk |
+| The namespace UID, storage class, bucket and endpoint are those of the registration | cluster, settings |
+| No Pod, Secret or claim of the unit, no registered volume, no other volume whose `claimRef` names the claim, and no `VolumeAttachment` of the volume | cluster |
+| `MANIFEST` is exactly the recorded one, no object of a later epoch exists, and nothing foreign is under the prefix | bucket |
+| The payload has the recorded size and SHA-256, the archive passes the checks of a [restore](#restore-into-a-staging-directory), and the database its integrity check | bucket |
+
+The checks of the cluster, the `MANIFEST` and the later epochs run before the download and again after it. A denied, partial or malformed answer is a refusal, because it does not show that something is absent. That includes a `VolumeAttachment` of any volume in the cluster that does not have exactly one valid source.
+
+### What a pass does and does not authorize
+
+A pass says that these conditions held while the command ran. Nothing records it, and it can be out of date as soon as the command ends. **It does not authorize you to:**
+
+- create a claim or a volume for the unit, or copy the snapshot into one;
+- write a `.generation` marker, or change `control.db`, such as the registered volume or the epoch;
+- remove a boot record, `claimRef` or finalizer, or clear any other fence;
+- start the host in the hope that the Bot recovers. A wake is still refused with `registered cloud volume missing`.
+
+It does not show either:
+
+- that the old disk is erased, or that no node or provider snapshot still has it. The cluster knows only its own objects, and a disk that was imported under another volume name is not found;
+- that `control.db` is current. Objects of later epochs reveal an old ledger, but later boots that published nothing do not. Never use it on a restored backup of the state;
+- that a new volume can be created, that the image starts, or that the Gateway accepts the data and the login.
+
+### What it touches
+
+It sends only reads to the cluster and the bucket, opens `control.db` read-only and does not run the recovery of a host start. It can create an empty `<bot>.lock` or `.control.lock`, and SQLite can leave its `-wal` and `-shm` files beside `control.db`.
+
+The archive and its database are plain text in `<bot>.snapshot`, open to your account only, and are removed at the end, also after an error, Ctrl-C, SIGTERM or a closed terminal. After a `kill -9` or a power loss they stay until the next start of the host. The command needs room for both copies and does not check it first. The other files in the archive are not unpacked. The credentials need `s3:GetObject` and the three list rights of a [cleanup](README.md#kubernetes-sandbox), and the cluster rights that the host has.
+
+It was tested against a simulated Kubernetes API and a simulated S3 only, never against a real cluster or bucket.
 
 ## Restore into a staging directory
 

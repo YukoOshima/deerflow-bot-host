@@ -121,7 +121,7 @@ def test_release_has_the_runtime_and_nothing_else(repository, tmp_path):
 def test_release_has_every_optional_part_and_guide(repository, tmp_path):
     found = members(release.build(repository, tmp_path)['archive']).keys()
     assert {'owner.py', 'cloud.py', 'cloud_journal.py', 'cloud_recovery.py', 'cloud_acceptance.py', 'object_store.py',
-            'cloud_snapshot.py', 'unit_maintenance.py', 'unit_snapshot.py', 'unit_recovery.py', 'im_bridge.py', 'im_core.py', 'im_feishu.py', 'im_telegram.py', 'requirements-im.txt'} <= found
+            'cloud_snapshot.py', 'cloud_restore.py', 'unit_maintenance.py', 'unit_snapshot.py', 'unit_recovery.py', 'im_bridge.py', 'im_core.py', 'im_feishu.py', 'im_telegram.py', 'requirements-im.txt'} <= found
     guides = {name for name in found if name.endswith('.md')}
     assert {'README.md', 'DEPLOY.md', 'OWNER.md', 'IM.md', 'CLOUD.md'} <= guides
     for guide in guides - {'RESULTS.md'}:
@@ -512,6 +512,8 @@ def test_recovery_inherits_owner_mode(stub):
     configure(root, edge='owner_gateway = "https://deerflow.example"')
     assert recover('inspect', 'heron') == [*state, '--owner-mode', 'inspect', 'heron']
     assert recover(*release_command) == [*state, '--owner-mode', *release_command]
+    preflight = ['verify-restore', 'heron', '--unit', 'a1' * 16, '--epoch', '1']
+    assert recover(*preflight) == [*state, '--owner-mode', *preflight]
 
 
 def examples(guide, program):

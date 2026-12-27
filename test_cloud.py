@@ -1,5 +1,6 @@
 """Exercise the host and Kubernetes SDK with a local API endpoint and an isolated S3 store."""
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -20,6 +21,7 @@ import pytest
 import cloud
 import cloud_acceptance
 import cloud_recovery
+import cloud_restore
 import cloud_snapshot
 import unit_snapshot
 from cloud_journal import (
@@ -2043,3 +2045,342 @@ def test_the_archive_check_unpacks_nothing_but_the_database(tmp_path, monkeypatc
         monkeypatch.setattr(unit_snapshot, '_create', created)
         unit_snapshot.check_archive(archive, unit, 1, tmp_path)
     assert [call.args[0].name for call in created.call_args_list] == ['deerflow.db']
+
+
+@pytest.fixture
+def vanished(cluster, slept):
+    """The claim and the volume of a stopped Bot are gone, and its last epoch is a recorded snapshot."""
+    state, unit, _node = slept
+    manifest = take(state, unit)['manifest']
+    (state / 'units/heron.login').write_text(json.dumps({'email': 'unit@example.com', 'password': 'one'}))
+    for path in [path for path in cluster.resources if 'bot-' in path]:
+        cluster.resources.pop(path)
+    cluster.posts.clear()
+    cluster.patches.clear()
+    return state, unit, manifest
+
+
+def footprint(cluster, state):
+    """Everything that a check may not change: the cluster, the bucket, the ledger and the host files."""
+    client = Snapshots(BUCKET, 'bots/').client
+    objects = [(item['Key'], item['ETag'], item['LastModified'])
+               for item in client.list_objects_v2(Bucket=BUCKET).get('Contents', [])]
+    with closing(sqlite3.connect(state / 'control.db')) as connection:
+        ledger = list(connection.iterdump())
+    files = {path.name: path.read_bytes() if path.is_file() else None for path in (state / 'units').rglob('*')}
+    return json.dumps(cluster.resources), list(cluster.posts), list(cluster.patches), objects, stored(), ledger, files
+
+
+def assert_refused(cluster, state, unit, reason, epoch=1, **options):
+    before = footprint(cluster, state)
+    with pytest.raises((RuntimeError, ValueError), match=reason):
+        cloud_restore.verify_restore(state, 'heron', unit, epoch, **options)
+    assert footprint(cluster, state) == before
+
+
+def test_a_preflight_verifies_the_snapshot_of_a_lost_volume_and_changes_nothing(cluster, vanished, monkeypatch, capsys):
+    state, unit, manifest = vanished
+    api = cloud.Cluster()
+    store = Control(state, cloud=api.target)
+    store.accept('chat', '2', 'waits')
+    store.register('crane', 'other')
+    store.close()
+    api.close()
+    edit(state, "UPDATE bots SET boot='boot-crane' WHERE bot='crane'",
+         "INSERT INTO intents VALUES('crane','one',1,'tracker/issue-7','text','sending',NULL)",
+         'ALTER TABLE bots DROP COLUMN alarm_rev')
+    before = footprint(cluster, state)
+    handlers = Mock()
+    monkeypatch.setattr(cloud_recovery.signal, 'signal', handlers)
+    monkeypatch.setattr(cloud_recovery, 'Control', Mock(side_effect=AssertionError('the ledger was opened for writing')))
+    monkeypatch.chdir(state.parent)
+    monkeypatch.setattr('sys.argv', ['cloud_recovery.py', '--root', state.name, 'verify-restore', 'heron',
+                                     '--unit', unit, '--epoch', '1'])
+    cloud_recovery.main()
+    output = capsys.readouterr().out
+    assert json.loads(output) == {'bot': 'heron', 'unit': unit, 'epoch': 1, 'lost_volume': 'pv-bot-' + unit, 'manifest': manifest,
+                                  'waiting': 1, 'verified': True, 'meaning': cloud_restore.MEANING}
+    assert {call.args[0] for call in handlers.call_args_list} == {signal.SIGTERM, signal.SIGHUP}
+    assert not any(value in output for value in CREDENTIALS.values())
+    monkeypatch.setattr('sys.argv', [*sys.argv[:-1], '2'])
+    with pytest.raises(SystemExit, match='^cloud recovery: that unit and epoch are not the recorded ones'):
+        cloud_recovery.main()
+    assert capsys.readouterr().out == ''
+    assert footprint(cluster, state) == before
+
+
+def test_a_wake_after_the_loss_leaves_the_preflight_open(cluster, vanished):
+    state, unit, manifest = vanished
+    host = Host(state, 'kubernetes', idle=60, pump=RehearsedPump)
+    try:
+        host.execute('send', 'chat', '2', 'waits')
+        assert 'registered cloud volume missing' in blocked(host)['error']
+    finally:
+        host.close()
+    before = footprint(cluster, state)
+    result = cloud_restore.verify_restore(state, 'heron', unit, 1)
+    assert (result['waiting'], result['manifest']) == (1, manifest)
+    assert footprint(cluster, state) == before and cluster.posts == []
+    assert host_state(state)[0] == [('heron', None)] and not (state / 'units/heron.boot').exists()
+
+
+@pytest.mark.parametrize('statement,reason', [
+    ("UPDATE bots SET boot='stale'", 'did not end'), ('UPDATE bots SET deleting=1', 'being deleted'),
+    ('UPDATE generations SET issued=issued+1', 'last boot is epoch 2'),
+    ('UPDATE generations SET issued=2,confirmed=2', 'last boot is epoch 2'),
+    ("UPDATE generations SET unit='b2'", 'boots belong to another registration'),
+    ("UPDATE snapshots SET unit='b2'", 'snapshot belongs to another registration'),
+    ('DELETE FROM generations', 'malformed'), ("UPDATE generations SET issued='one'", 'malformed'),
+    ('UPDATE snapshots SET manifest=NULL', 'malformed'), ('UPDATE snapshots SET manifest=5', 'missing or is not the recorded one'),
+    ("UPDATE snapshots SET manifest='{'", 'Expecting'), ('UPDATE snapshots SET epoch=NULL', 'no snapshot is recorded'),
+    ('DELETE FROM snapshots', 'no snapshot is recorded'), ('DELETE FROM cloud_units', 'does not belong to a cloud host'),
+    ('UPDATE cloud_units SET volume=NULL', 'no recorded volume'), ("UPDATE cloud_units SET volume='../pods'", 'no recorded volume'),
+    ("UPDATE cloud_units SET target='[]'", 'cloud target differs'), ("UPDATE snapshots SET bucket='other'", 'cloud target differs'),
+    ("UPDATE snapshots SET endpoint='https://s3.example.com'", 'cloud target differs'),
+    ('UPDATE bots SET tail=tail+1', 'queue is not intact'), ('UPDATE mail SET seq=7', 'do not match the queue'),
+    ('UPDATE mail SET reply=NULL', 'do not match the queue'), ('UPDATE snapshots SET tail=0', 'worked on messages after'),
+    ("INSERT INTO mail(bot,seq,source,event_id,text) VALUES('heron',9,'im','9','late')", 'do not match the queue'),
+    ("UPDATE bots SET account='alice'", 'other mode'),
+])
+def test_a_preflight_refuses_a_ledger_that_the_snapshot_does_not_cover(cluster, vanished, statement, reason):
+    state, unit, _manifest = vanished
+    edit(state, statement)
+    assert_refused(cluster, state, unit, reason)
+
+
+def test_a_preflight_checks_the_operator_input_the_owner_and_the_lock(cluster, vanished):
+    state, unit, manifest = vanished
+    assert_refused(cluster, state, 'b2' * 16, 'not the recorded ones')
+    assert_refused(cluster, state, unit, 'not the recorded ones', epoch=2)
+    assert_refused(cluster, state, unit, 'other mode', owner_mode=True)
+    host = Host(state, 'kubernetes', pump=RehearsedPump)
+    try:
+        with pytest.raises(SnapshotRefused, match='the host is running'):
+            cloud_restore.verify_restore(state, 'heron', unit, 1)
+    finally:
+        host.close()
+    edit(state, "UPDATE bots SET account='alice'")
+    assert_refused(cluster, state, unit, 'not enrolled', owner_mode=True)
+    edit(state, "INSERT INTO owners VALUES('alice','/token')")
+    assert cloud_restore.verify_restore(state, 'heron', unit, 1, owner_mode=True)['manifest'] == manifest
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('claim', 'persistentvolumeclaims'), ('volume', 'still has the volumes'), ('renamed volume', 'pv-orphan'),
+    ('attachment', 'still attached'), ('pod', 'pods'), ('secret', 'secrets'), ('foreign claim', 'refusing foreign'),
+    ('malformed pod', 'malformed'), ('malformed attachment', 'malformed'), ('unnamed attachment', 'malformed'),
+    ('partial volumes', 'incomplete'), ('denied volumes', '403'), ('denied attachments', '403'), ('namespace', 'cloud target differs'),
+])
+def test_a_preflight_refuses_what_is_left_or_unclear_in_the_cluster(cluster, vanished, case, reason):
+    state, unit, _manifest = vanished
+    base, name = '/api/v1/namespaces/sandbox', 'bot-' + unit
+    resource = {'metadata': {'name': name, 'uid': 'one', 'resourceVersion': '1', 'labels': {'deerflow.io/unit': unit}}, 'spec': {}}
+    owner = {'claimRef': {'namespace': 'sandbox', 'name': name}}
+    match case:
+        case 'claim' | 'foreign claim' | 'pod' | 'malformed pod' | 'secret':
+            if case == 'foreign claim':
+                resource['metadata']['labels']['deerflow.io/unit'] = 'b2' * 16
+            if case == 'malformed pod':
+                resource['spec'] = None
+            kind = {'claim': 'persistentvolumeclaims', 'pod': 'pods', 'secret': 'secrets'}[case.split()[-1]]
+            cluster.resources[f'{base}/{kind}/{name}'] = resource
+        case 'volume':
+            cluster.resources[f'{VOLUMES}/pv-{name}'] = {'metadata': {'name': 'pv-' + name}, 'spec': {}}
+        case 'renamed volume':
+            cluster.resources[f'{VOLUMES}/pv-orphan'] = {'metadata': {'name': 'pv-orphan'}, 'spec': owner}
+        case 'attachment' | 'malformed attachment' | 'unnamed attachment':
+            source = {'attachment': {'persistentVolumeName': 'pv-' + name}, 'malformed attachment': None, 'unnamed attachment': {}}[case]
+            cluster.resources[ATTACHMENTS + '/one'] = {'spec': {'nodeName': 'node-a', 'source': source}}
+        case 'partial volumes':
+            cluster.resources[VOLUMES] = {'metadata': {'continue': 'next'}, 'items': []}
+        case 'denied volumes' | 'denied attachments':
+            cluster.forbidden = {VOLUMES if case == 'denied volumes' else ATTACHMENTS}
+        case 'namespace':
+            cluster.resources[base]['metadata']['uid'] = 'another'
+    assert_refused(cluster, state, unit, reason)
+
+
+INLINE_CSI = {'csi': {'driver': 'disk.csi.example.com', 'volumeHandle': 'projects/one/disks/two'}}
+
+
+def lost_unit(*answers):
+    unit = Mock(volume='pv-heron')
+    unit.cluster.listing.side_effect = answers
+    unit.attachments.side_effect = AssertionError('the attachments were listed again')
+    return unit
+
+
+def test_each_check_validates_and_decides_from_one_listing_of_attachments():
+    attached = [{'spec': {'source': {'persistentVolumeName': 'pv-heron'}, 'nodeName': 'node-a'}}]
+    unnamed = [{'spec': {'source': {}}}]
+    unit = lost_unit(attached, unnamed, [])
+    assert cloud_restore.attached_nodes(unit) == ['node-a']
+    unit.cluster.listing.assert_called_once_with(ATTACHMENTS)
+    with pytest.raises(RuntimeError, match='malformed volume attachment'):
+        cloud_restore.attached_nodes(unit)
+    assert cloud_restore.attached_nodes(unit) == [] and unit.cluster.listing.call_count == 3
+
+
+@pytest.mark.parametrize('spec', [
+    None, [], {}, *({'nodeName': 'node-a', 'source': source} for source in (
+        None, [], {}, {'unknown': 'pv-heron'}, {'persistentVolumeName': 'pv-other', 'unknown': 'pv-heron'},
+        {'persistentVolumeName': None}, {'persistentVolumeName': ''}, {'persistentVolumeName': 7},
+        {'persistentVolumeName': ['pv-heron']}, {'persistentVolumeName': '../pv-heron'},
+        {'persistentVolumeName': 'pv-heron', 'inlineVolumeSpec': INLINE_CSI},
+        {'persistentVolumeName': 'pv-other', 'inlineVolumeSpec': INLINE_CSI},
+        {'persistentVolumeName': None, 'inlineVolumeSpec': INLINE_CSI},
+        {'persistentVolumeName': 'pv-other', 'inlineVolumeSpec': None},
+        {'inlineVolumeSpec': None}, {'inlineVolumeSpec': 'pv-heron'}, {'inlineVolumeSpec': {}},
+        {'inlineVolumeSpec': {'csi': None}}, {'inlineVolumeSpec': {'csi': {'driver': 'disk.csi.example.com'}}},
+        {'inlineVolumeSpec': {'csi': {'driver': '', 'volumeHandle': 'two'}}},
+        {'inlineVolumeSpec': {'csi': {'driver': 'disk.csi.example.com', 'volumeHandle': ''}}},
+    )),
+    {'source': {'persistentVolumeName': 'pv-heron'}},
+    *({'source': {'persistentVolumeName': 'pv-heron'}, 'nodeName': node} for node in (None, '', 7, ['node-a'], '../node-a')),
+])
+def test_an_unclear_attachment_is_no_evidence_of_a_detached_volume(spec):
+    unrelated = {'spec': {'source': {'persistentVolumeName': 'pv-other'}, 'nodeName': 'node-b'}}
+    with pytest.raises(RuntimeError, match='malformed'):
+        cloud_restore.attached_nodes(lost_unit([unrelated, {'spec': spec}]))
+
+
+def test_a_preflight_tolerates_attachments_of_other_volumes(cluster, vanished):
+    state, unit, manifest = vanished
+    for name, source in {'inline': {'inlineVolumeSpec': INLINE_CSI}, 'other': {'persistentVolumeName': 'pv-other'}}.items():
+        cluster.resources[f'{ATTACHMENTS}/{name}'] = {'spec': {'nodeName': 'node-a', 'source': source}}
+    assert cloud_restore.verify_restore(state, 'heron', unit, 1)['manifest'] == manifest
+
+
+@pytest.mark.parametrize('position', [0, 1])
+def test_a_preflight_refuses_when_the_next_listing_would_hide_the_attachment(cluster, vanished, monkeypatch, position):
+    state, unit, _manifest = vanished
+    attached = [{'spec': {'nodeName': 'node-a', 'source': {'persistentVolumeName': 'pv-bot-' + unit}}}]
+    answers = [[], []]
+    answers.insert(position, attached)
+    listing, check, events = cloud.Cluster.listing, cloud_restore.check_archive, []
+
+    def changing(api, path):
+        if path != ATTACHMENTS:
+            return listing(api, path)
+        events.append('attachments')
+        return answers.pop(0)
+
+    def checked(*arguments):
+        events.append('download')
+        check(*arguments)
+
+    monkeypatch.setattr(cloud.Cluster, 'listing', changing)
+    monkeypatch.setattr(cloud_restore, 'check_archive', checked)
+    assert_refused(cluster, state, unit, 'still attached')
+    assert events == ['attachments', 'download', 'attachments'][:1 + 2 * position]
+
+
+@pytest.mark.parametrize('changes,reason', [
+    ({}, 'still recorded'), ({'requested': True}, 'still recorded'),
+    ({'requested': True, 'pod': 'one', 'stopped': NEVER_SCHEDULED}, 'still recorded'),
+    ({'volume': 'pv-other'}, 'another volume'), ({'node': 'node-a'}, 'contradicts itself'), (None, 'unreadable'),
+])
+def test_a_preflight_refuses_and_keeps_every_boot_record(cluster, vanished, changes, reason):
+    state, unit, _manifest = vanished
+    record = {'unit': unit, 'boot': 'one', 'volume': 'pv-bot-' + unit, 'requested': False, 'pod': None, 'node': None, 'stopped': None}
+    (state / 'units/heron.boot').write_text('{' if changes is None else json.dumps(record | changes))
+    assert_refused(cluster, state, unit, reason)
+
+
+@pytest.mark.parametrize('case,reason', [('login', 'no usable login'), ('scratch', 'not a directory'), ('units', 'units is missing')])
+def test_a_preflight_needs_the_host_files_of_the_unit(cluster, vanished, tmp_path, case, reason):
+    state, unit, _manifest = vanished
+    if case == 'login':
+        (state / 'units/heron.login').unlink()
+    elif case == 'scratch':
+        (state / 'units/heron.snapshot').symlink_to(tmp_path)
+    else:
+        (state / 'units').rename(tmp_path / 'aside')
+    assert_refused(cluster, state, unit, reason)
+
+
+def republish(state, unit, manifest, content):
+    """Store other bytes with a manifest that fits them, in the bucket and in the ledger."""
+    changed = {**manifest, 'size': len(content), 'sha256': hashlib.sha256(content).hexdigest()}
+    storage = Snapshots(BUCKET, f'bots/{unit}/')
+    storage.client.put_object(Bucket=BUCKET, Key=storage._payload_key(changed), Body=content)
+    storage.client.put_object(Bucket=BUCKET, Key=f'{storage.prefix}epochs/1/MANIFEST',
+                              Body=json.dumps(changed, sort_keys=True, separators=(',', ':')).encode())
+    edit(state, f"UPDATE snapshots SET manifest='{json.dumps(changed)}'")
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('no manifest', 'missing or is not the recorded one'), ('other manifest', 'missing or is not the recorded one'),
+    ('malformed manifest', 'invalid snapshot manifest'), ('later epoch', 'later epochs, such as 4'), ('foreign object', 'unexpected object'),
+    ('no bucket', 'cannot read the snapshot manifest'), ('no payload', 'cannot read the snapshot payload'),
+    ('damaged payload', 'does not match its size and SHA-256'), ('no archive', 'invalid unit archive'),
+    ('other archived epoch', 'names another unit or epoch'), ('damaged database', 'restored database cannot be read'),
+])
+def test_a_preflight_refuses_storage_that_would_not_restore(cluster, vanished, case, reason):
+    state, unit, manifest = vanished
+    storage = Snapshots(BUCKET, f'bots/{unit}/')
+    client, marker, payload = storage.client, f'{storage.prefix}epochs/1/MANIFEST', storage._payload_key(manifest)
+    content = client.get_object(Bucket=BUCKET, Key=payload)['Body'].read()
+    match case:
+        case 'no manifest':
+            client.delete_object(Bucket=BUCKET, Key=marker)
+        case 'other manifest':
+            other = {**manifest, 'payload': 'd' * 32}
+            client.put_object(Bucket=BUCKET, Key=marker, Body=json.dumps(other, sort_keys=True, separators=(',', ':')).encode())
+        case 'malformed manifest':
+            client.put_object(Bucket=BUCKET, Key=marker, Body=b'{}')
+        case 'later epoch' | 'foreign object':
+            client.put_object(Bucket=BUCKET, Key=storage.prefix + ('epochs/4/payload-one' if case == 'later epoch' else 'notes'), Body=b'one')
+        case 'no bucket':
+            for key in (marker, payload):
+                client.delete_object(Bucket=BUCKET, Key=key)
+            client.delete_bucket(Bucket=BUCKET)
+            with pytest.raises(RuntimeError, match=reason):
+                cloud_restore.verify_restore(state, 'heron', unit, 1)
+            return
+        case 'no payload':
+            client.delete_object(Bucket=BUCKET, Key=payload)
+        case 'damaged payload':
+            client.put_object(Bucket=BUCKET, Key=payload, Body=content[:-1] + b'x')
+        case 'no archive':
+            republish(state, unit, manifest, b'not an archive' * 100)
+        case 'other archived epoch':
+            republish(state, unit, manifest, content.replace(b'"epoch":1', b'"epoch":2'))
+        case 'damaged database':
+            republish(state, unit, manifest, content.replace(b'SQLite format 3', b'SQLite format 9'))
+    assert_refused(cluster, state, unit, reason)
+
+
+@pytest.mark.parametrize('change,reason', [('claim', 'persistentvolumeclaims'), ('later epoch', 'later epochs')])
+def test_a_preflight_repeats_its_checks_after_the_download(cluster, vanished, monkeypatch, change, reason):
+    state, unit, _manifest = vanished
+    check = cloud_restore.check_archive
+
+    def late(*arguments):
+        check(*arguments)
+        if change == 'claim':
+            cluster.resources[f'/api/v1/namespaces/sandbox/persistentvolumeclaims/bot-{unit}'] = {
+                'metadata': {'uid': 'one', 'resourceVersion': '1', 'labels': {'deerflow.io/unit': unit}}, 'spec': {}}
+        else:
+            storage = Snapshots(BUCKET, f'bots/{unit}/')
+            storage.client.put_object(Bucket=BUCKET, Key=storage.prefix + 'epochs/4/payload-one', Body=b'one')
+
+    monkeypatch.setattr(cloud_restore, 'check_archive', late)
+    with pytest.raises(SnapshotRefused, match=reason):
+        cloud_restore.verify_restore(state, 'heron', unit, 1)
+    assert cluster.posts == cluster.patches == [] and not (state / 'units/heron.snapshot').exists()
+
+
+@pytest.mark.parametrize('ending', [SystemExit(143), KeyboardInterrupt()])
+def test_an_interrupted_preflight_leaves_no_private_copy(cluster, vanished, monkeypatch, ending):
+    state, unit, _manifest = vanished
+    before, scratch, seen = footprint(cluster, state), state / 'units/heron.snapshot', []
+
+    def interrupted(archive, *arguments):
+        seen.extend((scratch.stat().st_mode & 0o777, archive.parent.stat().st_mode & 0o777, archive.stat().st_mode & 0o777))
+        raise ending
+
+    monkeypatch.setattr(cloud_restore, 'check_archive', interrupted)
+    with pytest.raises(type(ending)):
+        cloud_restore.verify_restore(state, 'heron', unit, 1)
+    assert seen == [0o700, 0o700, 0o600] and footprint(cluster, state) == before
