@@ -235,6 +235,8 @@ class Host:
                     del self.pumps[bot]
                     self.tick()
                 return {'deleting': bot}
+            case 'history', (route,):
+                return self.store.history(route)
             case 'receipt', (bot, seq):
                 return self.store.receipt(bot, int(seq))
             case 'grant', (bot, name, url, *token_file) if len(token_file) < 2:
@@ -251,7 +253,7 @@ class Host:
                              **({'cloud_unit': pump.runtime.unit} if self.cloud else {}))
                         for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected register, send, web, alarm, receipt, grant, intents, intent, status or delete; see README')
+                raise ValueError('expected register, send, web, alarm, history, receipt, grant, intents, intent, status or delete; see README')
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -267,6 +269,13 @@ class Handler(socketserver.StreamRequestHandler):
 class Server(socketserver.UnixStreamServer):
     def service_actions(self):
         self.host.tick()
+
+
+def request_host(path, command):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.connect(path)
+        client.sendall(json.dumps(command).encode() + b'\n')
+        return json.loads(client.makefile().readline())
 
 
 def main():
@@ -292,13 +301,10 @@ def main():
             Path(path).unlink(missing_ok=True)
             host.close()
     else:
-        with socket.socket(socket.AF_UNIX) as client:
-            client.connect(path)
-            client.sendall(json.dumps(args.command).encode() + b'\n')
-            response = json.loads(client.makefile().readline())
-            print(json.dumps(response, ensure_ascii=False))
-            if isinstance(response, dict) and 'error' in response:
-                sys.exit(1)
+        response = request_host(path, args.command)
+        print(json.dumps(response, ensure_ascii=False))
+        if isinstance(response, dict) and 'error' in response:
+            sys.exit(1)
 
 
 if __name__ == '__main__':

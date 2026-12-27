@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bot 工作台 · DeerFlow</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f6f1;color:#203532;font:15px/1.55 system-ui,sans-serif}
+body,form,header{display:flex}aside{padding:26px 18px;width:285px;border-right:1px solid #dfe4de}
+main{flex:1;min-width:0;background:white;height:100dvh;display:flex;flex-direction:column}
+header{align-items:center;justify-content:space-between;border-bottom:1px solid #edf0ee;padding:20px 5%}
+h1,h2{font-size:19px;margin:0}a{color:#216756;text-decoration:none}form{gap:6px}#create{margin:24px 0 16px}
+input,button{font:inherit;padding:10px 13px;border:1px solid #d2ddd8;border-radius:10px;min-width:0}
+input{flex:1}button{cursor:pointer;background:#18604e;color:white;border:0;white-space:nowrap}button:disabled{opacity:.45}
+nav button{display:block;text-align:left;width:100%;background:none;color:inherit;overflow:hidden;text-overflow:ellipsis}
+nav button[aria-pressed=true],nav button:hover{background:#dcebe2}small,#phase{color:#647874}
+#messages,#send,#notice{width:min(90%,760px);margin:0 auto}#messages{flex:1;overflow:auto;padding:28px 0}
+p{white-space:pre-wrap;overflow-wrap:anywhere;width:fit-content;max-width:85%;padding:12px 17px;background:#f4f5f2;border-radius:16px}
+.user{background:#e1f2eb;margin-left:auto}#notice{color:#a03926}#send{padding:16px 0 30px}
+@media(max-width:660px){body{flex-direction:column;height:100dvh}aside{width:auto;padding:12px}#create{margin:8px 0}nav{display:flex;overflow:auto}nav button{width:auto;flex:none}main{min-height:0}}
+</style>
+<aside>
+<h1>DeerFlow · Bots</h1>
+<small>本地工作台 · 仅供测试</small>
+<form id="create"><input aria-label="Bot 名称" placeholder="例如 heron" pattern="[a-z][a-z0-9\-]{0,39}" title="小写字母开头，可含数字和连字符，最多 40 个字符" required><button>创建</button></form>
+<nav aria-label="我的 Bot"></nav>
+</aside>
+<main>
+<header><div><h2>创建第一个 Bot</h2><small id="phase"></small></div><a href="http://localhost:2026/workspace/chats/new" target="_blank" rel="noopener noreferrer">传统 Thread ↗</a></header>
+<section id="messages" aria-live="polite"></section>
+<div id="notice" role="alert"></div>
+<form id="send"><input aria-label="消息" maxlength="1500" required placeholder="发送消息，试试 remember cedar 或 recall" disabled><button disabled>发送</button></form>
+</main>
+<script>
+const find = selector => document.querySelector(selector);
+const messages = find('#messages'), notice = find('#notice'), composer = find('#send');
+let route = sessionStorage.getItem('route'), revision = 0, sending = false;
+let previous = '', menu = '';
+const drafts = new Map();
+async function api(path, data = {}) {
+  const response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
+  if (!response.ok) throw new Error(response.status === 409 ? '名称重复或会话已失效，请检查后重试。' : '请求失败，请检查 Bot Host 和输入内容。');
+  return response.json();
+}
+function select(next) {
+  if (route !== next) {
+    route = next;
+    sessionStorage.setItem('route', route);
+    composer.elements[0].value = drafts.get(route)?.text || '';
+    messages.replaceChildren();
+    previous = '';
+  }
+}
+function bubble(text, style) {
+  const item = document.createElement('p');
+  item.textContent = text;
+  item.className = style;
+  messages.append(item);
+}
+async function refresh(next) {
+  const token = ++revision;
+  try {
+    const bots = await api('/bots');
+    if (token !== revision) return;
+    const active = bots.find(bot => bot.route === (next || route)) || bots[0];
+    select(active?.route || '');
+    find('h2').textContent = active?.bot || '创建第一个 Bot';
+    find('#phase').textContent = active?.phase || '在左侧输入名称，创建独立对话。';
+    for (const field of composer.elements) field.disabled = !active || sending;
+    const signature = JSON.stringify([route, bots.map(bot => [bot.bot, bot.route])]);
+    if (signature !== menu) {
+      menu = signature;
+      find('nav').replaceChildren(...bots.map(bot => {
+        const button = document.createElement('button');
+        button.textContent = bot.bot;
+        button.setAttribute('aria-pressed', bot.route === route);
+        button.onclick = () => refresh(bot.route);
+        return button;
+      }));
+    }
+    if (!active) return;
+    const rows = await api('/history', {route});
+    if (token !== revision || JSON.stringify(rows) === previous) return;
+    previous = JSON.stringify(rows);
+    messages.replaceChildren();
+    for (const row of rows) {
+      bubble(row.text, 'user');
+      bubble(row.reply ?? '等待回复…', 'reply');
+    }
+    messages.scrollTop = messages.scrollHeight;
+  } catch (error) { notice.textContent = error.message; }
+}
+find('#create').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.target;
+  notice.textContent = '';
+  try {
+    const created = await api('/create', {name:form.elements[0].value});
+    form.reset();
+    await refresh(created.route);
+  } catch (error) { notice.textContent = error.message; }
+};
+composer.elements[0].oninput = event => drafts.set(route, {text:event.target.value, id:crypto.randomUUID()});
+composer.onsubmit = async event => {
+  event.preventDefault();
+  const target = route, draft = drafts.get(target);
+  if (!target || sending || !draft?.text.trim()) return;
+  sending = true;
+  notice.textContent = '';
+  try {
+    await api('/send', {route:target, ...draft});
+    if (draft === drafts.get(target)) {
+      drafts.delete(target);
+      if (target === route) composer.reset();
+    }
+  } catch (error) { notice.textContent = error.message; }
+  finally { sending = false; await refresh(); }
+};
+async function poll() {
+  await refresh();
+  setTimeout(poll, 1500);
+}
+poll();
+</script>
+</html>

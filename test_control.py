@@ -17,6 +17,18 @@ def store(tmp_path):
     control.close()
 
 
+def test_history_is_scoped_bounded_and_fenced(store):
+    store.register('crane', 'other')
+    store.accept('other', '1', 'private')
+    for number in range(51):
+        store.accept('room', str(number), str(number), source='web')
+    assert store.history('room') == [{'seq': number+1, 'source': 'web', 'text': str(number), 'reply': None}
+                                     for number in range(1, 51)]
+    store.begin_delete('heron')
+    assert store.history('room') == []
+    assert store.history('other')[0]['text'] == 'private'
+
+
 def test_single_owner_full_and_rollback(store, tmp_path):
     with pytest.raises(BlockingIOError):
         Control(tmp_path)

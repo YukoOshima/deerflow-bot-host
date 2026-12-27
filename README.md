@@ -99,6 +99,14 @@ The host removes the key from its own environment at the first start of a unit. 
 
 `--root .state-other` selects a different instance; put it before every command including `serve`. Use a short path for Unix sockets. Register only once per root; restart with the same backend. `remember` is a first-write demo command: on existing notes the native read-before-write guard can reject replacement. Other plain text is echoed. There is no real chat integration. Stop before removing a disposable state directory, which also contains local access credentials and logs.
 
+## Local Bot desk
+
+Start the host as above, then run `.venv/bin/python desk.py` in a second terminal with the same working directory and optional `--root`. Open http://127.0.0.1:8787/ on the same trusted machine. This is a single-user development console with no login. Do not publish it, tunnel it or use it on a shared machine. Only use synthetic data.
+
+Enter a lowercase Bot ID such as `heron` and press 创建. Registration creates a private route; the first message wakes the Gateway. Try `remember cedar` and then `recall`. Create another Bot and switch between them in the sidebar. The desk shows each route's last 50 messages and replies, including IM and alarms. It polls the host, not the Gateway, so reading history does not wake a sleeping Bot. The ID is not a custom persona: the offline notebook fixture still answers as Heron for every Bot.
+
+The traditional Thread link opens a separate DeerFlow frontend at localhost:2026; start that stack separately. The desk does not modify the Classic sidebar, share its login or import a Thread. Run `node desk.mjs http://127.0.0.1:8787/` with the Playwright setup below against a disposable host root only: it creates two Bots and sends test messages.
+
 ## Web and IM ordering
 
 `bot web chat-1 msg-2 hello` submits a Web event to the same private route as `bot send`. Both get a sequence number from the same transaction that saves the message. Event IDs are scoped to the Bot and source. Retry a Web submission with the same ID and text to get its original sequence number, even after a restart.

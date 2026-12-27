@@ -198,6 +198,12 @@ class Control:
                 WHERE bot=? AND seq=ack+1 AND NOT deleting''', (bot,)).fetchone()
             return dict(row) if row else None
 
+    def history(self, route):
+        with self.lock:
+            rows = self.db.execute('''SELECT seq,source,text,reply FROM mail JOIN bots USING(bot)
+                                      WHERE route=? AND NOT deleting ORDER BY seq DESC LIMIT 50''', (route,)).fetchall()
+            return [dict(row) for row in reversed(rows)]
+
     def receipt(self, bot, seq):
         with self.lock:
             row = self.db.execute('SELECT * FROM mail WHERE bot=? AND seq=?', (bot, seq)).fetchone()

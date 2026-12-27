@@ -1,6 +1,10 @@
 # Local evidence — DeerFlow #9332
 
 
+## Local Bot desk (2026-12-27)
+
+Chromium against a process host with a fresh control directory created two Bots and submitted cedar and birch before either replied. Both native Runs succeeded and both ledgers reached tail = imported = ack = 1. Switching back and reloading preserved the first selection and showed only its own turn. The separate Classic link target was checked, not a live Classic session. The six offline suites above now pass 118 tests, including a history limit, route isolation and hiding history as soon as deletion begins.
+
 ## Kubernetes and object cleanup (local verification)
 
 With Python 3.12, install requirements-cloud.txt plus `moto[s3]==5.2.7`. Run:
