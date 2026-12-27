@@ -1,5 +1,10 @@
+import fcntl
 import json
 import os
+import shutil
+import sqlite3
+import tarfile
+from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
 from unittest.mock import Mock
@@ -7,7 +12,9 @@ from unittest.mock import Mock
 import pytest
 
 import object_store
+import unit_snapshot
 from object_store import SnapshotConflict, Snapshots
+from unit_snapshot import SnapshotRefused, publish_unit, restore_unit
 
 
 @pytest.mark.parametrize('prefix', ['', '/', '/cell/', 'cell', 'cell//', 'cell/../', './', '  /'])
@@ -425,3 +432,353 @@ def test_purge_removes_snapshots_and_abandoned_work_only_here(store, archive, tm
     assert neighbor.residue() == untouched
     assert_nothing_restored(store, 1, tmp_path, 'no published snapshot')
     assert neighbor.restore(1, tmp_path / 'neighbor.tar') == kept
+
+
+UNIT = 'a1' * 16
+EPOCH = 4
+OWNER = 'home/users/owner-1'
+FILES = f'{OWNER}/threads/bot-heron/user-data'
+NOTE = 'écrit à la main 笔记\n'
+DEEP = 'workspace/' + 'long-directory-name/' * 12 + 'résumé.txt'
+SECRETS = {
+    '.permit': 'boot-permit-value', 'unit.yaml': 'model-key-value', 'home/.jwt_secret': 'jwt-secret-value',
+    'home/.credentials_key': 'credentials-key-value', '.generation-' + 'c' * 32: 'interrupted-marker',
+}
+
+
+def write(root, files):
+    for name, content in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+
+
+def tree(root):
+    return {path.relative_to(root).as_posix(): path.read_bytes() if path.is_file() else None for path in root.rglob('*')}
+
+
+@pytest.fixture
+def heron(tmp_path):
+    """A stopped unit as a killed Gateway leaves it: the last commit is only in the write-ahead log."""
+    root = tmp_path / 'units' / 'heron'
+    (root / 'db').mkdir(parents=True)
+    live = tmp_path / 'live.db'
+    with closing(sqlite3.connect(live, isolation_level=None)) as connection:
+        connection.execute('PRAGMA journal_mode=WAL')
+        connection.execute('CREATE TABLE runs(run_id TEXT PRIMARY KEY, status TEXT)')
+        connection.execute("INSERT INTO runs VALUES('first', 'success')")
+        connection.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        connection.execute("INSERT INTO runs VALUES('only-in-wal', 'success')")
+        for suffix in ('', '-wal', '-shm'):
+            shutil.copy(f'{live}{suffix}', root / f'db/deerflow.db{suffix}')
+    write(root, {
+        **SECRETS,
+        '.writer': '999999\n',
+        '.generation': json.dumps({'unit': UNIT, 'issued': EPOCH, 'confirmed': EPOCH - 1}),
+        'home/.user-thread-directories-v1': '',
+        'home/.retrieval/memory-fts5.sqlite3': 'derived index',
+        'home/skills_view/.projection-manifest.json': '{}',
+        f'{OWNER}/.memory.lock': '',
+        f'{OWNER}/memory.json': '{"revision": 1}',
+        f'{OWNER}/agents/__default__/facts/7b/fact_1.md': 'prefers cedar',
+        f'{FILES}/workspace/note.txt': NOTE,
+        f'{FILES}/workspace/run.sh': 'true',
+        f'{FILES}/workspace/empty.txt': '',
+        f'{FILES}/{DEEP}': 'deep',
+    })
+    (root / FILES / 'workspace/run.sh').chmod(0o755)
+    (root / FILES / 'outputs').mkdir()
+    (root / OWNER / '.recovery').mkdir()
+    return root
+
+
+@pytest.fixture
+def scratch(tmp_path):
+    path = tmp_path / 'scratch'
+    path.mkdir()
+    return path
+
+
+@pytest.fixture
+def cell(store):
+    return Snapshots(store.bucket, f'bots/{UNIT}/')
+
+
+def assert_refused(root, scratch, message, unit=UNIT, epoch=EPOCH, prefix=f'bots/{UNIT}/'):
+    """The refusal comes before any request, leaves no copy behind and does not change the volume."""
+    offline = Snapshots('snapshots', prefix)
+    offline.client = Mock()
+    before = {path: path.lstat().st_mtime_ns for path in root.rglob('*') if path.name != '.writer'}
+    with pytest.raises(SnapshotRefused, match=message):
+        publish_unit(offline, root, unit, epoch, scratch)
+    assert not offline.client.mock_calls and not list(scratch.iterdir())
+    assert before == {path: path.lstat().st_mtime_ns for path in root.rglob('*') if path.name != '.writer'}
+
+
+def test_unit_roundtrip_keeps_durable_data_and_drops_secrets(cell, heron, scratch, tmp_path):
+    before = {name: content for name, content in tree(heron).items() if name != '.writer'}
+    manifest = publish_unit(cell, heron, UNIT, EPOCH, scratch)
+    assert {name: content for name, content in tree(heron).items() if name != '.writer'} == before
+    assert (heron / '.writer').read_text() == '' and not list(scratch.iterdir())
+
+    destination = tmp_path / 'staging'
+    assert restore_unit(cell, UNIT, EPOCH, destination) == manifest
+    volume = destination / 'unit'
+    with closing(sqlite3.connect(volume / 'db/deerflow.db')) as connection:
+        assert connection.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+        assert connection.execute('SELECT run_id FROM runs ORDER BY run_id').fetchall() == [('first',), ('only-in-wal',)]
+    expected = {'home/.user-thread-directories-v1', f'{OWNER}/memory.json', f'{OWNER}/agents/__default__/facts/7b/fact_1.md',
+                *(f'{FILES}/{name}' for name in ('workspace/note.txt', 'workspace/run.sh', 'workspace/empty.txt', DEEP))}
+    restored = tree(volume)
+    assert {name for name, content in restored.items() if content is not None} == expected | {'db/deerflow.db'}
+    assert {name: restored[name] for name in expected} == {name: before[name] for name in expected}
+    assert restored[f'{FILES}/outputs'] is None
+    index = json.loads((destination / 'snapshot.json').read_text())
+    assert (index['unit'], index['epoch']) == (UNIT, EPOCH)
+    for path in [destination, *destination.rglob('*')]:
+        private = 0o700 if path.is_dir() or path.name == 'run.sh' else 0o600
+        assert path.stat().st_mode & 0o777 == private, path
+    assert sorted(path.name for path in tmp_path.iterdir()) == ['live.db', 'scratch', 'staging', 'units']
+
+    cell.restore(EPOCH, tmp_path / 'plain.tar')
+    raw = (tmp_path / 'plain.tar').read_bytes()
+    assert not [value for value in SECRETS.values() if value.encode() in raw]
+    with tarfile.open(tmp_path / 'plain.tar') as bundle:
+        assert set(bundle.getnames()) == expected | {'db/deerflow.db', 'snapshot.json'}
+
+
+def test_locks_are_held_until_publication_ends(cell, heron, scratch, monkeypatch):
+    lease = heron.with_suffix('.lock')
+    lease.touch()
+    held = []
+
+    def probe(original, arguments):
+        for path in (heron / '.writer', lease):
+            with path.open('a') as handle, pytest.raises(BlockingIOError):
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        held.append((heron / '.writer').read_text().strip())
+        return original(**arguments)
+
+    intercept(cell, monkeypatch, 'put_object', probe)
+    publish_unit(cell, heron, UNIT, EPOCH, scratch)
+    assert held == [str(os.getpid())] * 2
+    for path in (heron / '.writer', lease):
+        with path.open('a') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize('name', ['.writer', '../heron.lock'])
+def test_running_unit_is_refused(heron, scratch, name):
+    with (heron / name).open('a') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert_refused(heron, scratch, 'in use')
+    assert (heron / '.writer').read_text() == '999999\n'
+
+
+@pytest.mark.parametrize('failing', ['payload', 'MANIFEST'])
+@pytest.mark.parametrize('stored', [False, True])
+def test_failed_publication_cleans_up_and_can_be_repeated(cell, heron, scratch, tmp_path, monkeypatch, failing, stored):
+    def fail(original, arguments):
+        if failing in arguments['Key']:
+            if stored:
+                original(**arguments)
+            raise service_error(403, 'AccessDenied')
+        return original(**arguments)
+
+    def unreadable(original, arguments):
+        if arguments['Key'].endswith('/MANIFEST') and any('/MANIFEST' in key for key in keys(cell)):
+            raise service_error(503, 'SlowDown')
+        return original(**arguments)
+
+    with monkeypatch.context() as patch:
+        intercept(cell, patch, 'put_object', fail)
+        intercept(cell, patch, 'get_object', unreadable)
+        with pytest.raises(RuntimeError):
+            publish_unit(cell, heron, UNIT, EPOCH, scratch)
+    assert not list(scratch.iterdir()) and (heron / '.writer').read_text() == ''
+    manifest = publish_unit(cell, heron, UNIT, EPOCH, scratch)
+    assert publish_unit(cell, heron, UNIT, EPOCH, scratch) == manifest
+    assert restore_unit(cell, UNIT, EPOCH, tmp_path / 'staging') == manifest
+
+
+@pytest.mark.parametrize('marker', [
+    None, '', '[]', '{', '[' * 400, ' ' * 600, {'issued': EPOCH}, {'unit': UNIT, 'issued': EPOCH, 'confirmed': 0, 'extra': 1},
+    {'unit': UNIT, 'issued': str(EPOCH), 'confirmed': 0}, {'unit': UNIT, 'issued': True, 'confirmed': 0},
+    {'unit': UNIT, 'issued': EPOCH, 'confirmed': EPOCH}, {'unit': UNIT, 'issued': EPOCH, 'confirmed': -1},
+    {'unit': 'b2' * 16, 'issued': EPOCH, 'confirmed': 3}, {'unit': UNIT, 'issued': EPOCH + 1, 'confirmed': EPOCH},
+])
+def test_marker_must_be_valid_and_match(heron, scratch, marker):
+    path = heron / '.generation'
+    path.unlink()
+    if marker is None:
+        with pytest.raises(FileNotFoundError):
+            publish_unit(Snapshots('snapshots', f'bots/{UNIT}/'), heron, UNIT, EPOCH, scratch)
+        return
+    path.write_text(marker if isinstance(marker, str) else json.dumps(marker))
+    assert_refused(heron, scratch, 'marker|another unit or epoch')
+
+
+def test_identity_prefix_and_scratch_are_checked(heron, scratch, tmp_path):
+    for arguments in ({'unit': 'heron'}, {'unit': UNIT.upper()}, {'epoch': 0}, {'epoch': True}, {'prefix': 'bots/heron/'},
+                      {'prefix': f'bots/{UNIT}/epochs/'}):
+        assert_refused(heron, scratch, 'expected|prefix', **arguments)
+        offline = Snapshots('snapshots', arguments.get('prefix', f'bots/{UNIT}/'))
+        with pytest.raises(SnapshotRefused):
+            restore_unit(offline, arguments.get('unit', UNIT), arguments.get('epoch', EPOCH), tmp_path / 'staging')
+    with pytest.raises(SnapshotRefused, match='outside the unit'):
+        publish_unit(Snapshots('snapshots', f'bots/{UNIT}/'), heron, UNIT, EPOCH, heron / 'home')
+
+
+@pytest.mark.parametrize('kind', ['symlink', 'directory symlink', 'hard link', 'fifo'])
+def test_links_and_special_files_are_refused(heron, scratch, kind):
+    path = heron / FILES / 'workspace/planted'
+    if kind == 'symlink':
+        path.symlink_to(heron / 'home/.jwt_secret')
+    elif kind == 'directory symlink':
+        path.symlink_to(heron / 'home')
+    elif kind == 'hard link':
+        path.hardlink_to(heron / 'home/.jwt_secret')
+    else:
+        os.mkfifo(path)
+    assert_refused(heron, scratch, 'link or a special file')
+
+
+@pytest.mark.parametrize('name', [
+    'notes.txt', 'db/other.db', 'db/deerflow.db-journal', 'home/users/owner-1/integrations/mcp.json', 'home/config.yaml',
+    f'{OWNER}/.memory.journal.json', f'{OWNER}/.recovery/7f/memory.json', f'{OWNER}/agents/custom/config.yaml',
+])
+def test_unsupported_files_are_named_not_dropped(heron, scratch, name):
+    write(heron, {name: 'data'})
+    assert_refused(heron, scratch, 'not supported in a snapshot.*' + name.rpartition('/')[2])
+
+
+@pytest.mark.parametrize('damage', ['pages', 'empty', 'text', 'missing'])
+def test_unusable_database_is_refused(heron, scratch, damage):
+    database = heron / 'db/deerflow.db'
+    (heron / 'db/deerflow.db-wal').unlink()
+    if damage == 'missing':
+        database.unlink()
+    elif damage == 'pages':
+        raw = bytearray(database.read_bytes())
+        raw[5000:] = b'x' * (len(raw) - 5000)
+        database.write_bytes(raw)
+    else:
+        database.write_text('' if damage == 'empty' else 'text' * 2000)
+    assert_refused(heron, scratch, 'database|has no db')
+
+
+@pytest.mark.parametrize('change', ['content', 'new file'])
+def test_change_during_the_snapshot_is_refused(heron, scratch, monkeypatch, change):
+    consolidate = unit_snapshot._consolidate
+    path = heron / FILES / ('workspace/note.txt' if change == 'content' else 'workspace/later.txt')
+
+    def write_meanwhile(*arguments):
+        path.write_text('a sandbox still writes')
+        return consolidate(*arguments)
+
+    monkeypatch.setattr(unit_snapshot, '_consolidate', write_meanwhile)
+    offline = Snapshots('snapshots', f'bots/{UNIT}/')
+    offline.client = Mock()
+    with pytest.raises(SnapshotRefused, match='changed during the snapshot'):
+        publish_unit(offline, heron, UNIT, EPOCH, scratch)
+    assert not offline.client.mock_calls and not list(scratch.iterdir())
+
+
+@pytest.mark.parametrize('limit', ['MAX_ENTRIES', 'MAX_DEPTH', 'MAX_INDEX', 'MAX_ARCHIVE'])
+def test_unit_limits(heron, scratch, monkeypatch, limit):
+    monkeypatch.setattr(unit_snapshot, limit, 5)
+    assert_refused(heron, scratch, 'more than|too much')
+
+
+def test_restore_refuses_existing_and_live_destinations(cell, heron, scratch, tmp_path):
+    publish_unit(cell, heron, UNIT, EPOCH, scratch)
+    (tmp_path / 'link').symlink_to(heron)
+    (tmp_path / 'dangling').symlink_to(tmp_path / 'absent')
+    before = tree(tmp_path)
+    for destination in (heron, scratch, tmp_path / 'dangling'):
+        with pytest.raises(FileExistsError):
+            restore_unit(cell, UNIT, EPOCH, destination)
+    for destination in (heron / 'new', heron / 'home/new', tmp_path / 'link/new'):
+        with pytest.raises(SnapshotRefused, match='live state'):
+            restore_unit(cell, UNIT, EPOCH, destination)
+    assert tree(tmp_path) == before
+
+
+def build_archive(path, entries, unit=UNIT, epoch=EPOCH, directories=(), end=bytes(1024), renamed=None):
+    rows = [[name, len(content), False] for name, content in entries]
+    index = json.dumps({'format': 1, 'unit': unit, 'epoch': epoch, 'directories': list(directories), 'files': rows}).encode()
+    raw = b''
+    for name, content in [('snapshot.json', index), *entries]:
+        member = (renamed or {}).get(name, name)
+        raw += unit_snapshot._header(member, len(content)) + content + bytes(-len(content) % 512)
+    path.write_bytes(raw + end)
+    return path
+
+
+@pytest.mark.parametrize('case', [
+    'other unit', 'other epoch', 'traversal', 'absolute', 'permit', 'marker', 'secret', 'config', 'wal', 'repeated', 'file as parent',
+    'directory', 'renamed', 'trailing', 'truncated', 'no database', 'bad database', 'text',
+])
+def test_hostile_archive_leaves_nothing(cell, tmp_path, case):
+    path = tmp_path / 'valid.db'
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute('CREATE TABLE runs(run_id TEXT)')
+    database = ('db/deerflow.db', path.read_bytes())
+    path.unlink()
+    note = f'{FILES}/workspace/note.txt'
+    extra = {'traversal': f'{FILES}/../../../../../../escaped', 'absolute': '/escaped', 'permit': '.permit', 'marker': '.generation',
+             'secret': 'home/.jwt_secret', 'config': 'unit.yaml', 'wal': 'db/deerflow.db-wal', 'repeated': 'db/deerflow.db',
+             'file as parent': f'{note}/child'}
+    options = {'other unit': {'unit': 'b2' * 16}, 'other epoch': {'epoch': EPOCH - 1}, 'directory': {'directories': ['../escaped']},
+               'renamed': {'renamed': {note: '../escaped'.ljust(len(note), 'x')}}, 'trailing': {'end': bytes(1536)},
+               'truncated': {'end': b''}}
+    entries = [database, (note, b'note')]
+    if case in extra:
+        entries.append((extra[case], b'planted'))
+    if case == 'no database':
+        entries = entries[1:]
+    if case == 'bad database':
+        entries[0] = ('db/deerflow.db', b'text' * 2000)
+    source = build_archive(tmp_path / 'hostile.tar', entries, **options.get(case, {}))
+    if case == 'text':
+        source.write_text('not an archive' * 100)
+    cell.publish(EPOCH, source)
+    with pytest.raises((SnapshotRefused, OSError)):
+        restore_unit(cell, UNIT, EPOCH, tmp_path / 'staging')
+    assert [entry.name for entry in tmp_path.iterdir()] == ['hostile.tar']
+
+
+def test_minimal_archive_restores(cell, tmp_path):
+    """The control of the hostile cases: the same builder makes an archive that restores."""
+    path = tmp_path / 'valid.db'
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute('CREATE TABLE runs(run_id TEXT)')
+    note = f'{FILES}/workspace/note.txt'
+    cell.publish(EPOCH, build_archive(tmp_path / 'valid.tar', [('db/deerflow.db', path.read_bytes()), (note, b'note')]))
+    restore_unit(cell, UNIT, EPOCH, tmp_path / 'staging')
+    assert (tmp_path / 'staging/unit' / note).read_bytes() == b'note'
+
+
+def test_restored_directory_cannot_continue_a_confirmed_unit(cell, heron, scratch, tmp_path):
+    from unit.launch import advance
+
+    publish_unit(cell, heron, UNIT, EPOCH, scratch)
+    restore_unit(cell, UNIT, EPOCH, tmp_path / 'staging')
+    with pytest.raises(RuntimeError, match='rolled back'):
+        advance(tmp_path / 'staging/unit', {'unit': UNIT, 'issued': EPOCH + 1, 'confirmed': EPOCH})
+
+
+def test_snapshot_command(cell, heron, scratch, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(unit_snapshot.signal, 'signal', Mock())
+    common = ['--unit', UNIT, '--epoch', str(EPOCH), '--bucket', cell.bucket, '--prefix', cell.prefix]
+    publishing = ['publish', '--root', str(heron), '--scratch', str(scratch), *common]
+    with pytest.raises(SystemExit, match='--writer-stopped'):
+        unit_snapshot.main(publishing)
+    assert cell.residue() == []
+    unit_snapshot.main([*publishing, '--writer-stopped'])
+    published = json.loads(capsys.readouterr().out)
+    restoring = ['restore', '--destination', str(tmp_path / 'staging'), *common]
+    unit_snapshot.main(restoring)
+    assert json.loads(capsys.readouterr().out) == published
+    with pytest.raises(SystemExit, match='already exists'):
+        unit_snapshot.main(restoring)
