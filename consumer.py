@@ -60,8 +60,9 @@ def deliver(job, *, watchdog=False):
         deadline = min(started + budget, job.get('deadline', started + budget))
         if watchdog:
             signal.alarm(max(0, int(deadline - started)) + 120)
-        while time.monotonic() < deadline:
-            run = read_run(client, path, deadline)
+        while True:
+            expired = time.monotonic() >= deadline
+            run = checked(client.get(path, timeout=5)) if expired else read_run(client, path, deadline)
             if run['run_id'] != run_id:
                 raise RuntimeError('unexpected Run')
             status = run['status']
@@ -70,8 +71,9 @@ def deliver(job, *, watchdog=False):
                 return {'status': status, 'reply': reply_text(messages)}
             if status not in ('pending', 'running'):
                 return {'status': status, 'stop_reason': run.get('stop_reason')}
+            if expired:
+                raise TimeoutError(f'Run {run_id} exceeded BOT_TURN_TIMEOUT ({budget}s)')
             time.sleep(.05)
-        raise TimeoutError(f'Run {run_id} exceeded BOT_TURN_TIMEOUT ({budget}s)')
 
 
 if __name__ == '__main__':

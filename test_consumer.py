@@ -62,8 +62,11 @@ def test_reconnect_uses_remaining_budget(monkeypatch):
     outcome, alarm = run_job(monkeypatch, ['success'], [599, 599], 'ok', deadline=601)
     assert outcome['reply'] == 'ok'
     alarm.assert_called_once_with(122)
+    completed, alarm = run_job(monkeypatch, ['success'], [602, 602], 'finished', deadline=601)
+    assert completed == {'status': 'success', 'reply': 'finished'}
+    alarm.assert_called_once_with(120)
     with pytest.raises(TimeoutError):
-        run_job(monkeypatch, [], [602, 602], 'late', deadline=601)
+        run_job(monkeypatch, ['running'], [602, 602], 'late', deadline=601)
 
 
 def test_turn_budget_and_watchdog_are_configurable(monkeypatch):
@@ -72,7 +75,7 @@ def test_turn_budget_and_watchdog_are_configurable(monkeypatch):
     assert outcome == {'status': 'success', 'reply': 'ok'}
     alarm.assert_called_once_with(3720)
     with pytest.raises(TimeoutError, match='3600s'):
-        run_job(monkeypatch, ['running'], [0, 1, 3600], 'late')
+        run_job(monkeypatch, ['running', 'running'], [0, 1, 3600], 'late')
 
 
 @pytest.mark.parametrize('seconds', ['600', '0', '-1', '86401', 'invalid'])
