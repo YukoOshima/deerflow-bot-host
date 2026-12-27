@@ -31,14 +31,28 @@ def reply_text(messages):
 
 
 def read_run(client, path, deadline):
+    """Return the Run and whether this was the one status read allowed at the deadline."""
+    remaining = deadline - time.monotonic()
+    retried = False
+    while remaining > 0:
+        try:
+            return checked(client.get(path, timeout=min(remaining, 5)) if retried else client.get(path)), False
+        except httpx.TransportError:
+            if not retried:
+                time.sleep(.1)
+            remaining = deadline - time.monotonic()
+            if retried and remaining > 0:
+                raise
+            retried = True
+    return checked(client.get(path, timeout=5)), True
+
+
+def read_messages(client, path):
     try:
-        return checked(client.get(path))
+        return checked(client.get(path))['data']
     except httpx.TransportError:
         time.sleep(.1)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError('Run read exceeded BOT_TURN_TIMEOUT') from None
-        return checked(client.get(path, timeout=min(remaining, 5)))
+        return checked(client.get(path, timeout=5))['data']
 
 
 def deliver(job, *, watchdog=False):
@@ -61,14 +75,12 @@ def deliver(job, *, watchdog=False):
         if watchdog:
             signal.alarm(max(0, int(deadline - started)) + 120)
         while True:
-            expired = time.monotonic() >= deadline
-            run = checked(client.get(path, timeout=5)) if expired else read_run(client, path, deadline)
+            run, expired = read_run(client, path, deadline)
             if run['run_id'] != run_id:
                 raise RuntimeError('unexpected Run')
             status = run['status']
             if status == 'success':
-                messages = read_run(client, path + '/messages', deadline)['data']
-                return {'status': status, 'reply': reply_text(messages)}
+                return {'status': status, 'reply': reply_text(read_messages(client, path + '/messages'))}
             if status not in ('pending', 'running'):
                 return {'status': status, 'stop_reason': run.get('stop_reason')}
             if expired:
