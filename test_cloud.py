@@ -878,6 +878,218 @@ def test_host_loss_buffers_mail_until_the_operator_releases(cluster, rehearsed, 
         resumed.close()
 
 
+ATTACHMENTS = cloud.STORAGE_API + '/volumeattachments'
+
+
+@pytest.fixture
+def awake(cluster, rehearsed, tmp_path, monkeypatch):
+    """A host whose Bot answered one message and still has its Pod. Checks give up at once."""
+    wait_for = cloud.wait_for
+    monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=0))
+    host = Host(tmp_path, 'kubernetes', idle=60, pump=RehearsedPump)
+    try:
+        host.execute('register', 'heron', 'chat')
+        host.execute('send', 'chat', '1', 'hello')
+        until(lambda: host.pumps['heron'].phase == 'idle')
+        yield host
+    finally:
+        host.close()
+
+
+@pytest.fixture
+def fenced(cluster, awake, tmp_path):
+    """The next host after a host loss: the node is silent, and a second message found the fence."""
+    cluster.kubelet = False
+    awake.pumps['heron'].runtime.owns_boot = False
+    awake.close()
+    cluster.posts.clear()
+    host = Host(tmp_path, 'kubernetes', idle=60, pump=RehearsedPump)
+    try:
+        host.execute('send', 'chat', '2', 'second')
+        blocked(host)
+        yield host
+    finally:
+        host.close()
+
+
+def blocked(host):
+    """The status row once the current worker has ended."""
+    until(lambda: not host.pumps['heron'].is_alive())
+    row, = host.execute('status')
+    assert row['phase'] == 'blocked'
+    return row
+
+
+def refused_provision(host, token):
+    worker = host.pumps['heron']
+    with pytest.raises(ValueError, match='no matching refused cloud provisioning'):
+        host.execute('cloud-retry', 'heron', token)
+    assert host.pumps['heron'] is worker
+
+
+def test_status_names_the_fenced_boot_for_the_operator_only(cluster, fenced):
+    unit = fenced.pumps['heron'].runtime
+    record = unit.journal.read()
+    row = blocked(fenced)
+    assert row['cloud_boot'] == {'state': 'writer may run', 'boot': record['boot'], 'pod': record['pod'],
+                                 'node': 'node-a', 'stopped': None}
+    assert row['cloud_retry_token'] and 'retry_token' not in row and 'editable_blocked' not in row
+    shown, = fenced.as_desk(None, ['status'])
+    assert not {'cloud_boot', 'cloud_retry_token'} & set(shown) and shown['phase'] == 'blocked'
+    assert row['cloud_retry_token'] not in json.dumps(shown)
+    with pytest.raises(ValueError, match='not a desk command'):
+        fenced.as_desk(None, ['cloud-retry', 'heron', row['cloud_retry_token']])
+    for change, state in (({'stopped': TERMINATED}, 'stopped'),
+                          ({'requested': False, 'pod': None, 'node': None}, 'not requested')):
+        unit.journal.path.write_text(json.dumps({**record, **change}))
+        assert fenced.execute('status')[0]['cloud_boot']['state'] == state
+    unit.journal.clear()
+    assert fenced.execute('status')[0]['cloud_boot'] is None
+
+
+@pytest.mark.parametrize('content', [
+    '', '[]', '[' * 200000, '{"token": "private-value"}', {'token': 'private-value'}, {'node': '../../private-value'},
+    {'node': 'node-a\nprivate-value'}, {'stopped': 'private-value'}, {'volume': 'private-value'}, None])
+def test_status_repeats_nothing_of_an_untrusted_record(fenced, tmp_path, content):
+    path = fenced.pumps['heron'].runtime.journal.path
+    record = json.loads(path.read_text())
+    if content is None:
+        (tmp_path / 'private-value').write_text(json.dumps(record))
+        path.unlink()
+        path.symlink_to(tmp_path / 'private-value')
+    else:
+        path.write_text(content if isinstance(content, str) else json.dumps({**record, **content}))
+    row, = fenced.execute('status')
+    assert row['cloud_boot'] == {'state': 'invalid'} and 'private-value' not in json.dumps(row)
+
+
+def test_a_retry_leaves_a_fence_closed(cluster, fenced):
+    unit = fenced.pumps['heron'].runtime
+    record = unit.journal.path.read_text()
+    resources = json.dumps(cluster.resources)
+    token = blocked(fenced)['cloud_retry_token']
+    assert fenced.execute('cloud-retry', 'heron', token) == {'retrying_provision': 'heron'}
+    row = blocked(fenced)
+    assert 'earlier cloud boot' in row['error'] and row['cloud_retry_token'] != token
+    refused_provision(fenced, token)
+    assert unit.journal.path.read_text() == record and json.dumps(cluster.resources) == resources
+    assert cluster.posts == cluster.patches == [] and fenced.store.receipt('heron', 2)['attempt'] == 1
+
+
+def test_a_retry_after_the_release_continues_the_queue(cluster, fenced):
+    fenced.execute('send', 'chat', '3', 'third')
+    unit = fenced.pumps['heron'].runtime
+    pod = cluster.resources[pod_path(unit)]
+    with pytest.raises(RuntimeError, match='unconfirmed'):
+        cloud_recovery.stop(unit)
+    detach(cluster, pod)
+    cluster.forced = True
+    cloud_recovery.release(unit, unit.journal.read()['boot'], 'node-a', True)
+    cluster.kubelet = True
+    row = blocked(fenced)
+    assert row['cloud_boot'] is None
+    fenced.execute('cloud-retry', 'heron', row['cloud_retry_token'])
+    until(lambda: fenced.store.receipt('heron', 3)['reply'])
+    assert [fenced.store.receipt('heron', seq)['attempt'] for seq in (1, 2, 3)] == [1, 1, 1]
+    assert fenced.pumps['heron'].is_alive() and 'cloud_retry_token' not in fenced.execute('status')[0]
+
+
+@pytest.fixture
+def denied(cluster, awake):
+    """The unit stopped cleanly, and the cluster then refused a read that the next boot needs."""
+    host = awake
+    host.pumps['heron'].idle = 0
+    until(lambda: host.pumps['heron'].phase == 'stopped')
+    host.pumps['heron'].idle = 60
+    cluster.forbidden = {ATTACHMENTS}
+    host.execute('send', 'chat', '2', 'second')
+    assert '403' in blocked(host)['error']
+    return host
+
+
+def test_a_retry_runs_one_worker_and_its_token_works_once(cluster, denied, monkeypatch):
+    unit = denied.pumps['heron'].runtime
+    token = blocked(denied)['cloud_retry_token']
+    for wrong in ('stale', '', None):
+        refused_provision(denied, wrong)
+    with pytest.raises(ValueError, match='no matching'):
+        denied.execute('cloud-retry', 'crane', token)
+    entered, proceed = threading.Event(), threading.Event()
+    provision = unit.provision
+
+    def slow():
+        entered.set()
+        assert proceed.wait(10)
+        provision()
+
+    monkeypatch.setattr(unit, 'provision', slow)
+    cluster.forbidden = set()
+    try:
+        denied.execute('cloud-retry', 'heron', token)
+        assert entered.wait(5)
+        refused_provision(denied, token)
+        denied.pumps['heron'].provision_token = token
+        refused_provision(denied, token)
+        denied.tick()
+        assert [thread.name for thread in threading.enumerate()].count('heron') == 1
+    finally:
+        proceed.set()
+    until(lambda: denied.store.receipt('heron', 2)['reply'])
+    assert denied.store.receipt('heron', 2)['attempt'] == 1
+
+
+def test_a_retry_verifies_the_owner_before_it_provisions(cluster, denied, monkeypatch):
+    unit = denied.pumps['heron'].runtime
+    provision = Mock(wraps=unit.provision)
+    monkeypatch.setattr(unit, 'provision', provision)
+    monkeypatch.setattr('host.HELD_RETRY', .05)
+    owners = Mock(check=Mock(return_value='suspended'))
+    monkeypatch.setattr(denied, 'owners', owners)
+    cluster.forbidden = set()
+    denied.execute('cloud-retry', 'heron', blocked(denied)['cloud_retry_token'])
+    until(lambda: owners.check.call_count > 2)
+    assert denied.pumps['heron'].held == 'suspended' and not provision.called
+    owners.check.return_value = None
+    until(lambda: denied.store.receipt('heron', 2)['reply'])
+    assert provision.call_count == 1
+
+
+def test_a_deleting_bot_gets_no_provisioning_retry(cluster, denied):
+    token = blocked(denied)['cloud_retry_token']
+    cluster.forbidden = {VOLUMES}
+    denied.execute('delete', 'heron')
+    row = blocked(denied)
+    assert 'delete incomplete' in row['error'] and 'cloud_retry_token' not in row
+    denied.pumps['heron'].provision_token = token
+    refused_provision(denied, token)
+    assert 'cloud_retry_token' not in denied.execute('status')[0]
+    cluster.forbidden = set()
+    denied.execute('delete', 'heron')
+    until(lambda: not denied.store.catalog())
+
+
+def test_an_unconfirmed_stop_gets_no_provisioning_retry(cluster, awake):
+    cluster.kubelet = False
+    awake.pumps['heron'].idle = 0
+    row = blocked(awake)
+    assert row['stop_token'] and 'cloud_retry_token' not in row
+    assert row['cloud_boot']['state'] == 'writer may run' and row['cloud_boot']['node'] == 'node-a'
+    awake.pumps['heron'].provision_token = 'forged'
+    refused_provision(awake, 'forged')
+
+
+@pytest.mark.parametrize('step', ['attach_volume', 'resume', 'pause'])
+def test_only_a_refused_provisioning_with_a_confirmed_stop_gets_the_token(cluster, denied, monkeypatch, step):
+    unit = denied.pumps['heron'].runtime
+    monkeypatch.setattr(unit, step, Mock(side_effect=RuntimeError('broken')))
+    if step != 'pause':
+        cluster.forbidden = set()
+    denied.execute('cloud-retry', 'heron', blocked(denied)['cloud_retry_token'])
+    row = blocked(denied)
+    assert 'broken' in row['error'] and 'cloud_retry_token' not in row
+    assert ('retry_token' in row) is (step == 'resume')
+
+
 def test_recovery_opens_an_owner_mode_ledger_only_when_told(cluster, tmp_path):
     api = cloud.Cluster()
     store = Control(tmp_path, cloud=api.target, owned=True)

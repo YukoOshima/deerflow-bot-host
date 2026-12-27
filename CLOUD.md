@@ -45,7 +45,18 @@ Bold entries are new. The acceptance run also needs `list` on `pods`, `secrets` 
 
 ## Recover after host loss
 
-`status` or the host log names the fence. Stop the host first: the tool takes the same lock on the ledger and refuses while a host runs. Use the same `BOT_KUBE_*` and `BOT_SNAPSHOT_*` settings.
+The operator command `host.py --root .state/cloud status` shows the recorded boot of each Bot as `cloud_boot`. It reads the host disk only and asks the cluster nothing:
+
+| `state` | Meaning |
+| --- | --- |
+| `writer may run` | A Pod was requested and no stop is proven. This is normal for a Bot that is awake. For a `blocked` Bot it is the fence: `boot`, `pod` and `node` name what must stop |
+| `stopped` | The stop is proven or attested, and `stopped` says how. The cleanup is not finished |
+| `not requested` | The record was opened, but no Pod was requested, or the API server refused it |
+| `invalid` | The record fails its checks. Nothing from it is shown. See the end of this section |
+
+`cloud_boot` is `null` when no boot is recorded. A Pod or Secret can still block then, and `error` says so. The desk receives neither `cloud_boot` nor the retry token below.
+
+To prove or release a stop, stop the host first: the tool takes the same lock on the ledger and refuses while a host runs. Use the same `BOT_KUBE_*` and `BOT_SNAPSHOT_*` settings.
 
 ```sh
 .venv/bin/python cloud_recovery.py --root .state/cloud inspect heron
@@ -73,6 +84,22 @@ For a host in owner mode, add `--owner-mode` before the command.
 Each read checks the types of the record, that its fields fit together, that its stop evidence has a known form for the same Pod and node, and that its volume is the registered one. A record that fails blocks boot, delete and the tool, `release` included. Prove that the writer stopped before you move that file away.
 
 A release covers only what `inspect` showed. If a Pod of that boot appears later, it needs its own evidence or another release.
+
+### Retry a refused boot without a host restart
+
+When a check before the boot fails, only that Bot is `blocked`. Examples are a denied read, an unregistered CSI driver, a volume that is still attached, or an invalid record that you moved away after proving the stop. Fix the cause, then use the `cloud_retry_token` from `status`:
+
+```sh
+.venv/bin/python host.py --root .state/cloud status
+.venv/bin/python host.py --root .state/cloud cloud-retry heron <cloud_retry_token>
+```
+
+- The command starts one new worker for the Bot. That worker verifies the owner, then repeats every check. The other Bots keep running, and the queued message keeps its attempt number.
+- It releases nothing. If the fence is still closed, the Bot blocks again with a new token.
+- A token works once and ends with the host process. The command refuses a wrong or used token, a worker that still runs, an unconfirmed stop (use `confirm-stop`) and a Bot that is being deleted (repeat `delete`).
+- A boot that fails after these checks gets no such token.
+
+**`cloud_recovery.py` still needs a stopped host**, so `stop` and `release` do cost a restart of the host. That restart also retries every Bot, so no `cloud-retry` is needed after it.
 
 ## Delete
 
@@ -138,8 +165,8 @@ Putting the provider key into the Pod would break the RFC rule that a unit holds
 
 These need changes outside the cloud modules:
 
-- **`host.py`, status:** show `runtime.journal.read()`, so that the desk can name the fenced boot and node.
-- **`host.py`, retry:** a boot that provisioning refuses gets no retry token. After a release the host must be restarted; a verb could replace that.
+- **`cloud_recovery.py`, release beside a running host:** the tool needs the lock on the ledger, so a release still costs a host restart. `cloud-retry` can continue the Bot once a release is possible without one.
+- **`deploy/botctl.py`, status:** its field list does not include `cloud_boot`. Use `host.py status`.
 - **`host.py` and `runtime.py`, model:** let the cloud runtime supply a remote broker, and send the unit config with the boot Secret.
 
 ## Limits
