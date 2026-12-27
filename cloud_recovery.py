@@ -2,7 +2,8 @@
 
 `stop` asks the cluster for a graceful end and accepts only kubelet evidence. `release` records the operator's word
 that a named node cannot write any more. `snapshot` uploads the volume through a maintenance Pod. `verify-restore` checks,
-without a change, whether the recorded snapshot could stand in for a lost volume; it restores nothing. See SNAPSHOTS.md.
+without a change, whether the recorded snapshot could stand in for a lost volume. `restore` installs it in a new volume and
+registers that one; `discard-restore` forgets a failed restore after you removed what it left. See SNAPSHOTS.md.
 None of them forces a delete, taints a node or touches a CSI finalizer.
 """
 import argparse
@@ -17,6 +18,7 @@ from pathlib import Path
 
 from cloud import BOOT_LABEL, Cluster
 from cloud_journal import UNSCHEDULED, WriterFence, attestation, stop_evidence
+from cloud_replace import discard, restore
 from cloud_restore import verify_restore
 from cloud_snapshot import snapshot
 from control import Control
@@ -42,12 +44,13 @@ def stopped_host(root, bot, owner_mode=False):
 
 def inspect(unit):
     unit.cluster.verify_namespace()
-    pod = unit._get('pods')
+    pod, pending = unit._get('pods'), unit.store.restoration(unit.root.name)
     seen = pod and {'uid': pod['metadata']['uid'], 'boot': pod['metadata']['labels'].get(BOOT_LABEL),
                     'node': pod['spec'].get('nodeName'), 'phase': pod.get('status', {}).get('phase'),
                     'deleting': bool(pod['metadata'].get('deletionTimestamp')), 'evidence': stop_evidence(pod)}
     return {'unit': unit.unit, 'record': unit.journal.read(), 'pod': seen, 'secret': bool(unit._get('secrets')),
-            'volume': unit.volume, 'attached': unit.attachments(), 'generation': unit.store.generation(unit.root.name)}
+            'volume': unit.volume, 'attached': unit.attachments(pending and pending['volume']), 'restore': pending,
+            'generation': unit.store.generation(unit.root.name)}
 
 
 def stop(unit):
@@ -88,22 +91,34 @@ def main():
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--owner-mode', action='store_true', help='the state belongs to a host in owner mode')
     commands = parser.add_subparsers(dest='command', required=True)
-    parsers = {name: commands.add_parser(name) for name in ('inspect', 'stop', 'release', 'snapshot', 'verify-restore')}
+    parsers = {name: commands.add_parser(name)
+               for name in ('inspect', 'stop', 'release', 'snapshot', 'verify-restore', 'restore', 'discard-restore')}
     for command in parsers.values():
         command.add_argument('bot')
     parsers['release'].add_argument('--boot', required=True)
     parsers['release'].add_argument('--node', required=True, help=f'the node that inspect shows, or {UNSCHEDULED}')
     parsers['release'].add_argument('--writer-stopped', action='store_true')
-    for name in ('snapshot', 'verify-restore'):
+    for name in ('snapshot', 'verify-restore', 'restore'):
         parsers[name].add_argument('--unit', required=True, help='generation.unit that inspect shows')
         parsers[name].add_argument('--epoch', type=int, required=True, help='generation.issued that inspect shows')
+    parsers['restore'].add_argument('--lost-volume', required=True, help='volume that inspect shows')
+    parsers['restore'].add_argument('--writer-fenced', action='store_true',
+                                    help='your statement that nothing can write the lost volume or its disk any more')
+    parsers['restore'].add_argument('--ledger-current', action='store_true',
+                                    help='your statement that this state is the original of the last host, not a restored backup or a copy')
+    parsers['discard-restore'].add_argument('--operation', required=True, help='restore.operation that inspect shows')
     args = parser.parse_args()
-    if args.command in ('snapshot', 'verify-restore'):
+    if args.command in ('snapshot', 'verify-restore', 'restore', 'discard-restore'):
         for ending in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(ending, lambda number, frame: sys.exit(128 + number))
     try:
         if args.command == 'verify-restore':
             result = verify_restore(args.root, args.bot, args.unit, args.epoch, args.owner_mode)
+        elif args.command == 'restore':
+            result = restore(args.root, args.bot, args.unit, args.epoch, args.lost_volume, writer_fenced=args.writer_fenced,
+                             ledger_current=args.ledger_current, owner_mode=args.owner_mode)
+        elif args.command == 'discard-restore':
+            result = discard(args.root, args.bot, args.operation, args.owner_mode)
         else:
             with stopped_host(args.root, args.bot, args.owner_mode) as unit:
                 match args.command:
