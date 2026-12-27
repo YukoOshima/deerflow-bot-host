@@ -12,34 +12,39 @@ This is for the `process` backend only, which is for development. Set these for 
 export BOT_SNAPSHOT_ON_IDLE=1
 export BOT_SNAPSHOT_BUCKET=bot-lab-snapshots
 export BOT_SNAPSHOT_ENDPOINT=https://s3.example.com   # optional
+export BOT_SNAPSHOT_PUBLISHERS=2                      # optional, 1 to 16; 2 is the default
 ```
 
-The host needs `boto3` (`requirements-storage.txt`, or a release installed with `--cloud`), AWS credentials and a region. It refuses to start with another backend, without a bucket, without `boto3` or with another value than `0` or `1`. It does not contact the bucket at the start, so wrong credentials show up at the first snapshot. `BOT_SNAPSHOT_BUCKET` alone keeps its old meaning: cleanup on Kubernetes, nothing on local backends.
+The host needs `boto3` (`requirements-storage.txt`, or a release installed with `--cloud`), AWS credentials and a region. It refuses to start with another backend, without a bucket, without `boto3`, with another value than `0` or `1`, or with a number of publishers outside the range. It does not contact the bucket at the start, so wrong credentials show up at the first snapshot. `BOT_SNAPSHOT_BUCKET` alone keeps its old meaning: cleanup on Kubernetes, nothing on local backends. `BOT_SNAPSHOT_PUBLISHERS` is ignored while `BOT_SNAPSHOT_ON_IDLE` is off.
+
+`BOT_SNAPSHOT_PUBLISHERS` is the number of Bots of this host that publish at the same time. Each one needs room under `<state>/units` for its archive of up to 5 GiB and a second copy of its database, and transfers the archive up and down. Raise the number only if the disk and the network can take that many at once.
 
 ### Order
 
 1. The queue is empty for the idle time. The host drains the Gateway.
 2. The host stops the Gateway, reaps it and releases its lock.
 3. It checks that the stop was quiet: the drain ended with `drained`, or this DeerFlow has no drain API; the Gateway ended with exit code 0 or by the SIGTERM of the host; and no process of its process group is left.
-4. One `control.db` transaction reads the plan: unit, epoch, `tail` and `alarm_rev`. It continues only if every message is answered, no alarm is due, the boot has ended and the Bot is not being deleted. It also stores the bucket and endpoint for the Bot, **before the first upload**, so that a delete always finds the objects.
-5. A child process publishes the unit as [below](#snapshot-a-stopped-unit), with the host lock and the writer lock held.
-6. One transaction compares the plan with the current state, and records the epoch and the manifest only if they match. `alarm_rev` grows with every alarm that is set or fires.
+4. If all publishers are busy, the Bot waits in line, first come, first served. It holds no lock, scratch copy or plan meanwhile, and its Gateway stays stopped.
+5. One `control.db` transaction reads the plan: unit, epoch, `tail` and `alarm_rev`. It continues only if every message is answered, no alarm is due, the boot has ended and the Bot is not being deleted. It also stores the bucket and endpoint for the Bot, **before the first upload**, so that a delete always finds the objects.
+6. A child process publishes the unit as [below](#snapshot-a-stopped-unit), with the host lock and the writer lock held.
+7. One transaction compares the plan with the current state, and records the epoch and the manifest only if they match. `alarm_rev` grows with every alarm that is set or fires.
 
 **The RFC lists the snapshot and the comparison before the stop. Here the stop comes first**, because a snapshot needs a stopped writer. The comparison therefore decides whether the snapshot counts, not whether the unit stops. If only an alarm for later was set meanwhile, the host reads a new plan and compares again, because alarms are not part of the archive.
 
 ### What ends a publication
 
-A message, an alarm that fires, a delete, a host stop and a revoked owner end the child at once. The message is then answered first. Owner checks go on until the publication ends. A publication also ends after 30 minutes. The child ends by itself when its host is gone, and the next host waits up to 15 seconds for it before it starts that Bot.
+A message, an alarm that fires, a delete, a host stop and a revoked owner end the child at once. They also take a waiting Bot out of the line, and the next Bot moves up. The message is then answered first. Owner checks go on until the wait and the publication end. A publication also ends after 30 minutes; the wait does not count and has no limit of its own. Every outcome, also a failure, frees the publisher for the next Bot. The child ends by itself when its host is gone, and the next host waits up to 15 seconds for it before it starts that Bot.
 
 `bot status` shows `snapshot` with the `state` of the last idle stop in this host process and the last recorded `epoch`:
 
 | State | Meaning |
 | --- | --- |
+| `queued` | Waiting for a free publisher. The phase is already `stopped` |
 | `publishing` | In progress. The phase is already `stopped` |
 | `stored` | Verified, and recorded with this epoch |
 | `skipped` | The stop was not quiet, so nothing was uploaded |
 | `superseded` | Work arrived. The objects of this epoch can exist, but the host did not record them |
-| `interrupted` | A message, a delete, a stop or a revoked owner ended it |
+| `interrupted` | A message, a delete, a stop or a revoked owner ended the wait or the publication |
 | `failed` | The unit was refused, or storage failed or took too long. The host log has the reason, which can name files of the Bot |
 
 No outcome in this table blocks the Bot or loses its volume. A child that even `SIGKILL` does not end keeps its locks, so the next wake blocks the Bot; so does a child of an earlier host that lives longer than the 15 seconds. Restart the host when that process is gone. There is one attempt per idle stop, and the next one follows the next message.
@@ -71,9 +76,10 @@ bot forget-snapshots <unit>    # ends the sweeps and deletes nothing in S3
 
 - `docker`, `cells` and `kubernetes` are not supported. Their stop needs other evidence, and a free lock is not enough there.
 - Only an idle stop makes a snapshot. A host stop, a crash and a stop confirmed with `confirm-stop` do not. An epoch that was missed is not made up for, so a Bot that sleeps for long can have an older snapshot or none.
-- Every Bot publishes on its own, without a common limit. Many Bots that become idle together upload together.
+- The limit of publishers counts Bots of one host process, not bytes, and nothing checks the free disk space. Another host on the same machine has its own limit. A child that even `SIGKILL` does not end no longer counts, so that it cannot stop the snapshots of all other Bots.
+- The line lives in memory and has no maximum length. A Bot that is woken while it waits joins again at the end after its next idle stop. With slow storage a snapshot can therefore come long after the idle stop.
 - Every epoch is a full archive, and nothing removes old ones before the delete. The bucket grows with every wake.
-- A Bot that is never quiet long enough to finish a publication never gets a snapshot. The time limit is not configurable.
+- A Bot that is never quiet long enough to finish the wait and a publication never gets a snapshot. A publication that hangs keeps its place for up to 30 minutes. The time limit is not configurable.
 - Without a drain API, which the default DeerFlow revision does not have, only the graceful stop stands for finished memory jobs.
 - A `process` unit runs as your account and can read the AWS credentials of the host. The host does not pass them to the unit and they are not in the archive, but nothing isolates them.
 - A bucket is known by its name and endpoint. The same name in another account is not detected.
