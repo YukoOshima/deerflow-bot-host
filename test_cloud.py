@@ -134,8 +134,8 @@ def test_exclusive_boot_pause_and_orphan_cleanup(cluster, tmp_path, monkeypatch)
         resumed.close()
 
 
-@pytest.mark.parametrize('disconnects', [1, 2])
-def test_known_run_recovers_without_readmission(cluster, tmp_path, monkeypatch, disconnects):
+@pytest.mark.parametrize('disconnects,shutdown', [(1, None), (2, None), (2, 'running'), (2, 'unreachable')])
+def test_known_run_recovers_without_readmission(cluster, tmp_path, monkeypatch, disconnects, shutdown):
     api = cloud.Cluster()
     store = Control(tmp_path, cloud=api.target)
     store.register('heron', 'chat')
@@ -157,10 +157,32 @@ def test_known_run_recovers_without_readmission(cluster, tmp_path, monkeypatch, 
         unit.url, unit.headers = f'http://127.0.0.1:{cluster.server_port}', {}
         unit.client = httpx.Client(base_url=unit.url, trust_env=False)
         pump = Pump(store, 'heron', unit, 0)
+        if shutdown:
+            reconnect = unit.reconnect
+
+            def stop_during_reconnect(run_id):
+                pump.shutdown.set()
+                cluster.resources[path]['status'] = 'running'
+                if shutdown == 'unreachable':
+                    cluster.disconnects = 2
+                return reconnect(run_id)
+
+            monkeypatch.setattr(unit, 'reconnect', stop_during_reconnect)
+            pump.phase = 'busy'
+            pump.run()
+            assert pump.phase == 'stopped' and not pump.error
+            pending = store.pending('heron')
+            assert pending['shutdown_run'] == ('run-1' if shutdown == 'running' else None)
+            assert pending['attempt'] == 1 and pending['reply'] is None
+            assert cluster.reads == [path] * (3 if shutdown == 'running' else 4)
+            return
         if disconnects == 2:
             assert not pump.attempt(store.pending('heron'))
             assert not unit.reconnect('run-1')
+            deadline = pump.deadline
         assert pump.attempt(store.pending('heron'))
+        if disconnects == 2:
+            assert pump.deadline == deadline
         receipt = store.receipt('heron', 1)
         assert (receipt['run_id'], receipt['attempt'], receipt['reply']) == ('run-1', 1, 'done')
         assert cluster.reads == [path] * (disconnects + 1) + [path + '/messages']
