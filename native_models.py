@@ -87,7 +87,7 @@ class Models:
             self.worker.wait()
 
 
-def encode_answer(answer):
+def encode_answer(answer, sent=None):
     """Preserve termination signals for the unit's safety and length middlewares, not provider diagnostics."""
     source = answer.response_metadata
     metadata = {key: source[key] for key in ('finish_reason', 'stop_reason', 'model_name') if isinstance(source.get(key), str)}
@@ -97,14 +97,34 @@ def encode_answer(answer):
             metadata['finish_reason'] = 'content_filter'
         elif details.get('reason') == 'max_output_tokens':
             metadata.setdefault('finish_reason', 'length')
-    return answer.model_copy(update={'response_metadata': metadata}).model_dump_json().encode()
+    if sent is not None:
+        for key in sent.keys() & metadata.keys():
+            if metadata.pop(key) != sent[key]:
+                raise ValueError('conflicting stream metadata')
+        sent.update(metadata)
+    return answer.model_copy(update={'response_metadata': metadata}).model_dump_json(ensure_ascii=True).encode()
+
+
+def stream_frames(model, messages, stop):
+    from langchain_core.messages import AIMessageChunk
+
+    remaining = model_proxy.LIMIT
+    sent = {}
+    for chunk in model.stream(messages, stop=stop):
+        if not isinstance(chunk, AIMessageChunk):
+            chunk = AIMessageChunk(**chunk.model_dump(exclude={'type'}), chunk_position='last')
+        frame = encode_answer(chunk, sent) + b'\n'
+        remaining -= len(frame)
+        if remaining < 0:
+            raise ValueError('model stream exceeded response budget')
+        yield frame
 
 
 class Handler(model_proxy.Handler):
     def do_POST(self):
         from langchain_core.messages import messages_from_dict
 
-        if self.path != '/invoke':
+        if self.path not in ('/invoke', '/stream'):
             return self.reply(404, 'not found')
         scheme, _, key = self.headers.get('Authorization', '').partition(' ')
         unit = self.server.unit(key) if scheme == 'Bearer' else None
@@ -129,8 +149,12 @@ class Handler(model_proxy.Handler):
             try:
                 with provider_boundary():
                     model = unit.model.bind_tools(tools) if tools else unit.model
+                    if self.path == '/stream':
+                        return self.stream_reply(unit, stream_frames(model, messages, payload['stop']))
                     answer = model.invoke(messages, stop=payload['stop'])
                     body = encode_answer(answer)
+                    if len(body) > model_proxy.LIMIT:
+                        raise ValueError('model answer exceeded response budget')
             except RuntimeError as error:
                 print('DeerFlow model invocation failed:', error, file=sys.stderr)
                 return self.reply(502, 'model provider error')
@@ -140,8 +164,32 @@ class Handler(model_proxy.Handler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        except OSError:
+            self.close_connection = True
         finally:
             unit.leave(self.connection)
+
+    def stream_reply(self, unit, frames):
+        started = False
+        try:
+            for frame in frames:
+                if not unit.live:
+                    return
+                if not started:
+                    started = self.close_connection = True
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/x-ndjson')
+                    self.send_header('Transfer-Encoding', 'chunked')
+                    self.send_header('Connection', 'close')
+                    self.end_headers()
+                self.wfile.write(b'%x\r\n%b\r\n' % (len(frame), frame))
+            if not started:
+                raise ValueError('empty model stream')
+            self.wfile.write(b'0\r\n\r\n')
+        except Exception as error:
+            if not started:
+                raise
+            print('DeerFlow model stream interrupted:', type(error).__name__, file=sys.stderr)
 
 
 class Broker(ThreadingHTTPServer):

@@ -2,14 +2,19 @@
 import argparse
 import base64
 import re
+import tempfile
 import threading
-from http.server import HTTPServer
+from http.server import ThreadingHTTPServer
+from pathlib import Path
 from unittest.mock import Mock
 
 import httpx
 import pytest
 
 import desk
+import host
+from fake_provider import FakeProvider
+from fixtures import until
 
 WORKSPACE = 'http://localhost:2026'
 
@@ -18,7 +23,7 @@ WORKSPACE = 'http://localhost:2026'
 def api(monkeypatch):
     request = Mock(return_value=[])
     monkeypatch.setattr(desk, 'request_host', request)
-    with HTTPServer(('127.0.0.1', 0), desk.Desk) as server:
+    with ThreadingHTTPServer(('127.0.0.1', 0), desk.Desk) as server:
         server.control = 'control.sock'
         server.address = f'127.0.0.1:{server.server_port}'
         server.workspace_origin = None
@@ -30,6 +35,60 @@ def api(monkeypatch):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_live_subscription_is_read_only_and_scoped(api, monkeypatch):
+    client, server, _ = api
+    monkeypatch.setattr(desk, 'request_host', host.request_host)
+    server.workspace_origin = WORKSPACE
+    client.headers['Origin'] = WORKSPACE
+    provider = FakeProvider()
+    provider.gate.clear()
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
+    monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    monkeypatch.delenv('BOT_DEERFLOW_ROOT', raising=False)
+    monkeypatch.setattr(host.model_proxy, '_shared', None)
+    with tempfile.TemporaryDirectory(dir='/tmp') as state:
+        root = Path(state)
+        server.control = str(root / 'control.sock')
+        with host.Server(server.control, host.Handler) as commands:
+            service = commands.host = host.Host(root)
+            thread = threading.Thread(target=commands.serve_forever, args=(.01,))
+            thread.start()
+            try:
+                target = client.post('/create', json={'display_name': 'Reader'}).json()
+                route = {'bot': target['bot'], 'route': target['route']}
+                sent = client.post('/send', json={**route, 'id': 'once', 'text': 'hello'})
+                assert sent.status_code == 202 and sent.json()['seq'] == 1
+                wrong = {**route, 'bot': 'other'}
+                assert client.post('/history', json=wrong).json() == []
+                assert client.post('/send', json={**wrong, 'id': 'wrong', 'text': 'private'}).status_code == 409
+                until(lambda: provider.seen, timeout=90)
+                turn = until(lambda: client.post('/history', json=route).json()[0].get('run_id'))
+                request = {**target, 'seq': 1, 'run_id': turn}
+                for stale in ({'bot': 'other'}, {'route': 'other'}, {'seq': 2}, {'run_id': 'other'}):
+                    assert client.post('/stream', json={**request, **stale}).status_code == 409
+                assert client.post('/stream', json={**request, 'seq': True}).status_code == 400
+                for join in range(2):
+                    with client.stream('POST', '/stream', json=request, timeout=10) as response:
+                        assert response.status_code == 200 and response.headers['content-type'].startswith('text/event-stream')
+                        text = next(line for line in response.iter_lines() if 'provider reply' in line)
+                        assert 'Authorization' not in text
+                        assert client.post('/bots', json={}).status_code == 200
+                        assert service.store.pending(target['bot'])['run_id'] == turn
+                provider.gate.set()
+                until(lambda: service.store.receipt(target['bot'], 1)['reply'], timeout=30)
+                assert client.post('/stream', json=request).status_code == 409
+                assert 'run_id' not in client.post('/history', json=route).json()[0]
+                assert service.store.catalog()[0]['tail'] == 1
+            finally:
+                provider.gate.set()
+                commands.shutdown()
+                thread.join()
+                service.close()
+                host.model_proxy.shared().close()
+                provider.close()
 
 
 def test_explicit_workspace_origin_only(api):
@@ -44,7 +103,7 @@ def test_explicit_workspace_origin_only(api):
         assert response.status_code == 403 and 'Access-Control-Allow-Origin' not in response.headers
     assert client.options('/create', headers={**headers, 'Access-Control-Request-Method': 'DELETE'}).status_code == 403
     assert client.options('/create', headers={**headers, 'Access-Control-Request-Headers': 'authorization'}).status_code == 403
-    for path in ('/bots', '/options', '/create', '/update', '/delete', '/send', '/history'):
+    for path in ('/bots', '/options', '/create', '/update', '/delete', '/send', '/history', '/stream'):
         response = client.options(path, headers=headers)
         assert response.status_code == 204 and response.headers['Access-Control-Allow-Origin'] == WORKSPACE
         assert response.headers['Access-Control-Allow-Methods'] == 'POST'
@@ -151,10 +210,10 @@ def test_local_desk_legacy_and_validation(api):
     assert client.post('/create', json={'name': 'heron'}).status_code == 200
     command = request.call_args.args[1]
     assert command[:2] == ['register', 'heron'] and len(command) == 3
-    assert client.post('/send', json={'route': command[2], 'id': '1', 'text': 'hello'}).status_code == 200
+    assert client.post('/send', json={'route': command[2], 'id': '1', 'text': 'hello'}).status_code == 202
     request.assert_called_with(server.control, ['web', command[2], '1', 'hello'])
     payload = {'route': command[2], 'bot': 'heron', 'display_name': '', 'id': '2', 'text': 'approved'}
-    assert client.post('/handoff', json=payload).status_code == 200
+    assert client.post('/handoff', json=payload).status_code == 202
     request.assert_called_with(server.control, ['handoff', command[2], '2', 'approved', 'heron', ''])
     assert client.post('/retry', json={'bot': 'heron', 'route': command[2], 'retry_token': 'abc'}).status_code == 200
     request.assert_called_with(server.control, ['retry', 'heron', command[2], 'abc'])

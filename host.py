@@ -262,6 +262,22 @@ class Host:
                 raise ValueError('DeerFlow catalog unavailable')
             self.catalog.resolve(policy)
 
+    def subscription(self, bot, route, seq, run_id):
+        if type(seq) is not int or not all(isinstance(field, str) and field for field in (bot, route, run_id)):
+            raise ValueError('invalid stream request')
+        worker = self.pumps.get(bot)
+        if not worker or worker.phase != 'busy':
+            raise ValueError('no active turn')
+        unit = worker.runtime
+        client = unit.client
+        if not client or client.is_closed or not self.current_turn(bot, route, seq, run_id):
+            raise ValueError('stale turn')
+        return worker, client, dict(unit.headers), dict(client.cookies)
+
+    def current_turn(self, bot, route, seq, run_id):
+        event = self.store.pending(bot)
+        return event and (event['route'], event['seq'], event['run_id']) == (route, seq, run_id)
+
     def execute(self, command, *args):
         match command, args:
             case 'options', ():
@@ -294,6 +310,8 @@ class Host:
                 return self.store.accept(route, event_id, text)
             case 'handoff', (route, event_id, text, bot, display_name):
                 return self.store.accept(route, event_id, text, source='web', target=(bot, display_name))
+            case 'web', (route, event_id, text, str() as bot):
+                return self.store.accept(route, event_id, text, source='web', expected_bot=bot)
             case 'web', (route, event_id, text):
                 return self.store.accept(route, event_id, text, source='web')
             case 'alarm', (bot, event_id, seconds, text):
@@ -312,6 +330,8 @@ class Host:
                     del self.pumps[bot]
                     self.tick()
                 return {'deleting': bot}
+            case 'history', (route, str() as bot):
+                return self.store.history(route, bot)
             case 'history', (route,):
                 return self.store.history(route)
             case 'personas', (bot,):
@@ -338,18 +358,61 @@ class Host:
 
 
 class Handler(socketserver.StreamRequestHandler):
+    def stream(self, bot, route, seq, run_id):
+        from stream_events import follow
+
+        with self.server.commands:
+            if self.server.closing:
+                raise ValueError('host stopping')
+            worker, client, headers, cookies = self.server.host.subscription(bot, route, seq, run_id)
+        self.wfile.write(b'{"stream":true}\n')
+        try:
+            with httpx.Client(base_url=client.base_url, headers=headers, cookies=cookies, trust_env=False, timeout=45) as upstream:
+                for frame in follow(upstream, 'bot-' + bot, run_id):
+                    if (worker.shutdown.is_set() or worker.runtime.client is not client or client.is_closed
+                            or not self.server.host.current_turn(bot, route, seq, run_id)):
+                        break
+                    self.wfile.write(frame)
+        except (httpx.HTTPError, OSError, ValueError, RuntimeError, sqlite3.Error):
+            return
+
     def handle(self):
         self.request.settimeout(3)
         try:
-            result = self.server.host.execute(*json.loads(self.rfile.readline(65536)))
+            command = json.loads(self.rfile.readline(65536))
+            if isinstance(command, list) and command[:1] == ['stream']:
+                if not self.server.subscribers.acquire(blocking=False):
+                    raise ValueError('too many streams')
+                try:
+                    return self.stream(*command[1:])
+                finally:
+                    self.server.subscribers.release()
+            with self.server.commands:
+                if self.server.closing:
+                    raise ValueError('host stopping')
+                result = self.server.host.execute(*command)
         except (OSError, RuntimeError, ValueError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
             result = {'error': str(error)}
         self.wfile.write(json.dumps(result).encode() + b'\n')
 
 
-class Server(socketserver.UnixStreamServer):
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+    def __init__(self, *args, **kwargs):
+        self.commands = threading.Lock()
+        self.closing = False
+        self.subscribers = threading.BoundedSemaphore(16)
+        super().__init__(*args, **kwargs)
+
+    def server_close(self):
+        with self.commands:
+            self.closing = True
+        super().server_close()
+
     def service_actions(self):
-        self.host.tick()
+        with self.commands:
+            self.host.tick()
 
 
 def request_host(path, command):
