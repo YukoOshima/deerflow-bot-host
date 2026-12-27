@@ -57,7 +57,7 @@ Each check of absence follows a check that the same data was visible before, or 
 
 ## Finding in this repository
 
-- **The reason for a pause is misleading during an outage.** While the Gateway is down, `held` in `status` can say "the Gateway does not require authentication". `owner.Gateway.token` gives this reason for every answer to its anonymous check except `401`, and also for no answer. The refusal itself is correct.
+- **Pause reason during an outage (fixed after the run on `42b57ca`).** That build reported "the Gateway does not require authentication" even when the Gateway was offline. The host now reports a failed check for outages and still pauses the Bot. See [Owner mode](OWNER.md) for the possible reasons.
 
 ## Findings outside this repository
 

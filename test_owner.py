@@ -1,6 +1,7 @@
 """Owner authorization: the classic Gateway verdict, every wake source, revocation while awake and the IM contract."""
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -108,15 +109,28 @@ def test_credentials_only_travel_to_an_exact_safe_origin(value, tmp_path):
     assert not (tmp_path / 'state').exists()
 
 
-@pytest.mark.parametrize('fault', ['hang', 'trickle', 'redirect', 'text', 'auth-disabled', 500, 503, 404, 403])
-def test_every_unusable_answer_is_a_refusal_within_the_deadline(classic, tmp_path, fault):
+NO_AUTHENTICATION = 'the Gateway does not require authentication'
+CHECK_FAILED = 'the Gateway check failed: '
+
+
+@pytest.mark.parametrize(('fault', 'reason'), [
+    ('hang', CHECK_FAILED + '(deadline|ReadTimeout)'), ('trickle', CHECK_FAILED + 'deadline'), ('offline', CHECK_FAILED + 'ConnectError'),
+    ('redirect', CHECK_FAILED + '302'), ('text', CHECK_FAILED + 'JSONDecodeError'), ('auth-disabled', NO_AUTHENTICATION),
+    (500, CHECK_FAILED + '500'), (503, CHECK_FAILED + '503'), (404, CHECK_FAILED + '404'), (403, CHECK_FAILED + '403')])
+def test_every_unusable_answer_is_a_refusal_within_the_deadline(classic, tmp_path, fault, reason):
     gateway = owner.Gateway(classic.url)
     path = write_token(tmp_path, 'alice')
     assert gateway.token(path) == ALICE and gateway.session('alice.session') == ALICE
-    classic.fault = fault
+    if fault == 'offline':
+        classic.close()
+    else:
+        classic.fault = fault
+    seen = len(classic.seen)
     started = time.monotonic()
-    with pytest.raises(owner.Unverified):
+    with pytest.raises(owner.Unverified) as refusal:
         gateway.token(path)
+    assert re.fullmatch(reason, str(refusal.value)) and not refusal.value.denied
+    assert all(authorization is None for _, authorization, _ in classic.seen[seen:])
     with pytest.raises(owner.Unverified):
         gateway.session('alice.session')
     assert time.monotonic() - started < 3
@@ -266,8 +280,9 @@ def test_no_ingress_wakes_a_bot_of_an_unverified_owner(service, classic):
     assert worker.runtime.boots == 1 and worker.held is None
 
 
-@pytest.mark.parametrize('fault', ['hang', 503, 'auth-disabled'])
-def test_restart_with_pending_mail_stays_asleep_until_the_owner_is_verified(tmp_path, classic, fault):
+@pytest.mark.parametrize(('fault', 'reason'), [
+    ('hang', CHECK_FAILED + '(deadline|ReadTimeout)'), (503, CHECK_FAILED + '503'), ('auth-disabled', NO_AUTHENTICATION)])
+def test_restart_with_pending_mail_stays_asleep_until_the_owner_is_verified(tmp_path, classic, fault, reason):
     store = Control(tmp_path / 'state', owned=True)
     store.enroll(ALICE, write_token(tmp_path, 'alice'))
     store.register('heron', 'chat', account=ALICE)
@@ -277,7 +292,7 @@ def test_restart_with_pending_mail_stays_asleep_until_the_owner_is_verified(tmp_
     service = Host(tmp_path / 'state', FakeUnit, idle=600, pump=Answers, owner_gateway=classic.url)
     try:
         worker = service.pumps['heron']
-        until(lambda: worker.held)
+        assert re.fullmatch(reason, until(lambda: worker.held))
         assert worker.runtime.boots == 0
         classic.fault = None
         classic.released.set()
