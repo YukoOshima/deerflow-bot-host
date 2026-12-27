@@ -38,8 +38,11 @@ class Pump(threading.Thread):
         self.retry_token = None
         self.stop_token = None
         self.turn_timeout = turn_timeout()
+        self.timed_run = None
+        self.deadline = None
         self.interrupted = threading.Event()
         self.shutdown_run = None
+        self.reconnected = False
         self.consumer = None
 
     def interrupt_turn(self):
@@ -107,17 +110,23 @@ class Pump(threading.Thread):
 
     def attempt(self, event):
         unit = self.runtime
+        self.reconnected = False
         if not event['run_id']:
             self.store.prepare_admission(self.bot, event['seq'], event['attempt'])
         job = {'url': unit.url, 'headers': unit.headers, 'cookies': dict(unit.client.cookies),
                'event': {'thread': 'bot-' + self.bot, **{key: event[key] for key in ('bot', 'seq', 'source', 'text', 'run_id', 'attempt')}}}
+        if event['run_id'] and event['run_id'] == self.timed_run:
+            job['deadline'] = self.deadline
         with subprocess.Popen([sys.executable, ROOT / 'consumer.py'], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True, start_new_session=True,
                               env={'PATH': os.environ['PATH'], 'BOT_TURN_TIMEOUT': str(self.turn_timeout)}) as child:
             self.consumer = child
             if self.interrupted.is_set():
                 child.kill()
-                self._kill()
+                if event['run_id']:
+                    self.interrupt_unit(event)
+                else:
+                    self._kill()
                 return False
             self.before_send(child, event)
             self._tell(child, json.dumps(job))
@@ -128,6 +137,9 @@ class Pump(threading.Thread):
                 self.after_create(child, event, run_id)
                 if child.poll() is None:
                     self.store.record_import(self.bot, event['seq'], run_id, event['attempt'], admission.get('interrupted') is True)
+                    if run_id != self.timed_run:
+                        self.timed_run = run_id
+                        self.deadline = time.monotonic() + self.turn_timeout
                     self._tell(child, 'imported')
             reply = child.stdout.readline()
             code = child.wait()
@@ -139,6 +151,7 @@ class Pump(threading.Thread):
             if code == os.EX_TEMPFAIL:
                 reconnect = getattr(unit, 'reconnect', None)
                 if first and reconnect and not self.shutdown.is_set() and reconnect(run_id):
+                    self.reconnected = True
                     return False
                 unit.confirm_exit()
                 unit.pause()
@@ -215,6 +228,8 @@ class Pump(threading.Thread):
             if event:
                 for _ in range(2):
                     if self.shutdown.is_set() or not event:
+                        if event and self.reconnected:
+                            self.interrupt_unit(event)
                         return
                     if self.phase == 'stopped':
                         self.phase = 'starting'
