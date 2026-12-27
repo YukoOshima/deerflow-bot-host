@@ -56,9 +56,10 @@ def deliver(job, *, watchdog=False):
         if input() != 'imported':
             raise RuntimeError('control plane did not confirm import')
         path = f"/api/threads/{event['thread']}/runs/{run_id}"
+        started = time.monotonic()
+        deadline = min(started + budget, job.get('deadline', started + budget))
         if watchdog:
-            signal.alarm(budget + 120)
-        deadline = time.monotonic() + budget
+            signal.alarm(max(0, int(deadline - started)) + 120)
         while time.monotonic() < deadline:
             run = read_run(client, path, deadline)
             if run['run_id'] != run_id:

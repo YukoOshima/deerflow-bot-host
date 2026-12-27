@@ -8,7 +8,7 @@ import consumer
 from control import Control
 
 
-def run_job(monkeypatch, statuses, times, content):
+def run_job(monkeypatch, statuses, times, content, **options):
     replies = iter(statuses)
     clock = iter(times)
     alarm = Mock()
@@ -24,7 +24,7 @@ def run_job(monkeypatch, statuses, times, content):
     monkeypatch.setattr(consumer, 'signal', SimpleNamespace(alarm=alarm))
     monkeypatch.setattr('builtins.input', lambda: 'imported')
     job = {'url': 'http://unit', 'headers': {}, 'cookies': {}, 'event': {'thread': 'bot-heron', 'run_id': 'run-1'}}
-    return consumer.deliver(job, watchdog=True), alarm
+    return consumer.deliver({**job, **options}, watchdog=True), alarm
 
 
 @pytest.mark.parametrize('blocks', [['Hello world'], ['Hello ', {'type': 'text', 'text': 'world'}]])
@@ -56,6 +56,14 @@ def test_long_running_block_reply_reaches_receipt(tmp_path, monkeypatch):
 def test_invalid_reply_never_falls_back_to_earlier_text(content):
     with pytest.raises(RuntimeError, match='missing visible text'):
         consumer.reply_text([{'content': {'type': 'ai', 'content': value}} for value in ('earlier', content)])
+
+
+def test_reconnect_uses_remaining_budget(monkeypatch):
+    outcome, alarm = run_job(monkeypatch, ['success'], [599, 599], 'ok', deadline=601)
+    assert outcome['reply'] == 'ok'
+    alarm.assert_called_once_with(122)
+    with pytest.raises(TimeoutError):
+        run_job(monkeypatch, [], [602, 602], 'late', deadline=601)
 
 
 def test_turn_budget_and_watchdog_are_configurable(monkeypatch):
