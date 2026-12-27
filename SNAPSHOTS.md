@@ -150,6 +150,8 @@ The unit and epoch in the archive, every path, all sizes and every tar header ar
 For one case only: a `process` host is stopped, the directory `<state>/units/<bot>` is gone, and the last idle snapshot holds everything that the Bot ever did. `control.db` and `<bot>.login` beside the unit must still be there.
 
 1. **Stop the host.** If a message or an alarm already tried to wake the Bot, `bot status` shows it as `blocked` with `the unit is lost`. That wake changed nothing: there is no new directory, boot or epoch, and the message waits with its first attempt. The Bot stays blocked after every restart until the unit is back, or until you delete it, which works as usual.
+
+   If the directory is there but wrong, the wake is refused in the same way. `the unit does not match control.db` means that its `.generation` marker is damaged, from another registration, or outside the epochs of the ledger. `the unit is lost` can also mean that only the marker or `db/deerflow.db` is missing. Do not edit the marker. Look for the right directory first, for example after a mixed-up restore, and put it back. Only if there is none, move the wrong directory out of `<state>/units`, keep it, and go on here. Files in it that are newer than the snapshot are not recovered.
 2. **Confirm that the old writer is stopped.** No Gateway may run on the lost directory, also not where someone moved it. The locks cannot show this, because they went with the directory. Such a Gateway knows its files by path and would write into the recovered unit.
 3. **Ask what stands against it.** `inspect` changes no data; it can create an empty lock file, and SQLite can leave its `-wal` and `-shm` files beside `control.db`. Exit code 0 means ready.
 
@@ -186,7 +188,8 @@ Both commands need `boto3`, the AWS credentials and a region, like the host. The
 
 - It is manual, one Bot at a time, and for idle snapshots only. An epoch published by hand is not in `control.db`.
 - After a crash or a host stop during a turn, it refuses. It also refuses after a wake without the unit under an older release, which used up an epoch.
-- The host checks for the unit at the start of a wake. A directory that disappears later, while the Gateway starts, still costs the epoch.
+- The host checks the unit at the start of a wake. A directory that disappears or changes later, while the Gateway starts, can still cost the epoch.
+- The host checks only that `db/deerflow.db` is a file with content. It does not notice a damaged database, or an older one under a current marker.
 - Nothing else may use the place of the unit meanwhile. The locks keep hosts and publishers out, but not other programs. Files that such a program puts there are never replaced; the recovery then fails. Only the empty claim itself can be replaced, also if another program started to use it.
 - A `kill -9` or a power loss between the claim and the rename leaves an empty directory. So can a SIGTERM at the very moment of the claim. The host does not boot on it, and `inspect` says that it exists. Remove it with `rmdir` and repeat.
 - There is no override of a refusal. Only the [backup](DEPLOY.md#back-up-upgrade-and-roll-back) helps then.
