@@ -7,6 +7,7 @@ import uvicorn
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
+from catalog import Catalog
 from fake_provider import FakeProvider
 from fixtures import until
 from host import Host
@@ -39,6 +40,25 @@ def directory(tmp_path, monkeypatch):
         finally:
             server.should_exit = True
             thread.join(10)
+
+
+def test_options_isolate_unavailable_picker():
+    class Available:
+        def options(self):
+            return [{'id': 'example'}]
+
+    class Unavailable:
+        def options(self):
+            raise ValueError('bad catalog')
+
+    catalog = Catalog.__new__(Catalog)
+    catalog.models = catalog.mcp = Available()
+    catalog.skills = Unavailable()
+    assert catalog.options() == {'models': [{'id': 'example'}], 'marketplace': [], 'mcp': [{'id': 'example'}]}
+    catalog.mcp = Unavailable()
+    assert catalog.resolve({'model': 'deerflow:example', 'skills': []}) == {}
+    with pytest.raises(ValueError, match='bad catalog'):
+        catalog.resolve({'model': 'deerflow:example', 'skills': [], 'mcp': ['example']})
 
 
 def test_catalog_to_gateway_and_back(directory, monkeypatch):

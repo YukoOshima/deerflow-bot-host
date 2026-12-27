@@ -25,13 +25,20 @@ class Catalog:
             self.resources = stack.pop_all()
 
     def options(self):
-        return {'models': self.models.options(), 'marketplace': self.skills.options(), 'mcp': self.mcp.options()}
+        result = {}
+        for name, source in [('models', self.models), ('marketplace', self.skills), ('mcp', self.mcp)]:
+            try:
+                result[name] = source.options()
+            except (ValueError, RuntimeError, OSError) as error:
+                print(f'{name} catalog unavailable: {type(error).__name__}', flush=True)
+                result[name] = []
+        return result
 
     def resolve(self, policy):
         model = policy['model']
         if model.startswith('deerflow:') and not any(model == 'deerflow:' + item['id'] for item in self.models.options()):
             raise ValueError('unknown DeerFlow model')
-        if not set(policy.get('mcp', [])).issubset(item['id'] for item in self.mcp.options()):
+        if policy.get('mcp') and not set(policy['mcp']).issubset(item['id'] for item in self.mcp.options()):
             raise ValueError('unknown MCP tool')
         skills = selected_skills(policy)
         return self.skills.resolve(skills) if skills else {}

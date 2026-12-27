@@ -20,6 +20,7 @@ import cells
 import model_proxy
 import sentinel
 from catalog import Catalog, needs_catalog
+from consumer import turn_timeout
 from control import TOOLS, Control, validate_policy
 from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
 
@@ -35,6 +36,7 @@ class Pump(threading.Thread):
         self.error = self.drained = None
         self.attached = False
         self.retry_token = None
+        self.turn_timeout = turn_timeout()
 
     def recoverable(self):
         return self.phase == 'blocked' and not self.is_alive() and self.retry_token is not None
@@ -69,10 +71,13 @@ class Pump(threading.Thread):
 
     def attempt(self, event):
         unit = self.runtime
+        if not event['run_id']:
+            self.store.prepare_admission(self.bot, event['seq'], event['attempt'])
         job = {'url': unit.url, 'headers': unit.headers, 'cookies': dict(unit.client.cookies),
                'event': {'thread': 'bot-' + self.bot, **{key: event[key] for key in ('bot', 'seq', 'source', 'text', 'run_id', 'attempt')}}}
         with subprocess.Popen([sys.executable, ROOT / 'consumer.py'], stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, text=True, start_new_session=True, env={'PATH': os.environ['PATH']}) as child:
+                              stdout=subprocess.PIPE, text=True, start_new_session=True,
+                              env={'PATH': os.environ['PATH'], 'BOT_TURN_TIMEOUT': str(self.turn_timeout)}) as child:
             self.before_send(child, event)
             self._tell(child, json.dumps(job))
             first = child.stdout.readline()
@@ -102,6 +107,14 @@ class Pump(threading.Thread):
                 raise RuntimeError(f'reply needs reconciliation: {result.status}')
             return True
 
+    def confirm_stop(self):
+        try:
+            self.runtime.pause()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            self.error = f'stop not confirmed: {error}'
+            return False
+        return True
+
     def run(self):
         try:
             if not self.store.deleting(self.bot):
@@ -111,13 +124,9 @@ class Pump(threading.Thread):
                 self.error = str(error)
                 traceback.print_exc()
         finally:
-            try:
-                self.runtime.pause()
-            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-                self.error = f'stop not confirmed: {error}'
-            else:
-                if self.error and self.attached and self.store.pending(self.bot):
-                    self.retry_token = secrets.token_hex(16)
+            stopped = self.phase != 'blocked' and self.confirm_stop()
+            if stopped and self.error and self.attached and self.store.pending(self.bot):
+                self.retry_token = secrets.token_hex(16)
             self.phase = 'blocked' if self.error else 'stopped'
             if self.store.deleting(self.bot):
                 self.delete()
@@ -167,7 +176,12 @@ class Pump(threading.Thread):
                 if self.drained not in (None, 'drained'):
                     print(f'{self.bot}: drain ended with {self.drained}; relying on the graceful stop', flush=True)
                 self.before_stop()
-                self.runtime.pause()
+                try:
+                    self.runtime.pause()
+                except (OSError, RuntimeError, subprocess.SubprocessError):
+                    if not self.confirm_stop():
+                        self.phase = 'blocked'
+                        return
                 self.phase = 'stopped'
             else:
                 self.shutdown.wait(.025)
@@ -177,6 +191,7 @@ class Host:
     def __init__(self, root, backend='process', idle=10, pump=Pump):
         # A name, or for a drill a runtime class. It is set before the first tick, which starts the units of a restart.
         self.root, self.backend, self.idle, self.pump = root, BACKENDS.get(backend, backend), idle, pump
+        turn_timeout()
         # Before the first pump: all units share these, and bad settings must stop the host.
         proxy = model_proxy.shared()
         self.model = proxy.model if proxy else None
