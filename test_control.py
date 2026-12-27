@@ -303,6 +303,23 @@ def test_policy_validation_and_legacy_profile_migration(tmp_path):
         store.close()
 
 
+def test_run_persona_links_survive_retry_until_delete(store):
+    policy = {'avatar': 'bot', 'model': 'fixture', 'skills': [], 'tools': []}
+    store.update('heron', 'room', 'Assistant', 'First', policy)
+    store.accept('room', '1', 'hello')
+    store.record_import('heron', 1, 'original')
+    store.update('heron', 'room', 'Assistant', 'Second', policy, blocked=True)
+    store.record_import('heron', 1, 'original')
+    store.operator_retry('heron', 'room')
+    store.record_import('heron', 1, 'replacement', 2)
+    assert store.receipt('heron', 1)['run_personas'] == [
+        {'attempt': 1, 'run_id': 'original', 'revision': 1},
+        {'attempt': 2, 'run_id': 'replacement', 'revision': 2},
+    ]
+    store.begin_delete('heron')
+    assert not store.receipt('heron', 1)['run_personas']
+
+
 def test_volume_generation_rejects_stale_boot_rollback_and_reuse(store, tmp_path):
     from unit.launch import advance
 

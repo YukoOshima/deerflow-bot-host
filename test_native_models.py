@@ -1,11 +1,18 @@
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    HumanMessage,
+    ToolMessage,
+    message_chunk_to_message,
+)
 
 from fake_provider import FakeProvider
-from native_models import Models, encode_answer
+from native_models import Models, encode_answer, stream_frames
 from unit.native_model import NativeModel
 
 
@@ -94,7 +101,8 @@ def test_termination_metadata_excludes_provider_diagnostics():
     assert AIMessage.model_validate_json(encode_answer(answer)).response_metadata == {'finish_reason': 'content_filter'}
 
 
-def test_provider_safety_stop_prevents_tool_dispatch(catalog, monkeypatch):
+@pytest.mark.parametrize('stream', [False, True])
+def test_provider_safety_stop_prevents_tool_dispatch(catalog, monkeypatch, stream):
     from deerflow.agents.middlewares.safety_finish_reason_middleware import (
         SafetyFinishReasonMiddleware,
     )
@@ -104,13 +112,73 @@ def test_provider_safety_stop_prevents_tool_dispatch(catalog, monkeypatch):
         monkeypatch.setenv(key, value)
     provider.answer = lambda body: (FakeProvider.answer(body)[0], 'content_filter')
     model = NativeModel().bind_tools([{'name': 'write_file', 'description': 'Write text', 'parameters': {'type': 'object'}}])
-    answer = model.invoke('IM: note partial')
+    answer = model.invoke('IM: note partial', stream=stream)
+    assert bool(provider.seen[-1][2].get('stream')) == stream
     assert answer.response_metadata['finish_reason'] == 'content_filter'
     assert answer.response_metadata['model_name'] == 'provider-name'
     update = SafetyFinishReasonMiddleware().after_model({'messages': [answer]}, None)
     repaired, = update['messages']
     assert repaired.additional_kwargs['safety_termination']['suppressed_tool_call_names'] == ['write_file']
     assert not repaired.tool_calls and not repaired.invalid_tool_calls and 'tool_calls' not in repaired.additional_kwargs
+
+
+def test_live_stream_delivers_text_before_finish_and_revokes_inflight(catalog, monkeypatch):
+    models, provider = catalog
+    for key, value in models.admit('unit', 'primary', '127.0.0.1').items():
+        monkeypatch.setenv(key, value)
+    provider.answer = lambda body: ({'role': 'assistant', 'content': '你好\u2028🌲'}, 'stop')
+    for revoke in (False, True):
+        provider.gate.clear()
+        output = NativeModel().stream('hello')
+        with ThreadPoolExecutor() as pool:
+            try:
+                first = pool.submit(next, output).result(timeout=10)
+                assert first.text == '你好\u2028🌲' and 'finish_reason' not in first.response_metadata
+                assert provider.seen[-1][2]['stream']
+                if revoke:
+                    models.revoke('unit')
+                    with pytest.raises((httpx.RemoteProtocolError, httpx.ReadError)):
+                        pool.submit(list, output).result(timeout=5)
+            finally:
+                provider.gate.set()
+            if not revoke:
+                final = message_chunk_to_message(first + list(output))
+                assert final.text == first.text and final.response_metadata['finish_reason'] == 'stop'
+
+
+def test_stream_errors_are_not_partial_success(catalog, monkeypatch):
+    models, provider = catalog
+    for key, value in models.admit('unit', 'primary', '127.0.0.1').items():
+        monkeypatch.setenv(key, value)
+    provider.fail = 401
+    with pytest.raises(httpx.HTTPStatusError) as failure:
+        list(NativeModel().stream('hello'))
+    assert failure.value.response.status_code == 502
+    provider.fail = None
+    provider.cut = True
+    with pytest.raises((httpx.RemoteProtocolError, httpx.ReadError)):
+        list(NativeModel().stream('hello'))
+
+
+def test_stream_frame_budget_fallback_and_split_tool_calls(monkeypatch):
+    class Model:
+        def stream(self, messages, stop):
+            yield from messages
+
+    fallback, = stream_frames(Model(), [AIMessage(content='answer')], None)
+    assert AIMessageChunk.model_validate_json(fallback).chunk_position == 'last'
+    metadata = {'finish_reason': 'content_filter', 'headers': {'other': 'private'}}
+    chunks = [AIMessageChunk(content='', tool_call_chunks=[{'index': 0, 'id': '1', 'name': 'lookup', 'args': '{"key":'}]),
+              AIMessageChunk(content='', tool_call_chunks=[{'index': 0, 'args': '"value"}'}], response_metadata=metadata),
+              AIMessageChunk(content='', response_metadata=metadata, chunk_position='last')]
+    frames = list(stream_frames(Model(), chunks, None))
+    first, *rest = [AIMessageChunk.model_validate_json(frame) for frame in frames]
+    final = message_chunk_to_message(first + rest)
+    assert final.tool_calls[0]['args'] == {'key': 'value'}
+    assert final.response_metadata == {'finish_reason': 'content_filter'}
+    monkeypatch.setattr('model_proxy.LIMIT', sum(map(len, frames)) - 1)
+    with pytest.raises(ValueError, match='response budget'):
+        list(stream_frames(Model(), chunks, None))
 
 
 def test_rejects_model_override_and_provider_tools(catalog):

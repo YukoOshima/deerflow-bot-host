@@ -7,7 +7,12 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
-from deerflow_extension_api import AgentRunError, extension, require_agent_runs
+from deerflow_extension_api import (
+    AgentRun,
+    AgentRunError,
+    extension,
+    require_agent_runs,
+)
 from fastapi import APIRouter, HTTPException, Request
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models import BaseChatModel
@@ -200,6 +205,10 @@ async def sqlite_levels(request: Request):
 @router.post('/admit')
 async def admit(request: Request, event: dict):
     this_boot(request)
+    from app.gateway.routers.thread_runs import create_run
+    from app.gateway.run_models import RunCreateRequest
+    from deerflow.runtime.run_origin import make_origin
+
     runs = require_agent_runs(request).for_plugin('bot-unit')
     try:
         thread = await runs.create_thread(thread_id=event['thread'])
@@ -208,11 +217,13 @@ async def admit(request: Request, event: dict):
         key = f"{event['bot']}/{event['seq']}"
         if event.get('attempt'):
             key += f"/{event['attempt']}"
-        run = await runs.start(thread_id=thread, input={'messages': [{'role': 'user', 'content': text}]},
-                               idempotency_key=key)
+        body = RunCreateRequest(assistant_id='lead_agent', input={'messages': [{'role': 'user', 'content': text}]},
+                                stream_mode=['messages-tuple', 'values'], on_disconnect='continue')
+        request.state.run_origin = make_origin('extension', namespace='bot-unit')
+        run = await create_run(thread, body, request, idempotency_key=f'extension:bot-unit:{key}')
         if GATE == 'K0':
             await asyncio.wait_for(asyncio.Event().wait(), timeout=45)
-        return run
+        return AgentRun(run.thread_id, run.run_id, run.status, run.assistant_id, run.stop_reason)
     except AgentRunError as error:
         raise HTTPException(error.status_code, str(error)) from error
 

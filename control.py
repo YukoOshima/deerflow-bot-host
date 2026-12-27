@@ -93,6 +93,9 @@ class Control:
                 bot TEXT, seq INTEGER, source TEXT, event_id TEXT, text TEXT, run_id TEXT UNIQUE,
                 reply TEXT, attempt INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY(bot, seq), UNIQUE(bot, source, event_id));
+            CREATE TABLE IF NOT EXISTS run_personas(
+                bot TEXT, seq INTEGER, attempt INTEGER, run_id TEXT NOT NULL, revision INTEGER NOT NULL,
+                PRIMARY KEY(bot, seq, attempt));
             CREATE TABLE IF NOT EXISTS orphans(
                 bot TEXT, seq INTEGER, attempt INTEGER, run_id TEXT UNIQUE NOT NULL,
                 PRIMARY KEY(bot, seq, attempt));
@@ -232,6 +235,7 @@ class Control:
             db.execute('DELETE FROM grants WHERE bot=?', (bot,))
             db.execute('DELETE FROM profiles WHERE bot=?', (bot,))
             db.execute('DELETE FROM personas WHERE bot=?', (bot,))
+            db.execute('DELETE FROM run_personas WHERE bot=?', (bot,))
 
     def deleting(self, bot):
         with self.lock:
@@ -276,13 +280,14 @@ class Control:
                    (bot, seq, source, event_id, text))
         return seq
 
-    def accept(self, route, event_id, text, *, source='im', target=None):
+    def accept(self, route, event_id, text, *, source='im', target=None, expected_bot=None):
         if source not in ('im', 'web'):
             raise ValueError('unknown ingress source')
         with self.transaction() as db:
             row = db.execute('''SELECT bot,coalesce(display_name,'') AS display_name FROM bots
                                 LEFT JOIN profiles USING(bot) WHERE route=? AND NOT deleting''', (route,)).fetchone()
-            if not row or (target is not None and (row['bot'], row['display_name']) != target):
+            if (not row or (expected_bot is not None and row['bot'] != expected_bot)
+                    or (target is not None and (row['bot'], row['display_name']) != target)):
                 raise ValueError('unknown route')
             bot = row['bot']
             seq = self._accept(db, bot, source, event_id, text)
@@ -309,23 +314,34 @@ class Control:
                 WHERE bot=? AND seq=ack+1 AND NOT deleting''', (bot,)).fetchone()
             return dict(row) if row else None
 
-    def history(self, route):
+    def history(self, route, expected_bot=None):
         with self.lock:
-            rows = self.db.execute('''SELECT seq,source,text,reply FROM mail JOIN bots USING(bot)
-                                      WHERE route=? AND NOT deleting ORDER BY seq DESC LIMIT 50''', (route,)).fetchall()
-            return [dict(row) for row in reversed(rows)]
+            rows = self.db.execute('''SELECT seq,source,text,reply,run_id FROM mail JOIN bots USING(bot)
+                                      WHERE route=? AND NOT deleting AND (? IS NULL OR bot=?)
+                                      ORDER BY seq DESC LIMIT 50''', (route, expected_bot, expected_bot)).fetchall()
+            turns = [dict(row) for row in reversed(rows)]
+            for turn in turns:
+                if not turn['run_id'] or turn['reply'] is not None:
+                    del turn['run_id']
+            return turns
 
     def receipt(self, bot, seq):
         with self.lock:
             row = self.db.execute('SELECT * FROM mail WHERE bot=? AND seq=?', (bot, seq)).fetchone()
             if not row:
                 raise ValueError('unknown receipt')
-            return dict(row)
+            receipt = dict(row)
+            receipt['run_personas'] = [dict(link) for link in self.db.execute(
+                'SELECT attempt,run_id,revision FROM run_personas WHERE bot=? AND seq=? ORDER BY attempt', (bot, seq))]
+            return receipt
 
     def record_import(self, bot, seq, run_id, attempt=1):
         with self.transaction() as db:
-            updated = db.execute('UPDATE bots SET imported=? WHERE bot=? AND ack=? AND tail>=?',
+            updated = db.execute('UPDATE bots SET imported=? WHERE bot=? AND ack=? AND tail>=? AND NOT deleting',
                                  (seq, bot, seq-1, seq))
+            db.execute('''INSERT INTO run_personas SELECT bot,seq,attempt,?,
+                          coalesce((SELECT max(revision) FROM personas WHERE bot=mail.bot),0)
+                          FROM mail WHERE bot=? AND seq=? AND attempt=? AND run_id IS NULL''', (run_id, bot, seq, attempt))
             match = db.execute('''UPDATE mail SET run_id=? WHERE bot=? AND seq=? AND attempt=?
                 AND (run_id IS NULL OR run_id=?) AND NOT EXISTS(SELECT 1 FROM orphans WHERE run_id=?)''',
                                (run_id, bot, seq, attempt, run_id, run_id))
