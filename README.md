@@ -113,6 +113,10 @@ For the optional local, single-user DeerFlow workspace integration, run the desk
 
 Open **Bots → Create Bot** in the workspace. A new registration gets a generated ID and route. Its display name (up to 64 characters) and optional instructions (up to 1500 characters) persist in the control database until deletion. The equivalent CLI is `bot register reader room-reader 'Reader' 'Summarize sources in English.'`. Each boot adds the profile to the model prompt. The offline fixture checks the prompt and uses the display name, but does not interpret instructions. Legacy registrations without a profile still use Heron. Rebuild cloud images to include the updated unit plugin.
 
+The native editor uses `/options` to show only the host's model name and supported tools. A policy selects a preset avatar or inline JPEG thumbnail (12 KiB decoded maximum), model (`default` follows host configuration, `fixture` forces offline mode, `host` requires the operator's proxy), built-in prompt skills (`summarize`, `translate`, `plan`) and a tool allowlist. Skills add no permissions. File and memory tools are independent; external writes also need a Sentinel grant. Shell access on cells allows arbitrary sandbox commands, including file access outside the file tools. Kubernetes supports neither the proxy nor external writes. Legacy Bots retain their existing behavior until assigned a policy.
+
+Use **Bot settings** to save a full profile while stopped with an empty queue. The next boot verifies the active policy before dispatch. Update and delete requests include the original route; deletion is asynchronous. If cleanup blocks, resolve the host error and retry deletion. The native desk masks profile data while cleanup is pending. The standalone desk remains a basic chat console.
+
 ## Web and IM ordering
 
 `bot web chat-1 msg-2 hello` submits a Web event to the same private route as `bot send`. Both get a sequence number from the same transaction that saves the message. Event IDs are scoped to the Bot and source. Retry a Web submission with the same ID and text to get its original sequence number, even after a restart.

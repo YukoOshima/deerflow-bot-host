@@ -9,6 +9,22 @@ from pathlib import Path
 from host import request_host
 
 
+def profile(data):
+    name = data['display_name'].strip()
+    instructions = data.get('instructions', '').strip()
+    if not name or len(name) > 64 or len(instructions) > 1500:
+        raise ValueError('invalid profile')
+    if 'policy' not in data:
+        return [name, instructions]
+    policy = data['policy']
+    if (not isinstance(policy, dict) or policy.keys() != {'avatar', 'model', 'skills', 'tools'}
+            or not all(isinstance(policy[key], str) for key in ('avatar', 'model'))
+            or not all(isinstance(policy[key], list) and all(isinstance(item, str) for item in policy[key])
+                       for key in ('skills', 'tools'))):
+        raise ValueError('invalid policy')
+    return [name, instructions, policy]
+
+
 def workspace_origin(value):
     match = re.fullmatch(r'http://(?:localhost|127.0.0.1):([1-9][0-9]{0,4})', value)
     if not match or int(match[1]) > 65535:
@@ -38,7 +54,7 @@ class Desk(BaseHTTPRequestHandler):
         super().end_headers()
 
     def do_OPTIONS(self):
-        if (self.path not in ('/bots', '/create', '/history', '/send') or not self.allow_api()
+        if (self.path not in ('/bots', '/options', '/create', '/update', '/delete', '/history', '/send') or not self.allow_api()
                 or self.headers['Access-Control-Request-Method'] != 'POST'
                 or self.headers.get('Access-Control-Request-Headers', '').lower() != 'content-type'):
             return self.send_error(403)
@@ -66,24 +82,38 @@ class Desk(BaseHTTPRequestHandler):
             return self.send_error(403)
         try:
             size = int(self.headers['Content-Length'] or '0')
-            if not 0 < size <= 8192:
+            limit = 32768 if self.path in ('/create', '/update') else 8192
+            if not 0 < size <= limit:
                 return self.send_error(413)
             data = json.loads(self.rfile.read(size))
-            if not isinstance(data, dict) or not all(isinstance(value, str) for value in data.values()):
+            if not isinstance(data, dict) or not all(isinstance(value, str) for key, value in data.items() if key != 'policy'):
+                return self.send_error(400)
+            if 'policy' in data and self.path not in ('/create', '/update'):
                 return self.send_error(400)
             match self.path:
                 case '/bots':
                     command = ['status']
+                case '/options':
+                    if data:
+                        return self.send_error(400)
+                    command = ['options']
                 case '/create':
                     route = 'desk-' + secrets.token_hex(16)
                     if data.keys() == {'name'}:
                         command = ['register', data['name'], route]
+                    elif data.keys() <= {'display_name', 'instructions', 'policy'}:
+                        command = ['register', 'bot-' + secrets.token_hex(16), route, *profile(data)]
                     else:
-                        name = data['display_name'].strip()
-                        instructions = data.get('instructions', '').strip()
-                        if not name or len(name) > 64 or len(instructions) > 1500 or data.keys() - {'display_name', 'instructions'}:
-                            return self.send_error(400)
-                        command = ['register', 'bot-' + secrets.token_hex(16), route, name, instructions]
+                        return self.send_error(400)
+                case '/update' | '/delete':
+                    fields = {'bot', 'route'}
+                    if self.path == '/update':
+                        fields.update(('display_name', 'instructions', 'policy'))
+                    if data.keys() != fields or not data['bot'] or not data['route']:
+                        return self.send_error(400)
+                    command = [self.path[1:], data['bot'], data['route']]
+                    if self.path == '/update':
+                        command.extend(profile(data))
                 case '/history':
                     command = ['history', data['route']]
                 case '/send':
@@ -98,9 +128,18 @@ class Desk(BaseHTTPRequestHandler):
         if isinstance(result, dict) and 'error' in result:
             return self.send_error(409)
         if self.path == '/bots':
-            result = [{'bot': row['bot'], 'route': row['route'], 'phase': row['phase'],
-                       'display_name': row.get('display_name', ''), 'instructions': row.get('instructions', '')}
-                      for row in result if not row['deleting']]
+            catalog = []
+            for row in result:
+                if row['phase'] == 'deleted':
+                    continue
+                deleting = bool(row['deleting']) or row['phase'] == 'deleting'
+                if deleting and not self.cors_origin:
+                    continue
+                details = {} if deleting else row
+                catalog.append({'bot': row['bot'], 'route': row['route'], 'phase': row['phase'], 'deleting': deleting,
+                                'policy': details.get('policy'), 'display_name': details.get('display_name', ''),
+                                'instructions': details.get('instructions', '')})
+            result = catalog
         self.respond(json.dumps(result).encode(), 'application/json')
 
 

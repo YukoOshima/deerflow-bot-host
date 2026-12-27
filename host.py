@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import traceback
+from copy import deepcopy
 from pathlib import Path
 
 import httpx
@@ -17,7 +18,7 @@ import httpx
 import cells
 import model_proxy
 import sentinel
-from control import Control
+from control import TOOLS, Control, validate_policy
 from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
 
 BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime}
@@ -166,6 +167,7 @@ class Host:
         self.root, self.backend, self.idle, self.pump = root, BACKENDS.get(backend, backend), idle, pump
         # Before the first pump: all units share these, and bad settings must stop the host.
         proxy = model_proxy.shared()
+        self.model = proxy.model if proxy else None
         self.cloud = None
         if backend == 'kubernetes':
             from cloud import Cluster
@@ -199,6 +201,7 @@ class Host:
                 unit.sentinel = self.sentinel
                 unit.display_name = row['display_name']
                 unit.instructions = row['instructions']
+                unit.policy = row['policy']
                 worker = self.pump(self.store, bot, unit, self.idle)
                 self.pumps[bot] = worker
                 worker.start()
@@ -213,11 +216,40 @@ class Host:
         if self.cloud:
             self.cloud.close()
 
+    def options(self):
+        tools = list(TOOLS)
+        if self.cloud or not issubclass(self.backend, CellRuntime):
+            tools.remove('bash')
+        if self.cloud:
+            tools.remove('external_write')
+        return {'model': self.model, 'tools': tools}
+
+    def check_policy(self, policy):
+        validate_policy(policy)
+        if policy['model'] == 'host' and not self.model:
+            raise ValueError('host model unavailable')
+        if not set(policy['tools']).issubset(self.options()['tools']):
+            raise ValueError('tool unavailable')
+
     def execute(self, command, *args):
         match command, args:
-            case 'register', (bot, route, *profile) if len(profile) in (0, 2) and all(isinstance(field, str) for field in profile):
+            case 'options', ():
+                return self.options()
+            case 'register', (bot, route, *profile) if len(profile) in (0, 2, 3) and all(isinstance(field, str) for field in profile[:2]):
+                if len(profile) == 3:
+                    self.check_policy(profile[2])
                 self.store.register(bot, route, *profile)
                 self.tick()
+                return {'bot': bot, 'route': route}
+            case 'update', (bot, route, name, instructions, policy):
+                self.check_policy(policy)
+                worker = self.pumps.get(bot)
+                if not worker or worker.phase != 'stopped':
+                    raise ValueError('bot must be stopped')
+                self.store.update(bot, route, name, instructions, policy)
+                worker.runtime.display_name = name.strip()
+                worker.runtime.instructions = instructions.strip()
+                worker.runtime.policy = deepcopy(policy)
                 return {'bot': bot, 'route': route}
             case 'send', (route, event_id, text):
                 return self.store.accept(route, event_id, text)
@@ -226,8 +258,8 @@ class Host:
             case 'alarm', (bot, event_id, seconds, text):
                 self.store.schedule(bot, event_id, time.time()+int(seconds), text)
                 return {'scheduled': event_id}
-            case 'delete', (bot,):
-                self.store.begin_delete(bot)
+            case 'delete', (bot, *route) if not route or len(route) == 1 and isinstance(route[0], str):
+                self.store.begin_delete(bot, *route)
                 worker = self.pumps.get(bot)
                 if worker and worker.phase == 'blocked':
                     worker.join(1)  # its thread is about to end, and only a new worker retries
@@ -255,7 +287,7 @@ class Host:
                              **({'cloud_unit': pump.runtime.unit} if self.cloud else {}))
                         for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected register, send, web, alarm, history, receipt, grant, intents, intent, status or delete; see README')
+                raise ValueError('expected options, register, update, send, web, alarm, history, receipt, grant, intents, intent, status or delete; see README')
 
 
 class Handler(socketserver.StreamRequestHandler):

@@ -43,7 +43,7 @@ def test_explicit_workspace_origin_only(api):
         assert response.status_code == 403 and 'Access-Control-Allow-Origin' not in response.headers
     assert client.options('/create', headers={**headers, 'Access-Control-Request-Method': 'DELETE'}).status_code == 403
     assert client.options('/create', headers={**headers, 'Access-Control-Request-Headers': 'authorization'}).status_code == 403
-    for path in ('/bots', '/create', '/send', '/history'):
+    for path in ('/bots', '/options', '/create', '/update', '/delete', '/send', '/history'):
         response = client.options(path, headers=headers)
         assert response.status_code == 204 and response.headers['Access-Control-Allow-Origin'] == WORKSPACE
         assert response.headers['Access-Control-Allow-Methods'] == 'POST'
@@ -64,15 +64,79 @@ def test_native_registration_and_list(api):
     created = response.json()
     assert re.fullmatch('bot-[a-f0-9]{32}', created['bot']) and re.fullmatch('desk-[a-f0-9]{32}', created['route'])
     request.assert_called_once_with(server.control, ['register', created['bot'], created['route'], '每日资讯', '用中文回答'])
-    active = {**created, **profile, 'phase': 'idle'}
-    legacy = {'bot': 'heron', 'route': 'room', 'phase': 'stopped'}
+    active = {**created, **profile, 'phase': 'idle', 'policy': None, 'deleting': False}
+    legacy = {'bot': 'heron', 'route': 'room', 'phase': 'stopped', 'deleting': False}
     request.side_effect = None
-    request.return_value = [{**active, 'boot': 'private', 'deleting': False}, {**legacy, 'deleting': False}, {'deleting': True}]
-    assert client.post('/bots', json={}).json() == [active, {**legacy, 'display_name': '', 'instructions': ''}]
+    request.return_value = [{**active, 'boot': 'private'}, legacy]
+    assert client.post('/bots', json={}).json() == [active, {**legacy, 'display_name': '', 'instructions': '', 'policy': None}]
     request.return_value = {'error': 'host details'}
     response = client.post('/create', json=profile)
     assert response.status_code == 409 and response.headers['Access-Control-Allow-Origin'] == server.workspace_origin
     assert 'host details' not in response.text
+
+
+def test_workspace_policy_and_guarded_delete(api):
+    client, server, request = api
+    server.workspace_origin = WORKSPACE
+    client.headers['Origin'] = WORKSPACE
+    options = {'model': 'test', 'tools': ['read_file']}
+    request.return_value = options
+    assert client.post('/options', json={}).json() == options
+    request.assert_called_with(server.control, ['options'])
+    policy = {'avatar': 'owl', 'model': 'host', 'skills': ['translate'], 'tools': ['read_file']}
+    profile = {'display_name': 'Reader', 'instructions': 'Read', 'policy': policy}
+    request.side_effect = lambda path, command: {'bot': command[1], 'route': command[2]}
+    created = client.post('/create', json=profile).json()
+    request.assert_called_with(server.control, ['register', created['bot'], created['route'], 'Reader', 'Read', policy])
+    request.side_effect = None
+    request.return_value = created
+    edited = {**created, **profile, 'display_name': 'Notes', 'policy': {**policy, 'tools': []}}
+    assert client.post('/update', json=edited).json() == created
+    request.assert_called_with(server.control, ['update', created['bot'], created['route'], 'Notes', 'Read', edited['policy']])
+    active = {**edited, 'phase': 'stopped', 'deleting': False}
+    request.return_value = [active]
+    assert client.post('/bots', json={}).json() == [active]
+    request.return_value = {'deleting': created['bot']}
+    assert client.post('/delete', json=created).json() == request.return_value
+    request.assert_called_with(server.control, ['delete', created['bot'], created['route']])
+    request.return_value = [{**active, 'phase': 'blocked', 'deleting': 1}, {**active, 'phase': 'deleted'}]
+    assert client.post('/bots', json={}).json() == [
+        {**created, 'phase': 'blocked', 'deleting': True, 'display_name': '', 'instructions': '', 'policy': None}]
+    client.headers['Origin'] = 'http://' + server.address
+    assert client.post('/bots', json={}).json() == []
+
+
+def test_policy_validation_and_stale_route(api):
+    client, server, request = api
+    server.workspace_origin = WORKSPACE
+    client.headers['Origin'] = WORKSPACE
+    target = {'bot': 'reader', 'route': 'old'}
+    policy = {'avatar': 'bot', 'model': 'fixture', 'skills': [], 'tools': []}
+    edit = {**target, 'display_name': 'Reader', 'instructions': '', 'policy': policy}
+    for invalid in (None, {}, {**policy, 'avatar': 42}, {**policy, 'skills': 'plan'}, {**policy, 'tools': [1]},
+                    {**policy, 'other': 'unexpected'}):
+        assert client.post('/update', json={**edit, 'policy': invalid}).status_code == 400
+    for invalid in ({'bot': 'reader'}, {**target, 'route': ''}, {**target, 'force': '1'}):
+        assert client.post('/delete', json=invalid).status_code == 400
+    assert client.post('/update', json=target).status_code == 400
+    request.assert_not_called()
+    request.return_value = {'error': 'route changed'}
+    for path, data in (('/update', edit), ('/delete', target)):
+        response = client.post(path, json=data)
+        assert response.status_code == 409 and 'route changed' not in response.text
+
+
+def test_only_profile_writes_allow_large_avatar_payloads(api):
+    client, server, request = api
+    client.headers['Origin'] = 'http://' + server.address
+    avatar = 'data:image/jpeg;base64,' + 'A' * 16384
+    policy = {'avatar': avatar, 'model': 'fixture', 'skills': [], 'tools': []}
+    profile = {'display_name': 'Reader', 'instructions': '', 'policy': policy}
+    assert client.post('/create', json=profile).status_code == 200
+    assert client.post('/update', json={**profile, 'bot': 'reader', 'route': 'desk'}).status_code == 200
+    assert request.call_args.args[1][-1] == policy
+    assert client.post('/send', json={'text': avatar}).status_code == 413
+    assert client.post('/create', json={'display_name': avatar * 2}).status_code == 413
 
 
 def test_local_desk_legacy_and_validation(api):

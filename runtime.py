@@ -112,6 +112,7 @@ class ProcessRuntime:
     def __init__(self, root: Path):
         self.root = root.resolve()
         self.display_name = self.instructions = ''
+        self.policy = None
         self.lease = self.child = self.client = self.sqlite = None
         self.boots = 0
         self.log = self._beside('.log')
@@ -150,9 +151,13 @@ class ProcessRuntime:
 
     def _brokered(self, env):
         """Settings of the services that the host brokers: unit config edits, and the env they refer to."""
-        if self.sentinel:
+        model = self.policy['model'] if self.policy is not None else 'default'
+        proxy = None if model == 'fixture' else model_proxy.shared()
+        if model == 'host' and not proxy:
+            raise RuntimeError('host model is unavailable')
+        if self.sentinel and (self.policy is None or 'external_write' in self.policy['tools']):
             env.update(WRITE_KEY=self.sentinel.admit(self.root), WRITE_URL=f'http://{self.host_address}:{self.sentinel.port}/v1/writes')
-        if not (proxy := model_proxy.shared()):
+        if not proxy:
             return ()
         env.update(MODEL_KEY=proxy.admit(self.root), MODEL_NAME=proxy.model,
                    MODEL_URL=f'http://{self.host_address}:{proxy.port}/v1')
@@ -169,6 +174,8 @@ class ProcessRuntime:
                'DEER_FLOW_INTERNAL_AUTH_TOKEN': secrets.token_hex()}
         if self.display_name:
             env.update(BOT_DISPLAY_NAME=self.display_name, BOT_INSTRUCTIONS=self.instructions)
+        if self.policy is not None:
+            env['BOT_POLICY'] = json.dumps({key: self.policy[key] for key in ('model', 'skills', 'tools')})
         place(self.root / '.permit', env['BOOT_PERMIT'])
         if edits := self._brokered(env):
             config = (PLUGIN / 'config.yaml').read_text()
@@ -186,6 +193,10 @@ class ProcessRuntime:
         with self._limit(120):
             self._sign_in()
         self.headers = {'x-boot': env['BOT_SESSION'], 'x-csrf-token': self.client.cookies['csrf_token']}
+        if 'BOT_POLICY' in env:
+            applied = checked(self.client.get('/api/bot-unit/policy', headers=self.headers))
+            if applied != json.loads(env['BOT_POLICY']):
+                raise RuntimeError('Gateway did not load the requested Bot policy')
         self.control = {'x-csrf-token': self.client.cookies['csrf_token'],
                         'x-deerflow-internal-token': env['DEER_FLOW_INTERNAL_AUTH_TOKEN']}
         self.sqlite = None
