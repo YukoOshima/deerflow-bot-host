@@ -14,6 +14,7 @@ import threading
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import httpx
@@ -25,6 +26,7 @@ import cloud_recovery
 import cloud_replace
 import cloud_restore
 import cloud_snapshot
+import fake_classic
 import unit_maintenance
 import unit_snapshot
 from cloud_journal import (
@@ -38,7 +40,8 @@ from control import Control
 from fixtures import until
 from host import Host, Pump
 from object_store import SnapshotConflict, Snapshots
-from runtime import PLUGIN, exclusive
+from runtime import PLUGIN, ProcessRuntime, exclusive
+from unit.launch import advance
 from unit_snapshot import SnapshotRefused, restore_unit
 
 
@@ -59,6 +62,10 @@ class Api(BaseHTTPRequestHandler):
                 self.server.disconnects -= 1
                 self.close_connection = True
                 return
+        if self.path.startswith('/port-forward/'):
+            unit = SimpleNamespace(base='/api/v1/namespaces/sandbox', name=self.path.rsplit('/', 1)[1])
+            self.server.node.forward(unit, None)
+            return self.reply({'port': unit.forward_port})
         if self.path in self.server.resources:
             return self.reply(self.server.resources[self.path])
         if self.path.endswith(COLLECTIONS):
@@ -164,6 +171,15 @@ def detach(server, pod):
     server.resources.pop(f'{cloud.STORAGE_API}/volumeattachments/{claim}', None)
 
 
+def loopback_client(port):
+    from kubernetes import client
+
+    configuration = client.Configuration()
+    configuration.host = f'http://127.0.0.1:{port}'
+    configuration.proxy = None
+    return client.ApiClient(configuration)
+
+
 @pytest.fixture
 def cluster(monkeypatch):
     kubernetes = pytest.importorskip('kubernetes')
@@ -179,10 +195,7 @@ def cluster(monkeypatch):
         server.renewed, server.created, server.unanswered = False, 0, set()
         server.resources = {'/api/v1/namespaces/sandbox': {'metadata': {'uid': 'cluster-a'}},
                             cloud.STORAGE_API + '/csidrivers/test': {'spec': {'attachRequired': True}}}
-        configuration = kubernetes.client.Configuration()
-        configuration.host = f'http://127.0.0.1:{server.server_port}'
-        configuration.proxy = None
-        monkeypatch.setattr(kubernetes.config, 'new_client_from_config', lambda context: kubernetes.client.ApiClient(configuration))
+        monkeypatch.setattr(kubernetes.config, 'new_client_from_config', lambda context: loopback_client(server.server_port))
         thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .02})
         thread.start()
         try:
@@ -1562,7 +1575,7 @@ class MaintenanceNode:
         self.process = None
         self.forwards = []
         self.exits = []
-        cluster.end_containers = self.end
+        cluster.end_containers, cluster.node = self.end, self
 
     def fill(self, unit, epoch):
         (self.volume / 'db').mkdir(parents=True)
@@ -1621,7 +1634,19 @@ CREDENTIALS = {'AWS_ACCESS_KEY_ID': 'storage-key-id', 'AWS_SECRET_ACCESS_KEY': '
 
 
 @pytest.fixture
-def slept(cluster, rehearsed, tmp_path, monkeypatch):
+def classic(request, monkeypatch):
+    """None for a local host. A test that sets this parameter gets the classic Gateway of a host in owner mode."""
+    if not hasattr(request, 'param'):
+        yield None
+        return
+    monkeypatch.delenv('BOT_DEERFLOW_ROOT', raising=False)
+    monkeypatch.setattr('host.HELD_RETRY', .05)
+    with closing(fake_classic.FakeClassic()) as gateway:
+        yield gateway
+
+
+@pytest.fixture
+def slept(cluster, rehearsed, classic, tmp_path, monkeypatch):
     """A stopped host whose Bot answered one message, slept, and left its volume in the cluster."""
     moto = pytest.importorskip('moto')
     for key, value in {'AWS_DEFAULT_REGION': 'us-east-1', 'AWS_IGNORE_CONFIGURED_ENDPOINT_URLS': 'true',
@@ -1636,9 +1661,13 @@ def slept(cluster, rehearsed, tmp_path, monkeypatch):
         for key, value in CREDENTIALS.items():
             monkeypatch.setenv(key, value)
         Snapshots(BUCKET, 'bots/').client.create_bucket(Bucket=BUCKET)
-        host = Host(state, 'kubernetes', idle=0, pump=RehearsedPump)
+        host = Host(state, 'kubernetes', idle=0, pump=RehearsedPump, owner_gateway=classic and classic.url)
         try:
-            host.execute('register', 'heron', 'chat')
+            if classic:
+                host.ingress(['enroll-owner', fake_classic.write_token(tmp_path, 'alice')])
+                host.execute('register-for', fake_classic.ALICE, 'heron', 'chat')
+            else:
+                host.execute('register', 'heron', 'chat')
             host.execute('send', 'chat', '1', 'hello')
             until(lambda: host.store.receipt('heron', 1)['reply'] and host.pumps['heron'].phase == 'stopped')
             host.store.confirm_generation('heron', host.store.issue_generation('heron'))
@@ -1656,8 +1685,8 @@ def slept(cluster, rehearsed, tmp_path, monkeypatch):
             node.end()
 
 
-def take(state, unit, epoch=1):
-    with cloud_recovery.stopped_host(state, 'heron') as runtime:
+def take(state, unit, epoch=1, owner_mode=False):
+    with cloud_recovery.stopped_host(state, 'heron', owner_mode) as runtime:
         return cloud_snapshot.snapshot(runtime, unit, epoch)
 
 
@@ -2269,10 +2298,10 @@ def test_the_two_modes_never_take_the_job_of_the_other(pod):
 
 
 @pytest.fixture
-def vanished(cluster, slept):
+def vanished(cluster, slept, classic):
     """The claim and the volume of a stopped Bot are gone, and its last epoch is a recorded snapshot."""
     state, unit, _node = slept
-    manifest = take(state, unit)['manifest']
+    manifest = take(state, unit, owner_mode=bool(classic))['manifest']
     (state / 'units/heron.login').write_text(json.dumps({'email': 'unit@example.com', 'password': 'one'}))
     for path in [path for path in cluster.resources if 'bot-' in path]:
         cluster.resources.pop(path)
@@ -2716,6 +2745,126 @@ def test_a_restore_registers_a_new_volume_and_the_next_wake_uses_it(cluster, los
     assert kinds(cluster) == set() and stored() == []
 
 
+class GatewayApi(Api):
+    """What the host and its consumer ask of a Gateway. Every accepted Run has succeeded at once."""
+
+    def end_headers(self):
+        self.send_header('Set-Cookie', 'csrf_token=csrf; Path=/')
+        super().end_headers()
+
+    def refused(self):
+        foreign = self.path.startswith('/api/bot-unit/') and self.headers['x-boot'] != self.server.pod.session
+        if foreign:
+            self.reply({}, 403)
+        return foreign
+
+    def do_GET(self):
+        if self.refused():
+            return
+        pod = self.server.pod
+        answers = {'/health/ready': {}, '/api/bot-unit/generation': pod.generations[-1],
+                   '/api/bot-unit/sqlite': dict.fromkeys(('application', 'checkpointer', 'store', 'sync-0'), 'wal/full')}
+        for event in pod.admitted:
+            path, run_id = f'/api/threads/{event["thread"]}/runs/run-{event["seq"]}', f'run-{event["seq"]}'
+            answers[path] = {'run_id': run_id, 'status': 'success'}
+            answers[path + '/messages'] = {'data': [{'content': {'type': 'ai', 'content': 'cedar ' + event['text']}}]}
+        self.reply(answers.get(self.path, {}), 200 if self.path in answers else 404)
+
+    def do_POST(self):
+        content = self.rfile.read(int(self.headers['Content-Length']))
+        if self.refused():
+            return
+        if self.path == '/api/bot-unit/admit':
+            event = json.loads(content)
+            self.server.pod.admitted.append(event)
+            return self.reply({'run_id': f'run-{event["seq"]}'})
+        self.reply({}, 200 if self.path == '/api/v1/auth/login/local' else 404)
+
+
+class GatewayPod:
+    """The container of each Gateway Pod: it passes the real boot guard on the volume, then listens at the end of the port-forward."""
+
+    def __init__(self, cluster, volume):
+        self.cluster, self.volume = cluster, volume
+        self.generations, self.admitted, self.session = [], [], None
+
+    def forward(self, unit, log):
+        secret = self.cluster.resources[f'{unit.base}/secrets/{unit.name}']['stringData']
+        self.session = secret['BOT_SESSION']
+        self.generations.append(advance(self.volume, json.loads(secret['BOOT_PERMIT'])))
+        server = HTTPServer(('127.0.0.1', unit.forward_port), GatewayApi)
+        server.pod = self
+        threading.Thread(target=server.serve_forever, args=(.02,), daemon=True).start()
+
+        def end():
+            server.shutdown()
+            server.server_close()
+
+        return Mock(poll=Mock(return_value=None), wait=Mock(return_value=0), terminate=end)
+
+
+@pytest.mark.parametrize('classic', ['owner mode'], indirect=True)
+def test_a_restored_bot_of_a_revoked_owner_sleeps_until_the_owner_is_verified_again(cluster, lost, classic, tmp_path, monkeypatch, capsys):
+    state, unit, _manifest, node = lost
+    host = Host(state, 'kubernetes', idle=60, pump=RehearsedPump, owner_gateway=classic.url)
+    try:
+        binding = host.ingress(['im-binding', 'heron', 'chat'])['registration_id']
+        assert host.ingress(['im-send', 'heron', 'chat', binding, '2', 'waits'])['seq'] == 2
+        assert 'registered cloud volume missing' in blocked(host)['error']
+    finally:
+        host.close()
+    checks = len(classic.seen)
+    command(monkeypatch, state, '--owner-mode', *confirmed_restore(unit))
+    assert len(classic.seen) == checks
+    result = json.loads(capsys.readouterr().out)
+    volume = result['volume']
+    assert result['waiting'] == 1 and registered(state) == volume != 'pv-bot-' + unit and record(state) is None
+
+    gateway = GatewayPod(cluster, node.volume)
+    monkeypatch.setattr(cloud.KubernetesRuntime, 'resume', ProcessRuntime.resume)
+    monkeypatch.setattr(cloud.KubernetesRuntime, '_forward', lambda runtime, log: gateway.forward(runtime, log))
+    queries = [f'SELECT * FROM {table}' for table in ('bots', 'generations', 'mail', 'cloud_units', 'snapshots')]
+    before, left = [ledger(state, query) for query in queries], json.dumps(cluster.resources)
+    marker = (node.volume / '.generation').read_text()
+    classic.tokens.pop(fake_classic.token('alice'))
+    cluster.posts.clear()
+    checks = len(classic.seen)
+    host = Host(state, 'kubernetes', idle=60, owner_gateway=classic.url)
+    try:
+        worker = host.pumps['heron']
+        until(lambda: worker.held and len(classic.seen) >= checks + 8)
+        assert worker.held == 'the Gateway answered 401' and worker.is_alive()
+        assert (worker.phase, worker.error, worker.runtime.boots) == ('stopped', None, 0)
+        assert cluster.posts == [] and json.dumps(cluster.resources) == left and not (state / 'units/heron.boot').exists()
+        assert gateway.generations == gateway.admitted == [] and (node.volume / '.generation').read_text() == marker
+        assert [ledger(state, query) for query in queries] == before
+        assert host.store.generation('heron') == {'unit': unit, 'issued': 1, 'confirmed': 1}
+
+        renewed = fake_classic.token('renewed')
+        classic.tokens[renewed] = fake_classic.ALICE
+        (tmp_path / 'alice.token').write_text(renewed)
+        until(lambda: host.store.receipt('heron', 2)['reply'])
+        receipt = host.store.receipt('heron', 2)
+        assert (receipt['attempt'], receipt['run_id'], receipt['reply'], len(receipt['run_personas'])) == (1, 'run-2', 'cedar waits', 1)
+        assert [(event['seq'], event['attempt'], event['text']) for event in gateway.admitted] == [(2, 1, 'waits')]
+        assert host.store.generation('heron') == {'unit': unit, 'issued': 2, 'confirmed': 2}
+        assert [path.rsplit('/', 1)[1] for path in cluster.posts] == ['secrets', 'pods'] and worker.runtime.boots == 1
+        assert worker.runtime.volume == volume and worker.held is None
+        attached, = [item for path, item in cluster.resources.items() if path.startswith(ATTACHMENTS + '/')]
+        assert attached['spec']['source'] == {'persistentVolumeName': volume}
+    finally:
+        host.close()
+
+    host = Host(state, 'kubernetes', idle=60, owner_gateway=classic.url)
+    try:
+        host.ingress(['im-send', 'heron', 'chat', binding, '3', 'later'])
+        until(lambda: host.store.receipt('heron', 3)['reply'])
+        assert [event['seq'] for event in gateway.admitted] == [2, 3]
+        assert [generation['issued'] for generation in gateway.generations] == [2, 3]
+    finally:
+        host.close()
+
+
 @pytest.mark.parametrize('options,reason', [
     ({'writer_fenced': False}, '--writer-fenced'), ({'ledger_current': False}, '--ledger-current'),
     ({'epoch': 2}, 'not the recorded ones'), ({'unit': 'b2' * 16, 'lost_volume': 'pv-other'}, 'not the recorded ones'),
@@ -2747,8 +2896,71 @@ class Killed(BaseException):
     pass
 
 
+def operator():
+    """`cloud_recovery.py` in a process of its own, with a copy of the bucket. It stops for good before its last commit."""
+    import kubernetes
+    import moto
+
+    bucket, port, *arguments = sys.argv[1:]
+    signal.alarm(60)
+    change = cloud_replace.change_one
+
+    def stop_before_commit(connection, statement, values):
+        change(connection, statement, values)
+        if 'cloud_units' in statement:
+            (volume,), = connection.execute('SELECT volume FROM cloud_units')
+            print(json.dumps([volume, connection.execute('SELECT * FROM restores').fetchall()]), flush=True)
+            signal.pause()
+
+    def forward(runtime, log):
+        runtime.forward_port = runtime.cluster.request('/port-forward/' + runtime.name)['port']
+        return Mock(poll=Mock(return_value=None))
+
+    kubernetes.config.new_client_from_config = lambda context: loopback_client(port)
+    cloud.KubernetesRuntime._forward = forward
+    cloud_replace.change_one = stop_before_commit
+    with moto.mock_aws():
+        client = Snapshots(BUCKET, 'bots/').client
+        client.create_bucket(Bucket=BUCKET)
+        for path in Path(bucket).rglob('*'):
+            if path.is_file():
+                client.put_object(Bucket=BUCKET, Key=str(path.relative_to(bucket)), Body=path.read_bytes())
+        sys.argv = ['cloud_recovery.py', *arguments]
+        cloud_recovery.main()
+
+
+def kill_before_commit(cluster, state, unit):
+    """SIGKILL the operator command while its last transaction holds every change and is not committed."""
+    bucket, client = state.parent / 'bucket', Snapshots(BUCKET, 'bots/').client
+    for item in client.list_objects_v2(Bucket=BUCKET)['Contents']:
+        path = bucket / item['Key']
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(client.get_object(Bucket=BUCKET, Key=item['Key'])['Body'].read())
+    queries = [f'SELECT * FROM {table}' for table in ('bots', 'generations', 'mail', 'cloud_units', 'snapshots')]
+    before = [ledger(state, query) for query in queries]
+    settings = {name: value for name, value in os.environ.items()
+                if name.startswith('BOT_KUBE_') or name in ('PATH', 'BOT_SNAPSHOT_BUCKET', 'AWS_DEFAULT_REGION', *CREDENTIALS)}
+    program = 'import sys; sys.path.insert(0, sys.argv.pop(1)); import test_cloud; test_cloud.operator()'
+    with subprocess.Popen([sys.executable, '-I', '-c', program, str(Path(__file__).parent), str(bucket), str(cluster.server_port),
+                           '--root', str(state), *confirmed_restore(unit)],
+                          env={**settings, 'HOME': str(state.parent)}, stdout=subprocess.PIPE, text=True) as child:
+        try:
+            uncommitted, records = json.loads(child.stdout.readline())
+            assert records == [] and uncommitted == record(state)['volume'] != registered(state)
+            for lock in ('.control.lock', 'units/heron.lock'):
+                with pytest.raises(BlockingIOError):
+                    exclusive(state / lock)
+        finally:
+            child.kill()
+    assert child.returncode == -signal.SIGKILL
+    assert [ledger(state, query) for query in queries] == before and record(state)['volume'] == uncommitted
+    assert 'pods' not in kinds(cluster) and not (state / 'units/heron.boot').exists()
+
+
 def interrupt(cluster, state, unit, monkeypatch, step):
     """End a restore at one step, as `kill -9` would: no Pod is stopped afterwards."""
+    if step == 'killed before the commit':
+        return kill_before_commit(cluster, state, unit)
     dies = Mock(side_effect=Killed)
     with monkeypatch.context() as patch:
         match step:
@@ -2785,14 +2997,14 @@ def interrupt(cluster, state, unit, monkeypatch, step):
 
 
 STEPS = ('before the claim', 'claim without an answer', 'claim without a volume', 'before the pod', 'pod without an answer',
-         'transfer', 'restored', 'stopped', 'inside the commit')
+         'transfer', 'restored', 'stopped', 'inside the commit', 'killed before the commit')
 
 
 @pytest.mark.parametrize('step', STEPS)
 def test_an_interrupted_restore_blocks_everything_until_it_is_discarded(cluster, lost, monkeypatch, capsys, step):
     state, unit, _manifest, node = lost
     interrupt(cluster, state, unit, monkeypatch, step)
-    assert 'If the restore fails' in capsys.readouterr().err or step == 'claim without an answer'
+    assert 'If the restore fails' in capsys.readouterr().err or step in ('claim without an answer', 'killed before the commit')
     pending, old = cloud_restore.open_restore(state, 'heron'), 'pv-bot-' + unit
     assert registered(state) == old and pending['lost_volume'] == old
     assert bool(pending['claim']) is (step not in STEPS[:2]) and bool(pending['volume']) is (step not in STEPS[:3])

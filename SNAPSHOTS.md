@@ -329,6 +329,8 @@ After a `kill -9`, the archive in `<bot>.snapshot` stays until the next start of
 ### Limits of the restore
 
 - **It was never run against a real cluster, CSI driver or bucket.** The tests run the real program of the Pod as a local process.
+- In owner mode, a restore does not ask the classic Gateway, and it authorizes no wake. One test revokes the token after the restore and before the host start: the message waits, with no Pod and no new epoch, until a new token is in the token file. Then the Bot answers it once, on the new volume, and a later host start does not send it again. The host, its consumer and the boot guard are real there. The classic Gateway, the Gateway of the Bot, the cluster and the bucket are simulated.
+- One test ends the real command with `kill -9` inside the transaction of step 10, after its last change and before the commit. The lost volume stays registered, the record stays open, and the next host refuses the wake. The other interruptions are simulated inside the test process. A power loss, and a kill during the commit itself, were not tested.
 - The storage class must bind with `Immediate`, as for every cloud unit. The driver must report the same name as provisioner and in the volume.
 - The disk is compared with the volumes that the cluster lists. A disk that only the storage provider knows is not found; the Pod still refuses it unless it is empty.
 - It works for the last recorded snapshot only, and refuses whenever `verify-restore` does, for example after a failed boot.
