@@ -48,10 +48,10 @@ On a refusal while awake the host ends the unit's write key, the stream and the 
 
    `control.db` stores the path, never the token. Replace the file to rotate the token; no restart is needed. The new token must belong to the same account.
 
-   The host checks the file on every read, not only at enrollment. It must be a regular file, or a link to one, without any permission for group or others. Anything else is a refusal and pauses the Bots of that owner. Write the new token to a private file in the same directory, then rename it over the old one:
+   The host checks the file on every read, not only at enrollment. It must be a regular file, or a link to one, without any permission for group or others. Anything else is a refusal and pauses the Bots of that owner. Write the new token to a private file in the same directory, then rename it over the old one. `cat` waits for the token; end the input with Ctrl-D:
 
    ```sh
-   (umask 077 && cat > /srv/bot-tokens/alice.new)   # paste the token, then press Ctrl-D
+   (umask 077 && cat > /srv/bot-tokens/alice.new)
    mv /srv/bot-tokens/alice.new /srv/bot-tokens/alice
    ```
 
