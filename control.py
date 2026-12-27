@@ -33,15 +33,26 @@ def valid_avatar(avatar):
             and base64.b64encode(image).decode() == encoded)
 
 
+def catalog_id(value, prefix):
+    return isinstance(value, str) and value.startswith(prefix) and len(prefix) < len(value) <= 256 and value.isprintable()
+
+
 def validate_policy(policy):
-    if not isinstance(policy, dict) or policy.keys() != {'avatar', 'model', 'skills', 'tools'}:
+    if not isinstance(policy, dict) or policy.keys() - {'mcp'} != {'avatar', 'model', 'skills', 'tools'}:
         raise ValueError('bad policy')
-    if not valid_avatar(policy['avatar']) or policy['model'] not in ('default', 'fixture', 'host'):
+    if not valid_avatar(policy['avatar']) or not (policy['model'] in ('default', 'fixture', 'host') or catalog_id(policy['model'], 'deerflow:')):
         raise ValueError('bad avatar or model')
-    for key, choices in (('skills', ('summarize', 'translate', 'plan')), ('tools', TOOLS)):
-        values = policy[key]
-        if not isinstance(values, list) or not all(item in choices for item in values) or len(set(values)) != len(values):
+    for key in ('skills', 'tools', 'mcp'):
+        values = policy.get(key, [])
+        if (not isinstance(values, list) or len(values) > 64 or not all(isinstance(item, str) for item in values)
+                or len(set(values)) != len(values)):
             raise ValueError(f'bad {key}')
+    if not set(policy['tools']).issubset(TOOLS):
+        raise ValueError('bad tools')
+    if any(item not in ('summarize', 'translate', 'plan') and not catalog_id(item, 'skill:') for item in policy['skills']):
+        raise ValueError('bad skills')
+    if any(not re.fullmatch('mcp_[a-zA-Z0-9_-]{1,60}', name) for name in policy.get('mcp', [])):
+        raise ValueError('bad mcp')
 
 
 @dataclass(frozen=True)
@@ -65,8 +76,15 @@ class Control:
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS cloud_units(
                 bot TEXT PRIMARY KEY, target TEXT NOT NULL, unit TEXT NOT NULL UNIQUE, volume TEXT);
+            CREATE TABLE IF NOT EXISTS generations(
+                bot TEXT PRIMARY KEY, unit TEXT NOT NULL UNIQUE, issued INTEGER NOT NULL, confirmed INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS profiles(
                 bot TEXT PRIMARY KEY, display_name TEXT NOT NULL, instructions TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS personas(
+                bot TEXT, revision INTEGER, display_name TEXT NOT NULL, instructions TEXT NOT NULL,
+                PRIMARY KEY(bot, revision));
+            INSERT INTO personas SELECT bot, 1, display_name, instructions FROM profiles
+                WHERE NOT EXISTS (SELECT 1 FROM personas WHERE personas.bot=profiles.bot);
             CREATE TABLE IF NOT EXISTS bots(
                 bot TEXT PRIMARY KEY, route TEXT NOT NULL UNIQUE, tail INTEGER DEFAULT 0,
                 imported INTEGER DEFAULT 0, ack INTEGER DEFAULT 0,
@@ -129,8 +147,18 @@ class Control:
             raise ValueError('bad instructions')
         if policy is not None:
             validate_policy(policy)
+        latest = db.execute('SELECT revision,display_name,instructions FROM personas WHERE bot=? ORDER BY revision DESC LIMIT 1',
+                            (bot,)).fetchone()
+        identity = display_name.strip(), instructions.strip()
+        if not latest or latest[1:] != identity:
+            db.execute('INSERT INTO personas VALUES(?,?,?,?)', (bot, latest[0] + 1 if latest else 1, *identity))
         db.execute('INSERT OR REPLACE INTO profiles(bot,display_name,instructions,policy) VALUES(?,?,?,?)',
-                   (bot, display_name.strip(), instructions.strip(), json.dumps(policy) if policy is not None else None))
+                   (bot, *identity, json.dumps(policy) if policy is not None else None))
+
+    def personas(self, bot):
+        with self.lock:
+            return [dict(row) for row in self.db.execute('''SELECT revision,display_name,instructions FROM personas
+                                                           WHERE bot=? ORDER BY revision''', (bot,))]
 
     def register(self, bot, route, display_name=None, instructions='', policy=None):
         if not re.fullmatch('[a-z][a-z0-9-]{0,39}', bot) or not isinstance(route, str) or not route:
@@ -144,12 +172,12 @@ class Control:
             if self.cloud is not None:
                 db.execute('INSERT INTO cloud_units(bot,target,unit) VALUES(?,?,?)', (bot, self.cloud, secrets.token_hex(16)))
 
-    def update(self, bot, route, display_name, instructions, policy):
+    def update(self, bot, route, display_name, instructions, policy, *, blocked=False):
         if not isinstance(route, str) or policy is None:
             raise ValueError('missing route or policy')
         with self.transaction() as db:
             if not db.execute('''SELECT 1 FROM bots WHERE bot=? AND route=? AND NOT deleting
-                                 AND boot IS NULL AND tail=ack''', (bot, route)).fetchone():
+                                 AND boot IS NULL AND (tail=ack OR ?)''', (bot, route, blocked)).fetchone():
                 raise ValueError('unknown route or bot not stopped with empty queue')
             self._profile(db, bot, display_name, instructions, policy)
 
@@ -162,6 +190,24 @@ class Control:
             if not db.execute('UPDATE cloud_units SET volume=? WHERE unit=? AND (volume IS NULL OR volume=?)',
                               (volume, unit, volume)).rowcount:
                 raise RuntimeError('cloud volume identity changed')
+
+    def issue_generation(self, bot):
+        with self.transaction() as db:
+            binding = db.execute('''SELECT cloud_units.unit FROM bots LEFT JOIN cloud_units USING(bot)
+                                    WHERE bot=? AND NOT deleting''', (bot,)).fetchone()
+            if not binding:
+                raise ValueError('unknown or deleting Bot')
+            db.execute('INSERT OR IGNORE INTO generations VALUES(?,?,0,0)', (bot, binding['unit'] or secrets.token_hex(16)))
+            db.execute('UPDATE generations SET issued=issued+1 WHERE bot=?', (bot,))
+            row = db.execute('SELECT unit,issued,confirmed FROM generations WHERE bot=?', (bot,)).fetchone()
+            return dict(row)
+
+    def confirm_generation(self, bot, generation):
+        with self.transaction() as db:
+            if db.execute('''UPDATE generations SET confirmed=issued WHERE bot=? AND unit=? AND issued=?
+                             AND confirmed<issued AND EXISTS(SELECT 1 FROM bots WHERE bot=? AND NOT deleting)''',
+                          (bot, generation['unit'], generation['issued'], bot)).rowcount != 1:
+                raise RuntimeError('stale boot generation')
 
     def begin_boot(self, bot):
         """Admit the unit that starts now, in place of any earlier one. Returns its boot ID, or None for an unknown Bot.
@@ -185,6 +231,7 @@ class Control:
             db.execute('DELETE FROM alarms WHERE bot=?', (bot,))
             db.execute('DELETE FROM grants WHERE bot=?', (bot,))
             db.execute('DELETE FROM profiles WHERE bot=?', (bot,))
+            db.execute('DELETE FROM personas WHERE bot=?', (bot,))
 
     def deleting(self, bot):
         with self.lock:
@@ -196,7 +243,7 @@ class Control:
         with self.transaction() as db:
             if not db.execute('SELECT 1 FROM bots WHERE bot=? AND deleting', (bot,)).fetchone():
                 raise ValueError('not deleting')
-            for table in ('mail', 'orphans', 'alarms', 'intents', 'grants'):
+            for table in ('mail', 'orphans', 'alarms', 'intents', 'grants', 'generations'):
                 db.execute(f'DELETE FROM {table} WHERE bot=?', (bot,))
         with self.lock:
             if not self._truncate_wal():
@@ -229,12 +276,13 @@ class Control:
                    (bot, seq, source, event_id, text))
         return seq
 
-    def accept(self, route, event_id, text, *, source='im'):
+    def accept(self, route, event_id, text, *, source='im', target=None):
         if source not in ('im', 'web'):
             raise ValueError('unknown ingress source')
         with self.transaction() as db:
-            row = db.execute('SELECT bot FROM bots WHERE route=? AND NOT deleting', (route,)).fetchone()
-            if not row:
+            row = db.execute('''SELECT bot,coalesce(display_name,'') AS display_name FROM bots
+                                LEFT JOIN profiles USING(bot) WHERE route=? AND NOT deleting''', (route,)).fetchone()
+            if not row or (target is not None and (row['bot'], row['display_name']) != target):
                 raise ValueError('unknown route')
             bot = row['bot']
             seq = self._accept(db, bot, source, event_id, text)
@@ -283,6 +331,17 @@ class Control:
                                (run_id, bot, seq, attempt, run_id, run_id))
             if not run_id or updated.rowcount != 1 or match.rowcount != 1:
                 raise ValueError('out-of-order import or changed Run')
+
+    def operator_retry(self, bot, route):
+        with self.transaction() as db:
+            event = db.execute('''SELECT seq,attempt,run_id FROM bots JOIN mail USING(bot)
+                                  WHERE bot=? AND route=? AND boot IS NULL AND NOT deleting
+                                  AND seq=ack+1 AND reply IS NULL''', (bot, route)).fetchone()
+            if not event:
+                raise ValueError('no matching blocked turn')
+            if event['run_id']:
+                db.execute('INSERT INTO orphans VALUES(?,?,?,?)', (bot, event['seq'], event['attempt'], event['run_id']))
+            db.execute('UPDATE mail SET attempt=max(1,attempt)+1,run_id=NULL WHERE bot=? AND seq=?', (bot, event['seq']))
 
     def retry_orphan(self, bot, seq, attempt, run_id, status, stop_reason):
         if (status, stop_reason) != ('error', 'orphan_recovered'):

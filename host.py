@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import secrets
 import signal
 import socket
 import socketserver
@@ -18,6 +19,7 @@ import httpx
 import cells
 import model_proxy
 import sentinel
+from catalog import Catalog, needs_catalog
 from control import TOOLS, Control, validate_policy
 from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
 
@@ -31,6 +33,11 @@ class Pump(threading.Thread):
         self.shutdown = threading.Event()
         self.phase = 'stopped'
         self.error = self.drained = None
+        self.attached = False
+        self.retry_token = None
+
+    def recoverable(self):
+        return self.phase == 'blocked' and not self.is_alive() and self.retry_token is not None
 
     def abort(self):
         """End the unit and its turn now. Docker calls can hang, so they stay off the caller's thread."""
@@ -65,7 +72,7 @@ class Pump(threading.Thread):
         job = {'url': unit.url, 'headers': unit.headers, 'cookies': dict(unit.client.cookies),
                'event': {'thread': 'bot-' + self.bot, **{key: event[key] for key in ('bot', 'seq', 'source', 'text', 'run_id', 'attempt')}}}
         with subprocess.Popen([sys.executable, ROOT / 'consumer.py'], stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, text=True, env={'PATH': os.environ['PATH']}) as child:
+                              stdout=subprocess.PIPE, text=True, start_new_session=True, env={'PATH': os.environ['PATH']}) as child:
             self.before_send(child, event)
             self._tell(child, json.dumps(job))
             first = child.stdout.readline()
@@ -108,6 +115,9 @@ class Pump(threading.Thread):
                 self.runtime.pause()
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 self.error = f'stop not confirmed: {error}'
+            else:
+                if self.error and self.attached and self.store.pending(self.bot):
+                    self.retry_token = secrets.token_hex(16)
             self.phase = 'blocked' if self.error else 'stopped'
             if self.store.deleting(self.bot):
                 self.delete()
@@ -135,8 +145,10 @@ class Pump(threading.Thread):
                         return
                     if self.phase == 'stopped':
                         self.phase = 'starting'
+                        self.attached = False
                         self.runtime.provision()
                         self.runtime.attach_volume()
+                        self.attached = True
                         self.runtime.resume()
                         if self.shutdown.is_set():
                             return
@@ -176,9 +188,14 @@ class Host:
             self.cloud = Cluster()
         elif issubclass(self.backend, CellRuntime):
             cells.shared()
+        self.catalog = None
         try:
+            if not self.cloud and (checkout := os.environ.get('BOT_DEERFLOW_ROOT')):
+                self.catalog = Catalog(Path(checkout).resolve(strict=True))
             self.store = Control(root, cloud=self.cloud.target if self.cloud else None)
         except Exception:
+            if self.catalog:
+                self.catalog.close()
             if self.cloud:
                 self.cloud.close()
             raise
@@ -202,6 +219,8 @@ class Host:
                 unit.display_name = row['display_name']
                 unit.instructions = row['instructions']
                 unit.policy = row['policy']
+                unit.catalog = self.catalog
+                unit.generations = self.store
                 worker = self.pump(self.store, bot, unit, self.idle)
                 self.pumps[bot] = worker
                 worker.start()
@@ -212,24 +231,36 @@ class Host:
         for worker in self.pumps.values():
             worker.join()
         self.sentinel.close()
+        if self.catalog:
+            self.catalog.close()
         self.store.close()
         if self.cloud:
             self.cloud.close()
 
-    def options(self):
+    def available_tools(self):
         tools = list(TOOLS)
         if self.cloud or not issubclass(self.backend, CellRuntime):
             tools.remove('bash')
         if self.cloud:
             tools.remove('external_write')
-        return {'model': self.model, 'tools': tools}
+        return tools
+
+    def options(self):
+        result = {'model': self.model, 'tools': self.available_tools()}
+        if self.catalog:
+            result.update(self.catalog.options())
+        return result
 
     def check_policy(self, policy):
         validate_policy(policy)
         if policy['model'] == 'host' and not self.model:
             raise ValueError('host model unavailable')
-        if not set(policy['tools']).issubset(self.options()['tools']):
+        if not set(policy['tools']).issubset(self.available_tools()):
             raise ValueError('tool unavailable')
+        if needs_catalog(policy):
+            if not self.catalog:
+                raise ValueError('DeerFlow catalog unavailable')
+            self.catalog.resolve(policy)
 
     def execute(self, command, *args):
         match command, args:
@@ -244,15 +275,25 @@ class Host:
             case 'update', (bot, route, name, instructions, policy):
                 self.check_policy(policy)
                 worker = self.pumps.get(bot)
-                if not worker or worker.phase != 'stopped':
+                if not worker or (worker.phase != 'stopped' and not worker.recoverable()):
                     raise ValueError('bot must be stopped')
-                self.store.update(bot, route, name, instructions, policy)
+                self.store.update(bot, route, name, instructions, policy, blocked=worker.recoverable())
                 worker.runtime.display_name = name.strip()
                 worker.runtime.instructions = instructions.strip()
                 worker.runtime.policy = deepcopy(policy)
                 return {'bot': bot, 'route': route}
+            case 'retry', (bot, route, token):
+                worker = self.pumps.get(bot)
+                if not worker or not worker.recoverable() or token != worker.retry_token:
+                    raise ValueError('stale retry or stop not confirmed')
+                self.store.operator_retry(bot, route)
+                del self.pumps[bot]
+                self.tick()
+                return {'retrying': bot}
             case 'send', (route, event_id, text):
                 return self.store.accept(route, event_id, text)
+            case 'handoff', (route, event_id, text, bot, display_name):
+                return self.store.accept(route, event_id, text, source='web', target=(bot, display_name))
             case 'web', (route, event_id, text):
                 return self.store.accept(route, event_id, text, source='web')
             case 'alarm', (bot, event_id, seconds, text):
@@ -261,6 +302,8 @@ class Host:
             case 'delete', (bot, *route) if not route or len(route) == 1 and isinstance(route[0], str):
                 self.store.begin_delete(bot, *route)
                 worker = self.pumps.get(bot)
+                if self.catalog and worker:
+                    self.catalog.mcp.revoke(worker.runtime.root)
                 if worker and worker.phase == 'blocked':
                     worker.join(1)  # its thread is about to end, and only a new worker retries
                 if worker and worker.is_alive():
@@ -271,6 +314,8 @@ class Host:
                 return {'deleting': bot}
             case 'history', (route,):
                 return self.store.history(route)
+            case 'personas', (bot,):
+                return self.store.personas(bot)
             case 'receipt', (bot, seq):
                 return self.store.receipt(bot, int(seq))
             case 'grant', (bot, name, url, *token_file) if len(token_file) < 2:
@@ -284,10 +329,12 @@ class Host:
             case 'status', ():
                 return [dict(row, phase=pump.phase, error=pump.error, drained=pump.drained, sqlite=getattr(pump.runtime, 'sqlite', None),
                              fenced=[item['resource'] for item in self.store.intents(row['bot']) if item['state'] == 'unknown'],
+                             **({'editable_blocked': True, 'retry_token': pump.retry_token}
+                                if not row['deleting'] and pump.recoverable() else {}),
                              **({'cloud_unit': pump.runtime.unit} if self.cloud else {}))
                         for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected options, register, update, send, web, alarm, history, receipt, grant, intents, intent, status or delete; see README')
+                raise ValueError('expected options, register, update, personas, send, web, alarm, history, receipt, grant, intents, intent, status or delete; see README')
 
 
 class Handler(socketserver.StreamRequestHandler):

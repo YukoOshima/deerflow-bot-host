@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 : "${DEERFLOW_SRC:?set DEERFLOW_SRC to the read-only DeerFlow worktree}"
-revision=${DEERFLOW_REV:-64c63b17dd4e060f3cb8dbc69d5476f9439329d1}
+revision=${DEERFLOW_REV:-86e0427604daef8e6b55294729a285aa522bf201}
 runtime=${DEERFLOW_RUNTIME:-.runtime}
 case "$runtime" in
     */*|.runtime*..*) echo 'DEERFLOW_RUNTIME must be a name that starts with .runtime' >&2; exit 1 ;;

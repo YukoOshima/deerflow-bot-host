@@ -19,6 +19,7 @@ from typing import Protocol
 import httpx
 
 import model_proxy
+from catalog import needs_catalog
 
 ROOT = Path(__file__).resolve().parent
 PLUGIN = ROOT / 'unit'
@@ -113,6 +114,8 @@ class ProcessRuntime:
         self.root = root.resolve()
         self.display_name = self.instructions = ''
         self.policy = None
+        self.catalog = None
+        self.generations = None
         self.lease = self.child = self.client = self.sqlite = None
         self.boots = 0
         self.log = self._beside('.log')
@@ -152,11 +155,13 @@ class ProcessRuntime:
     def _brokered(self, env):
         """Settings of the services that the host brokers: unit config edits, and the env they refer to."""
         model = self.policy['model'] if self.policy is not None else 'default'
-        proxy = None if model == 'fixture' else model_proxy.shared()
+        proxy = model_proxy.shared() if model in ('default', 'host') else None
         if model == 'host' and not proxy:
             raise RuntimeError('host model is unavailable')
         if self.sentinel and (self.policy is None or 'external_write' in self.policy['tools']):
             env.update(WRITE_KEY=self.sentinel.admit(self.root), WRITE_URL=f'http://{self.host_address}:{self.sentinel.port}/v1/writes')
+        if model.startswith('deerflow:'):
+            return NATIVE_MODEL_CONFIG
         if not proxy:
             return ()
         env.update(MODEL_KEY=proxy.admit(self.root), MODEL_NAME=proxy.model,
@@ -175,7 +180,14 @@ class ProcessRuntime:
         if self.display_name:
             env.update(BOT_DISPLAY_NAME=self.display_name, BOT_INSTRUCTIONS=self.instructions)
         if self.policy is not None:
-            env['BOT_POLICY'] = json.dumps({key: self.policy[key] for key in ('model', 'skills', 'tools')})
+            env['BOT_POLICY'] = json.dumps({key: value for key, value in self.policy.items() if key != 'avatar'})
+            if needs_catalog(self.policy):
+                if not self.catalog:
+                    raise RuntimeError('DeerFlow catalog unavailable')
+                self.catalog.admit(self.root, self.host_address, self.policy, env)
+        if self.generations:
+            generation = self.generations.issue_generation(self.root.name)
+            env['BOOT_PERMIT'] = json.dumps({**generation, 'nonce': env['BOOT_PERMIT']})
         place(self.root / '.permit', env['BOOT_PERMIT'])
         if edits := self._brokered(env):
             config = (PLUGIN / 'config.yaml').read_text()
@@ -193,22 +205,29 @@ class ProcessRuntime:
         with self._limit(120):
             self._sign_in()
         self.headers = {'x-boot': env['BOT_SESSION'], 'x-csrf-token': self.client.cookies['csrf_token']}
+        if self.generations:
+            applied = checked(self.client.get('/api/bot-unit/generation', headers=self.headers))
+            if applied != generation:
+                raise RuntimeError('Gateway did not verify the expected volume generation')
+            self.generations.confirm_generation(self.root.name, generation)
         if 'BOT_POLICY' in env:
             applied = checked(self.client.get('/api/bot-unit/policy', headers=self.headers))
             if applied != json.loads(env['BOT_POLICY']):
                 raise RuntimeError('Gateway did not load the requested Bot policy')
         self.control = {'x-csrf-token': self.client.cookies['csrf_token'],
                         'x-deerflow-internal-token': env['DEER_FLOW_INTERNAL_AUTH_TOKEN']}
+        with self._limit(30):
+            self._verify_sqlite()
+
+    def _verify_sqlite(self):
         self.sqlite = None
-        threading.Thread(target=self._read_sqlite, args=(self.client, self.headers), name=self.root.name + '-sqlite', daemon=True).start()
+        self._read_sqlite(self.client, self.headers)
+        required = {'application', 'checkpointer', 'store', 'sync-0'}
+        if not self.sqlite or not required.issubset(self.sqlite) or set(self.sqlite.values()) != {'wal/full'}:
+            raise RuntimeError(f'SQLite writers must report wal/full before dispatch; received {self.sqlite}')
 
     def _read_sqlite(self, client, headers):
-        """Record the level of the connections that write the unit database, as the unit reads it from them.
-
-        The unit config asks for FULL. DeerFlow checks that at every open when it knows the setting; an older one
-        ignores it. This only shows the result, so it runs beside the pump: a unit that answers slowly or not at all
-        holds nobody, and the stop of the unit ends the read.
-        """
+        """Record only a bounded, well-formed report from the current boot's writers."""
         try:
             with client.stream('GET', '/api/bot-unit/sqlite', headers=headers) as response:
                 levels = json.loads(b''.join(itertools.islice(response.iter_bytes(1024), 4))) if response.is_success else None
@@ -287,6 +306,8 @@ class ProcessRuntime:
     def pause(self):
         """Stop the unit. The lease stays when the stop is not confirmed."""
         self.sqlite = None
+        if self.catalog:
+            self.catalog.mcp.revoke(self.root)
         if self.sentinel:
             self.sentinel.revoke(self.root)  # first: this boot proposes no more writes, whatever the stop does
         try:
@@ -302,6 +323,8 @@ class ProcessRuntime:
                 self.client.close()
             self._gone()
         finally:
+            if self.catalog and self.policy and self.policy['model'].startswith('deerflow:'):
+                self.catalog.models.revoke(self.root)
             if proxy := model_proxy.shared():
                 proxy.revoke(self.root)  # after the exit, because the shutdown flush can still call the model
         if self.lease:
@@ -454,6 +477,7 @@ class CellRuntime(DockerRuntime):
         close_unit(self.root)  # raises when a cell or its network remains
 
 
+NATIVE_MODEL_CONFIG = (('    use: bot:OfflineModel', '    use: native_model:NativeModel'),)
 MODEL_CONFIG = (
     ("  - name: fixture\n    model: fixture\n    use: bot:OfflineModel\n", """  - name: default
     use: langchain_openai:ChatOpenAI

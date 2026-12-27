@@ -2,12 +2,15 @@
 import http.server
 import json
 import os
+import signal
 import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -18,6 +21,7 @@ import model_proxy
 import runtime
 import sentinel
 from control import Control
+from fake_provider import FakeProvider
 from fixtures import until
 from host import Host
 from runtime import ProcessRuntime
@@ -359,6 +363,61 @@ def service(tmp_path):
     service.close()
 
 
+def test_terminal_interrupt_finishes_current_turn(monkeypatch):
+    provider = FakeProvider()
+    provider.gate.clear()
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
+    monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    monkeypatch.delenv('BOT_DEERFLOW_ROOT', raising=False)
+    with tempfile.TemporaryDirectory(dir='/tmp') as state:
+        root = Path(state)
+        control = root / 'control.sock'
+        process = subprocess.Popen([sys.executable, host.__file__, '--root', state, 'serve'], start_new_session=True)
+        try:
+            until(control.exists)
+            host.request_host(str(control), ['register', 'heron', 'chat'])
+            host.request_host(str(control), ['send', 'chat', 'interrupt', 'hello'])
+            until(lambda: provider.seen, timeout=90)
+            os.killpg(process.pid, signal.SIGINT)
+            provider.gate.set()
+            assert process.wait(timeout=90) == 0
+            store = Control(root)
+            try:
+                assert store.receipt('heron', 1)['reply']
+            finally:
+                store.close()
+        finally:
+            provider.close()
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=90)
+
+
+def test_blocked_turn_recovery_preserves_order_and_rejects_stale_retry(service, monkeypatch):
+    worker = service.pumps['heron']
+
+    def fail(event):
+        service.store.record_import('heron', event['seq'], 'failed-run')
+        raise RuntimeError('failed run')
+
+    monkeypatch.setattr(worker, 'attempt', fail)
+    service.execute('web', 'chat', '1', 'first')
+    service.execute('web', 'chat', '2', 'second')
+    worker.join(4)
+    token = service.execute('status')[0]['retry_token']
+    for args in [('wrong', token), ('chat', 'stale')]:
+        with pytest.raises(ValueError):
+            service.execute('retry', 'heron', *args)
+    assert service.store.pending('heron')['run_id'] == 'failed-run'
+    assert service.execute('retry', 'heron', 'chat', token) == {'retrying': 'heron'}
+    with pytest.raises(ValueError):
+        service.execute('retry', 'heron', 'chat', token)
+    until(lambda: service.store.receipt('heron', 2)['reply'], timeout=4)
+    assert service.store.receipt('heron', 1)['attempt'] == 2
+    assert service.store.receipt('heron', 2)['attempt'] == 1
+
+
 def test_options_and_profile_changes(service):
     policy = {'avatar': 'panda', 'model': 'fixture', 'skills': ['translate'], 'tools': ['memory_search']}
     assert service.execute('options') == {'model': None, 'tools': ['read_file', 'write_file', 'memory_add',
@@ -384,6 +443,14 @@ def test_options_and_profile_changes(service):
     assert service.execute('status')[0]['policy'] == worker.runtime.policy
     assert service.execute('delete', 'heron', 'chat') == {'deleting': 'heron'}
     until(lambda: not service.execute('status'), timeout=5)
+
+
+def test_catalog_selections_require_operator_admission(service):
+    policy = {'avatar': 'bot', 'model': 'fixture', 'skills': [], 'tools': []}
+    for selection in ({'model': 'deerflow:custom'}, {'skills': ['skill:research']}, {'mcp': ['mcp_lookup']}):
+        with pytest.raises(ValueError, match='catalog unavailable'):
+            service.execute('update', 'heron', 'chat', 'Name', '', {**policy, **selection})
+    assert service.execute('personas', 'heron') == []
 
 
 def test_host_model_policy_survives_restart(tmp_path, monkeypatch):
@@ -445,6 +512,7 @@ def test_profile_reaches_only_its_own_boot_after_restart(tmp_path, monkeypatch):
 def test_a_consumer_that_ends_before_it_reads_the_job_is_replayed(tmp_path):
     class Early(host.Pump):
         def before_send(self, child, event):
+            assert os.getpgid(child.pid) != os.getpgrp()
             child.kill()
             child.wait()
 

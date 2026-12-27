@@ -1,7 +1,6 @@
 """S2: the level of four connections that write a unit database, read through the connections themselves.
 
-database.sqlite_synchronous is in DeerFlow since 86e042760 (PR #9710). An older snapshot ignores the key, and this
-drill then shows the levels that it leaves.
+The negative control removes sqlite_synchronous and must block before the first turn.
 """
 import argparse
 import os
@@ -37,7 +36,7 @@ def unset(backend):
     return Unset
 
 
-def boot(root, backend, bot):
+def boot(root, backend, bot, *, reject=False):
     """One turn that writes a Run, its events, checkpoints, a memory fact and a workspace file. The unit stays up."""
     service = Host(root, idle=.2, pump=DrillPump)
     service.backend = backend
@@ -48,6 +47,13 @@ def boot(root, backend, bot):
         worker.hold = True
         service.execute('send', 'chat', '1', 'remember cedar')
         until(lambda: service.store.receipt(bot, 1)['reply'] or worker.error, timeout=180)
+        if reject:
+            assert worker.error and 'SQLite writers must report wal/full' in worker.error, service.execute('status')
+            assert 'wal/normal' in worker.error, worker.error
+            assert service.store.pending(bot)['run_id'] is None
+            assert service.store.catalog()[0]['imported'] == 0
+            return worker.error
+        assert not worker.error, worker.error
         assert 'write_file: OK' in service.store.receipt(bot, 1)['reply'], service.execute('status')
         assert worker.draining.wait(60), service.execute('status')
         unit = worker.runtime
@@ -75,12 +81,8 @@ if __name__ == '__main__':
     print('sqlite_synchronous: full ->', levels)
     assert 'db/deerflow.db' in files
     print('SQLite files in the unit:', files)
-    if not (SOURCE / 'packages/harness/deerflow/persistence/sqlite_durability.py').exists():
-        assert (levels['application'], levels['sync-0']) == ('wal/normal', 'wal/normal'), levels
-        raise SystemExit('this DeerFlow has no sqlite_synchronous: the key is ignored, and FULL is not in effect')
     assert set(levels.values()) == {'wal/full'}, levels
 
-    control, _ = boot(root / 'unset', unset(backend), 'crane')
+    control = boot(root / 'unset', unset(backend), 'crane', reject=True)
     print('setting removed      ->', control)
-    assert (control['application'], control['sync-0']) == ('wal/normal', 'wal/normal'), control  # so the first answer came from the setting
     print('PASS')
