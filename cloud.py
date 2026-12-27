@@ -5,6 +5,8 @@ import re
 import subprocess
 import time
 
+import httpx
+
 from object_store import Snapshots
 from runtime import ProcessRuntime
 
@@ -89,16 +91,20 @@ class KubernetesRuntime(ProcessRuntime):
         self.metadata = {'name': self.name, 'labels': {'deerflow.io/unit': self.unit}}
         self.snapshots = Snapshots(cluster.bucket, f'bots/{self.unit}/', cluster.endpoint) if cluster.bucket else None
         self.owns_boot = False
+        self.pod_uid = None
+        self.reconnected_run = None
 
     def _get(self, resource):
         found = self.cluster.request(f'{self.base}/{resource}/{self.name}', missing=True)
         if found is not None and found['metadata'].get('labels', {}).get('deerflow.io/unit') != self.unit:
             raise RuntimeError(f'refusing foreign {resource} resource')
+        if resource == 'pods' and found and self.pod_uid and found['metadata'].get('uid') != self.pod_uid:
+            raise RuntimeError('Gateway Pod replaced')
         return found
 
     def _create(self, resource, kind, **fields):
         body = {'apiVersion': 'v1', 'kind': kind, 'metadata': self.metadata, **fields}
-        self.cluster.request(f'{self.base}/{resource}', 'POST', body)
+        return self.cluster.request(f'{self.base}/{resource}', 'POST', body)
 
     def _remove(self, resource, current=None):
         if current is None:
@@ -152,9 +158,11 @@ class KubernetesRuntime(ProcessRuntime):
             raise RuntimeError('Kubernetes units cannot reach the host model proxy')
         return ()
 
-    def _running(self):
+    def _running(self, *, allow_missing=False):
         pod = self._get('pods')
-        if not pod or pod.get('status', {}).get('phase') in ('Failed', 'Succeeded'):
+        if not pod and allow_missing:
+            return False
+        if not pod or pod['metadata'].get('deletionTimestamp') or pod.get('status', {}).get('phase') in ('Failed', 'Succeeded'):
             raise RuntimeError('Gateway Pod exited before the port-forward was ready')
         return pod.get('status', {}).get('phase') == 'Running'
 
@@ -168,7 +176,7 @@ class KubernetesRuntime(ProcessRuntime):
             credentials['BOT_POLICY'] = env['BOT_POLICY']
         self._create('secrets', 'Secret', immutable=True, stringData=credentials)
         self.owns_boot = True
-        self._create('pods', 'Pod', spec={
+        pod = self._create('pods', 'Pod', spec={
             'restartPolicy': 'Never', 'terminationGracePeriodSeconds': 60,
             'automountServiceAccountToken': False, 'enableServiceLinks': False,
             'securityContext': {'runAsNonRoot': True, 'runAsUser': 10001, 'runAsGroup': 10001,
@@ -188,10 +196,40 @@ class KubernetesRuntime(ProcessRuntime):
                         {'name': 'permit', 'secret': {'secretName': self.name, 'defaultMode': 0o440,
                                                       'items': [{'key': 'BOOT_PERMIT', 'path': 'BOOT_PERMIT'}]}}],
         })
+        self.pod_uid = pod['metadata']['uid']
+        self.forward_port = port
         wait_for(self._running)
+        return self._forward(log)
+
+    def _forward(self, log):
         return subprocess.Popen(['kubectl', '--context', self.cluster.context, '-n', self.cluster.namespace,
-                                 'port-forward', '--address=127.0.0.1', 'pod/' + self.name, f'{port}:8001'],
+                                 'port-forward', '--address=127.0.0.1', 'pod/' + self.name, f'{self.forward_port}:8001'],
                                 stdout=log, stderr=log, start_new_session=True)
+
+    def reconnect(self, run_id):
+        if not self.owns_boot or not self.pod_uid or not run_id or self.reconnected_run == run_id:
+            return False
+        self.cluster.verify_namespace()
+        if not self._running(allow_missing=True):
+            return False
+        self.reconnected_run = run_id
+        if self.child.poll() is None:
+            self.child.terminate()
+        self.child.wait(timeout=5)
+        with self.log.open('a') as log:
+            self.child = self._forward(log)
+        deadline = time.monotonic() + 10
+        while self.child.poll() is None and time.monotonic() < deadline:
+            try:
+                if httpx.get(self.url + '/health/ready', timeout=1, trust_env=False).is_success:
+                    self.cluster.verify_namespace()
+                    if self._running() and self.child.poll() is None:
+                        return True
+                    break
+            except httpx.TransportError:
+                pass
+            time.sleep(.1)
+        raise RuntimeError('Gateway port-forward recovery failed')
 
     def confirm_exit(self):
         super().confirm_exit()
@@ -203,6 +241,7 @@ class KubernetesRuntime(ProcessRuntime):
         self._remove('pods')
         self._remove('secrets')
         self.owns_boot = False
+        self.pod_uid = None
 
     def _gone(self):
         if self.owns_boot:

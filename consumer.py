@@ -30,15 +30,29 @@ def reply_text(messages):
     raise RuntimeError('missing Run-scoped response')
 
 
+def read_run(client, path, deadline):
+    try:
+        return checked(client.get(path))
+    except httpx.TransportError:
+        time.sleep(.1)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('Run read exceeded BOT_TURN_TIMEOUT') from None
+        return checked(client.get(path, timeout=min(remaining, 5)))
+
+
 def deliver(job, *, watchdog=False):
     budget = turn_timeout()
     event = job['event']
     with httpx.Client(base_url=job['url'], headers=job['headers'], cookies=job['cookies'],
                       timeout=60, trust_env=False) as client:
         run_id = event['run_id']
+        interrupted = False
         if not run_id:
-            run_id = checked(client.post('/api/bot-unit/admit', json=event))['run_id']
-        print(json.dumps({'run_id': run_id}), flush=True)
+            admission = checked(client.post('/api/bot-unit/admit', json=event))
+            run_id = admission['run_id']
+            interrupted = admission.get('status') == 'interrupted' and admission.get('stop_reason') is None
+        print(json.dumps({'run_id': run_id, 'interrupted': interrupted}), flush=True)
         if input() != 'imported':
             raise RuntimeError('control plane did not confirm import')
         path = f"/api/threads/{event['thread']}/runs/{run_id}"
@@ -46,12 +60,12 @@ def deliver(job, *, watchdog=False):
             signal.alarm(budget + 120)
         deadline = time.monotonic() + budget
         while time.monotonic() < deadline:
-            run = checked(client.get(path))
+            run = read_run(client, path, deadline)
             if run['run_id'] != run_id:
                 raise RuntimeError('unexpected Run')
             status = run['status']
             if status == 'success':
-                messages = checked(client.get(path + '/messages'))['data']
+                messages = read_run(client, path + '/messages', deadline)['data']
                 return {'status': status, 'reply': reply_text(messages)}
             if status not in ('pending', 'running'):
                 return {'status': status, 'stop_reason': run.get('stop_reason')}

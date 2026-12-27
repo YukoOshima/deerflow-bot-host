@@ -393,16 +393,25 @@ def test_mixed_model_content_reaches_receipts_without_retries(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize('graceful', [False, True])
-def test_shutdown_grace_preserves_unfinished_turn_for_restart(tmp_path, monkeypatch, graceful):
+@pytest.mark.parametrize('before_import', [False, True])
+def test_shutdown_grace_preserves_unfinished_turn_for_restart(tmp_path, monkeypatch, graceful, before_import):
     provider = FakeProvider()
     try:
-        exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful)
+        exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful, before_import)
     finally:
         provider.close()
 
 
-def exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful):
+def exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful, before_import):
     provider.gate.clear()
+    created = []
+
+    def hold_import(worker, child, event, run_id):
+        created.append(run_id)
+        child.wait(timeout=100)
+
+    if before_import:
+        monkeypatch.setattr(host.Pump, 'after_create', hold_import)
     monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
     monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
     monkeypatch.setenv('BOT_MODEL', 'model-a')
@@ -414,8 +423,10 @@ def exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful):
         service.execute('send', 'chat', 'one', 'first')
         service.execute('send', 'chat', 'two', 'second')
         until(lambda: provider.seen, timeout=90)
-        run_id = until(lambda: service.store.pending('heron')['run_id'])
+        run_id = until(lambda: created and created[0]) if before_import else until(lambda: service.store.pending('heron')['run_id'])
         worker = service.pumps['heron']
+        if before_import:
+            monkeypatch.setattr(host.Pump, 'after_create', lambda *args: None)
         if graceful:
             monkeypatch.setattr(worker.runtime, 'kill', lambda: None)
     finally:
@@ -428,8 +439,9 @@ def exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful):
     store = Control(tmp_path)
     try:
         pending = store.pending('heron')
-        assert (pending['seq'], pending['attempt'], pending['run_id'], pending['reply']) == (1, 1, run_id, None)
-        assert pending['shutdown_run'] == run_id
+        assert (pending['seq'], pending['attempt'], pending['reply']) == (1, 1, None)
+        assert pending['run_id'] == (None if before_import else run_id)
+        assert pending['shutdown_run'] == ('' if before_import else run_id)
         assert store.receipt('heron', 2)['run_id'] is None
     finally:
         store.close()
@@ -446,6 +458,7 @@ def exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful):
         until(lambda: resumed.store.receipt('heron', 2)['reply'] or resumed.pumps['heron'].error, timeout=90)
         assert not resumed.pumps['heron'].error
         assert outcomes == [('interrupted', None) if graceful else ('error', 'orphan_recovered')]
+        assert resumed.store.receipt('heron', 1)['run_personas'][0]['run_id'] == run_id
         first = resumed.store.receipt('heron', 1)
         assert first['reply'] and first['attempt'] == 2 and first['run_id'] != run_id
         assert first['shutdown_run'] is None and resumed.store.catalog()[0]['ack'] == 2
