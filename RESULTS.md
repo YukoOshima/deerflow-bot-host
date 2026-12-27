@@ -2,6 +2,8 @@
 
 ## Queue and stream recovery (2026-12-27)
 
+The shutdown regression now restarts a process Host twice in separate trials: after a hard process stop and after a graceful Gateway stop simulating the Pod path. In both trials, the first turn finished on attempt two, followed by the second on attempt one. The control tests reject retries for an unmarked interruption, a different Run, a changed attempt or an explicit cancellation reason. These trials do not test Kubernetes scheduling or storage detach.
+
 A separate process Gateway run with a loopback model held for 155 seconds stayed on attempt 1 with no acknowledgement at both 91 and 151 seconds. It completed at 155.19 seconds with one model request, one successful Run and tail = imported = ack = 1. Mixed string/text-block and string-only lists both saved the full reply on the first attempt. The shutdown test holds the provider, gives the host one second of grace, then reopens the ledger to verify the original Run ID, attempt and queue order. This checks durable state, not an exactly-once guarantee for external tool effects.
 
 The process Gateway and a loopback model fixture emitted 600 text chunks before completion. A late JavaScript SDK subscriber through the desk received a partial suffix while the model was still held open. Disconnecting the viewer and releasing the provider left all 600 chunks in the saved reply. The consumer tests separately use a simulated clock and structured blocks to verify a successful reply after 601 seconds through the SQLite receipt.

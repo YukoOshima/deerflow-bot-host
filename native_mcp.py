@@ -190,14 +190,18 @@ class MCP:
             threading.Thread(target=self.server.serve_forever, name='mcp-proxy', daemon=True).start()
 
     def options(self):
-        if not self.catalog:
-            return []
+        return self.snapshot()[0]
+
+    def snapshot(self):
+        if not self.catalog and self.incomplete:
+            return [], True
         try:
             current = servers(self.path)
         except MCP_ERRORS:
             raise ValueError('MCP catalog unavailable') from None
-        return [{key: tool[key] for key in ('id', 'label', 'server')} for tool in self.catalog.values()
-                if self.servers[tool['server']] == current.get(tool['server'])]
+        visible = [{key: tool[key] for key in ('id', 'label', 'server')} for tool in self.catalog.values()
+                   if self.servers[tool['server']] == current.get(tool['server'])]
+        return visible, self.incomplete or self.servers != current
 
     def admit(self, root, ids, address):
         self.revoke(root)

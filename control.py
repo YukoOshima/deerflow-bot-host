@@ -91,7 +91,7 @@ class Control:
                 CHECK(ack <= imported AND imported <= tail AND imported <= ack+1));
             CREATE TABLE IF NOT EXISTS mail(
                 bot TEXT, seq INTEGER, source TEXT, event_id TEXT, text TEXT, run_id TEXT UNIQUE,
-                reply TEXT, attempt INTEGER NOT NULL DEFAULT 1, admission_revision INTEGER,
+                reply TEXT, attempt INTEGER NOT NULL DEFAULT 1, admission_revision INTEGER, shutdown_run TEXT,
                 PRIMARY KEY(bot, seq), UNIQUE(bot, source, event_id));
             CREATE TABLE IF NOT EXISTS run_personas(
                 bot TEXT, seq INTEGER, attempt INTEGER, run_id TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -112,6 +112,8 @@ class Control:
             self.db.execute('ALTER TABLE mail ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0')
         if not any(row['name'] == 'admission_revision' for row in self.db.execute('PRAGMA table_info(mail)')):
             self.db.execute('ALTER TABLE mail ADD COLUMN admission_revision INTEGER')
+        if not any(row['name'] == 'shutdown_run' for row in self.db.execute('PRAGMA table_info(mail)')):
+            self.db.execute('ALTER TABLE mail ADD COLUMN shutdown_run TEXT')
         if not any(row['name'] == 'deleting' for row in self.db.execute('PRAGMA table_info(bots)')):
             self.db.execute('ALTER TABLE bots ADD COLUMN deleting INTEGER NOT NULL DEFAULT 0')
             self.db.execute('VACUUM')  # rows deleted before secure_delete was on are still in free pages
@@ -369,16 +371,27 @@ class Control:
                 raise ValueError('no matching blocked turn')
             if event['run_id']:
                 db.execute('INSERT INTO orphans VALUES(?,?,?,?)', (bot, event['seq'], event['attempt'], event['run_id']))
-            db.execute('UPDATE mail SET attempt=max(1,attempt)+1,run_id=NULL,admission_revision=NULL WHERE bot=? AND seq=?',
+            db.execute('UPDATE mail SET attempt=max(1,attempt)+1,run_id=NULL,admission_revision=NULL,shutdown_run=NULL WHERE bot=? AND seq=?',
                        (bot, event['seq']))
 
-    def retry_orphan(self, bot, seq, attempt, run_id, status, stop_reason):
-        if (status, stop_reason) != ('error', 'orphan_recovered'):
-            raise RuntimeError(f'Run {run_id} stopped: {status}/{stop_reason}; holding sequence {seq}')
+    def confirm_shutdown_run(self, bot, seq, attempt, run_id):
         with self.transaction() as db:
+            changed = db.execute('''UPDATE mail SET shutdown_run=run_id WHERE bot=? AND seq=? AND attempt=?
+                AND run_id=? AND reply IS NULL AND seq=(SELECT ack+1 FROM bots WHERE bot=? AND boot IS NULL AND NOT deleting)''',
+                                 (bot, seq, attempt, run_id, bot))
+            if changed.rowcount != 1:
+                raise ValueError('shutdown Run no longer matches the stopped queue head')
+
+    def retry_orphan(self, bot, seq, attempt, run_id, status, stop_reason):
+        with self.transaction() as db:
+            if (status, stop_reason) != ('error', 'orphan_recovered') and not (
+                    (status, stop_reason) == ('interrupted', None) and db.execute(
+                        'SELECT 1 FROM mail WHERE bot=? AND seq=? AND attempt=? AND run_id=? AND shutdown_run=run_id',
+                        (bot, seq, attempt, run_id)).fetchone()):
+                raise RuntimeError(f'Run {run_id} stopped: {status}/{stop_reason}; holding sequence {seq}')
             if attempt >= MAX_ATTEMPTS:
                 raise RuntimeError(f'sequence {seq} exhausted {attempt} attempts; last Run {run_id}')
-            changed = db.execute('''UPDATE mail SET attempt=?,run_id=NULL,admission_revision=NULL WHERE bot=? AND seq=?
+            changed = db.execute('''UPDATE mail SET attempt=?,run_id=NULL,admission_revision=NULL,shutdown_run=NULL WHERE bot=? AND seq=?
                 AND attempt=? AND run_id=? AND reply IS NULL
                 AND seq=(SELECT ack+1 FROM bots WHERE bot=?)''', (max(1, attempt)+1, bot, seq, attempt, run_id, bot))
             if changed.rowcount != 1:
@@ -398,7 +411,7 @@ class Control:
                 if row['reply'] is None:
                     if row['ack'] != seq-1:
                         return Delivery('rejected_before_send')
-                    db.execute('UPDATE mail SET reply=? WHERE bot=? AND seq=?', (reply, bot, seq))
+                    db.execute('UPDATE mail SET reply=?,shutdown_run=NULL WHERE bot=? AND seq=?', (reply, bot, seq))
                     db.execute('UPDATE bots SET ack=? WHERE bot=?', (seq, bot))
             return Delivery('accepted', f'local:{bot}:{seq}')
         except sqlite3.Error:

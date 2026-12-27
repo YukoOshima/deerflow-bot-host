@@ -195,6 +195,23 @@ def test_no_speculative_retry(store, status, reason):
     assert store.pending('heron')['attempt'] == 1 and store.catalog()[0]['ack'] == 0
 
 
+def test_shutdown_retry_requires_confirmed_stop_and_exact_attempt(store):
+    store.accept('room', 'a', 'first')
+    store.record_import('heron', 1, 'original')
+    store.begin_boot('heron')
+    with pytest.raises(ValueError):
+        store.confirm_shutdown_run('heron', 1, 1, 'original')
+    store.end_boot('heron')
+    store.confirm_shutdown_run('heron', 1, 1, 'original')
+    for attempt, run_id, reason in [(2, 'original', None), (1, 'different', None), (1, 'original', 'cancelled')]:
+        with pytest.raises(RuntimeError, match='holding'):
+            store.retry_orphan('heron', 1, attempt, run_id, 'interrupted', reason)
+    store.retry_orphan('heron', 1, 1, 'original', 'interrupted', None)
+    store.record_import('heron', 1, 'replacement', 2)
+    with pytest.raises(RuntimeError, match='holding'):
+        store.retry_orphan('heron', 1, 2, 'replacement', 'interrupted', None)
+
+
 def test_orphan_rotation_and_stale_results(tmp_path):
     store = Control(tmp_path)
     store.register('heron', 'room')

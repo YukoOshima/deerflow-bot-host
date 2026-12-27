@@ -83,8 +83,15 @@ def test_read_only_per_boot(tmp_path, upstream, monkeypatch):
         response = httpx.post(env['BOT_MCP_URL'] + '/invoke', headers={'Authorization': 'Bearer ' + env['BOT_MCP_KEY']},
                               json={'id': ids['other'], 'arguments': {}}, trust_env=False)
         assert response.status_code == 403
+        monkeypatch.setenv('BOT_MCP_HEADER_NOTE', 'rotated-value')
+        assert broker.snapshot() == ([], True)
+        with pytest.raises(ValueError, match='unavailable'):
+            broker.admit(tmp_path / 'other', [ids['lookup']], '127.0.0.1')
+        assert 'failed' in lookup.invoke({'query': 'rotated'})
+        monkeypatch.setenv('BOT_MCP_HEADER_NOTE', 'test-value')
+        assert broker.snapshot() == (options, False)
         monkeypatch.setenv('BOT_MCP_SERVERS', '')
-        assert not broker.options()
+        assert broker.snapshot() == ([], True)
         with pytest.raises(ValueError, match='unavailable'):
             broker.admit(tmp_path / 'other', [ids['lookup']], '127.0.0.1')
         assert 'failed' in lookup.invoke({'query': 'not approved'})
