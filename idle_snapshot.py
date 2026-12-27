@@ -1,0 +1,158 @@
+"""Publish an epoch snapshot after an idle stop, in a child process that the host can end at any time. See SNAPSHOTS.md."""
+import importlib.util
+import json
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from object_store import Snapshots
+from runtime import ROOT, DockerRuntime
+from unit_snapshot import publish_unit
+
+TIMEOUT = 1800
+POLL = .1
+END_GRACE = 10
+SETTLE = 5
+COMMITS = 3
+
+
+def configured(backend):
+    """The bucket and endpoint of idle snapshots, or None. Bad or unsupported settings must stop the host."""
+    choice = os.environ.get('BOT_SNAPSHOT_ON_IDLE', '')
+    if choice in ('', '0'):
+        return None
+    if choice != '1':
+        raise ValueError('BOT_SNAPSHOT_ON_IDLE must be 0 or 1')
+    if backend == 'kubernetes' or issubclass(backend, DockerRuntime):
+        raise ValueError('BOT_SNAPSHOT_ON_IDLE supports the process backend only')
+    bucket = os.environ.get('BOT_SNAPSHOT_BUCKET', '').strip()
+    if not bucket:
+        raise ValueError('BOT_SNAPSHOT_ON_IDLE requires BOT_SNAPSHOT_BUCKET')
+    endpoint = os.environ.get('BOT_SNAPSHOT_ENDPOINT') or None
+    Snapshots(bucket, 'bots/check/', endpoint)
+    if importlib.util.find_spec('boto3') is None:
+        raise ValueError('BOT_SNAPSHOT_ON_IDLE requires boto3; see requirements-storage.txt')
+    return bucket, endpoint
+
+
+def purge(binding):
+    """Remove every object of a deleted Bot. The second sweep finds a request that S3 finished after its publisher ended."""
+    storage = Snapshots(binding['bucket'], f'bots/{binding["unit"]}/', binding['endpoint'])
+    storage.purge()
+    time.sleep(SETTLE)
+    storage.purge()
+
+
+class IdleSnapshots:
+    def __init__(self, store, target):
+        self.store, self.target = store, target
+
+    def take(self, bot, unit, drained, cancelled):
+        """Try once to back up a unit that just stopped. Returns the state for `status`; the Bot sleeps in every case."""
+        try:
+            if drained not in (None, 'drained'):
+                return self._report(bot, 'skipped', f'drain ended with {drained}')
+            if reason := unit.unquiesced():
+                return self._report(bot, 'skipped', reason)
+            return self._back_up(bot, unit, cancelled)
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
+            return self._report(bot, 'failed', error)
+
+    def _back_up(self, bot, unit, cancelled):
+        plan = self.store.plan_snapshot(bot, *self.target)
+        if not plan:
+            return 'superseded'
+        manifest = self._publish(unit, plan, lambda: cancelled() or self.store.pending(bot) is not None)
+        if not manifest:
+            return 'interrupted'
+        for attempt in range(COMMITS):
+            if self.store.record_snapshot(bot, plan, manifest):
+                return 'stored'
+            following = self.store.plan_snapshot(bot, *self.target)
+            if not following or (following['unit'], following['epoch']) != (plan['unit'], plan['epoch']):
+                break
+            plan = following
+        return 'superseded'
+
+    @staticmethod
+    def _report(bot, state, reason):
+        """The reason can name files that the unit chose, so it goes to the host log and not into `status`."""
+        print(f'{bot}: snapshot {state}: {str(reason)[:500]!r}', flush=True)
+        return state
+
+    def _publish(self, unit, plan, cancelled):
+        """Return the manifest, or None when the publication was cancelled. No publisher is left in either case."""
+        unit.clear_scratch()
+        unit.scratch.mkdir(mode=0o700)
+        try:
+            job = {'root': str(unit.root), 'scratch': str(unit.scratch), 'unit': plan['unit'], 'epoch': plan['epoch'],
+                   'bucket': self.target[0], 'endpoint': self.target[1]}
+            child = subprocess.Popen([sys.executable, ROOT / 'idle_snapshot.py'], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, start_new_session=True, bufsize=0)
+            try:
+                return self._follow(child, job, cancelled)
+            finally:
+                self._end(child)
+        finally:
+            unit.clear_scratch()
+
+    @staticmethod
+    def _follow(child, job, cancelled):
+        child.stdin.write(json.dumps(job).encode() + b'\n')
+        deadline = time.monotonic() + TIMEOUT
+        while child.poll() is None:
+            if cancelled():
+                return None
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f'the publication exceeded {TIMEOUT} seconds')
+            time.sleep(POLL)
+        answer = child.stdout.read()
+        if child.returncode or not answer:
+            raise RuntimeError(f'the publisher ended with {child.returncode}')
+        result = json.loads(answer)
+        if 'error' in result:
+            raise RuntimeError(result['error'])
+        return result['manifest']
+
+    @staticmethod
+    def _end(child):
+        """End the publisher. One that ignores SIGTERM is killed; one that survives both keeps its locks and blocks the Bot."""
+        try:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=END_GRACE)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=END_GRACE)
+        finally:
+            child.stdin.close()
+            child.stdout.close()
+
+
+def follow_host():
+    """End this publisher when its host is gone. The host keeps the other end of stdin open and writes nothing more."""
+    os.read(0, 1)
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+def main():
+    for ending in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(ending, lambda number, frame: sys.exit(128 + number))
+    job = json.loads(sys.stdin.readline())
+    threading.Thread(target=follow_host, daemon=True).start()
+    snapshots = Snapshots(job['bucket'], f'bots/{job["unit"]}/', job['endpoint'])
+    try:
+        result = {'manifest': publish_unit(snapshots, Path(job['root']), job['unit'], job['epoch'], Path(job['scratch']))}
+    except (OSError, ValueError, RuntimeError) as error:
+        result = {'error': f'{type(error).__name__}: {error}'[:500]}
+    print(json.dumps(result), flush=True)
+
+
+if __name__ == '__main__':
+    main()
