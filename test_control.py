@@ -195,6 +195,23 @@ def test_no_speculative_retry(store, status, reason):
     assert store.pending('heron')['attempt'] == 1 and store.catalog()[0]['ack'] == 0
 
 
+@pytest.mark.parametrize('interrupted', [False, True])
+def test_shutdown_before_import_binds_only_an_already_interrupted_admission(store, interrupted):
+    store.accept('room', 'a', 'first')
+    with pytest.raises(ValueError):
+        store.confirm_shutdown_run('heron', 1, 1, None)
+    store.prepare_admission('heron', 1, 1)
+    store.confirm_shutdown_run('heron', 1, 1, None)
+    store.record_import('heron', 1, 'original', interrupted=interrupted)
+    store.record_import('heron', 1, 'original', interrupted=True)
+    if interrupted:
+        store.retry_orphan('heron', 1, 1, 'original', 'interrupted', None)
+        assert store.pending('heron')['attempt'] == 2
+    else:
+        with pytest.raises(RuntimeError, match='holding'):
+            store.retry_orphan('heron', 1, 1, 'original', 'interrupted', None)
+
+
 def test_shutdown_retry_requires_confirmed_stop_and_exact_attempt(store):
     store.accept('room', 'a', 'first')
     store.record_import('heron', 1, 'original')
