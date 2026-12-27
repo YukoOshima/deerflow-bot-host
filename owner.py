@@ -118,9 +118,11 @@ class Gateway:
             raise Unverified(str(error)) from None
         if not TOKEN.fullmatch(token):
             raise Unverified('the token file holds no personal access token')
-        status, _ = self._me({})
-        if status != 401:
+        status, answer = self._me({})
+        if status == 200:
             raise Unverified('the Gateway does not require authentication')
+        if status != 401:
+            raise Unverified(f'the Gateway check failed: {status or answer}')
         return self._account({'Authorization': 'Bearer ' + token})
 
 
