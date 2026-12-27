@@ -43,6 +43,14 @@ def test_projection_drops_hidden_content_tools_history_and_untrusted_fields():
                       encode('end', None)]
 
 
+@pytest.mark.parametrize('blocks', [['Hello world'], ['Hello ', {'type': 'text', 'text': 'world'}],
+                                    ['Hello', {'type': 'thinking', 'text': 'private'}, ' ',
+                                     {'type': 'output_text', 'text': 'world'}]])
+def test_stream_preserves_string_items_in_order(blocks):
+    actual = feed(encode('metadata', IDENTITY), encode('messages', [{**CHUNK, 'content': blocks}, CONTEXT]))
+    assert actual[1:] == [encode('messages', [{'type': 'AIMessageChunk', 'id': 'run-1-0', 'content': 'Hello world'}, {}])]
+
+
 def test_late_join_projects_only_visible_suffix_after_metadata_eviction():
     def replay(index, **fields):
         frame = encode('messages', [{**CHUNK, **fields}, CONTEXT])

@@ -95,12 +95,38 @@ def test_read_only_per_boot(tmp_path, upstream, monkeypatch):
         broker.revoke(tmp_path)
         assert 'failed' in lookup.invoke({'query': 'stale'})
         assert calls == ['hello']
+        config = tmp_path / 'extensions_config.json'
+        original = config.read_text()
+        config.write_text('{')
+        with pytest.raises(ValueError, match='catalog unavailable'):
+            broker.options()
+        with pytest.raises(ValueError, match='catalog unavailable'):
+            broker.admit(tmp_path, [ids['lookup']], '127.0.0.1')
+        config.write_text(original)
+        assert broker.options() == options
+
+
+def test_mcp_discovery_outage_is_not_an_empty_catalog(tmp_path, monkeypatch):
+    monkeypatch.setenv('BOT_MCP_SERVERS', 'notes')
+    with closing(MCP(tmp_path)) as broker:
+        assert broker.incomplete and not broker.options()
+
+    async def offline(server):
+        raise OSError('offline')
+
+    monkeypatch.setattr('native_mcp.discover', offline)
+    config = {'notes': {'type': 'http', 'url': 'https://example.org'}}
+    (tmp_path / 'extensions_config.json').write_text(json.dumps({'mcpServers': config}))
+    with closing(MCP(tmp_path)) as broker:
+        assert broker.incomplete and not broker.options()
+        with pytest.raises(ValueError, match='unavailable'):
+            broker.admit(tmp_path, ['unknown'], '127.0.0.1')
 
 
 def test_mcp_never_runs_stdio_or_assumes_personal_auth(tmp_path, monkeypatch):
     monkeypatch.delenv('BOT_MCP_SERVERS', raising=False)
     with closing(MCP(tmp_path)) as broker:
-        assert not broker.options()
+        assert not broker.incomplete and not broker.options()
     monkeypatch.setenv('BOT_MCP_SERVERS', 'cmd, inactive, personal')
     config = {'cmd': {'type': 'stdio', 'command': 'not-an-executable'},
               'inactive': {'type': 'http', 'enabled': False}, 'personal': {'type': 'sse', 'user_auth': {}},
