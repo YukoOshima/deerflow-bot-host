@@ -9,7 +9,7 @@ def frames(response):
     """Parse the Gateway's one-data-line format, never buffering oversized state snapshots."""
     line = bytearray()
     overflow = False
-    event = data = None
+    event = data = cursor = None
     for chunk in response.iter_bytes():
         pieces = chunk.split(b'\n')
         for index, piece in enumerate(pieces):
@@ -24,8 +24,8 @@ def frames(response):
                     raise ValueError('oversize stream frame')
             elif line in (b'', b'\r'):
                 if event:
-                    yield event, data
-                event = data = None
+                    yield event, data, cursor
+                event = data = cursor = None
             elif line.startswith(b'event: '):
                 if event is not None:
                     raise ValueError('duplicate event field')
@@ -34,8 +34,12 @@ def frames(response):
                 if data is not None:
                     raise ValueError('duplicate data field')
                 data = bytes(line[6:])
+            elif line.startswith(b'id: '):
+                if cursor is not None:
+                    raise ValueError('duplicate event id')
+                cursor = bytes(line[4:]).rstrip(b'\r')
             elif line.startswith(b': heartbeat'):
-                yield b'heartbeat', None
+                yield b'heartbeat', None, None
             line.clear()
             overflow = False
 
@@ -68,7 +72,7 @@ def visible(payload):
     content = message.get('content')
     if isinstance(content, list):
         content = ''.join(block['text'] for block in content if isinstance(block, dict)
-                          and block.get('type') == 'text' and not hidden(block) and isinstance(block.get('text'), str))
+                          and block.get('type') in ('text', 'output_text') and not hidden(block) and isinstance(block.get('text'), str))
     if isinstance(content, str) and content:
         return message['id'], message['type'], content
 
@@ -82,13 +86,13 @@ def follow(client, thread, run_id):
     if not all(re.fullmatch('[a-zA-Z0-9_-]{1,128}', value) for value in (thread, run_id)):
         raise ValueError('invalid stream identity')
     identity = {'thread_id': thread, 'run_id': run_id}
-    bound = False
+    bound = partial = False
     messages = {}
     with client.stream('GET', f'/api/threads/{thread}/runs/{run_id}/stream', follow_redirects=False) as response:
         response.raise_for_status()
         if response.headers.get('content-type', '').split(';')[0] != 'text/event-stream':
             raise ValueError('not a Run stream')
-        for event, data in frames(response):
+        for event, data, cursor in frames(response):
             if event == b'heartbeat':
                 yield b': heartbeat\n\n'
                 continue
@@ -97,6 +101,8 @@ def follow(client, thread, run_id):
                 return
             if event in (b'gap', b'error'):
                 return
+            if event == b'metadata' and data is None:
+                raise ValueError('missing Run metadata')
             if data is None:
                 continue
             try:
@@ -108,11 +114,16 @@ def follow(client, thread, run_id):
                     raise ValueError('mismatched Run stream')
                 bound = True
                 yield encode('metadata', identity)
-            elif bound and (part := visible(payload)):
+            elif part := visible(payload):
+                if not bound:
+                    if not cursor or not re.fullmatch(rb'[0-9]+-[1-9][0-9]*', cursor):
+                        continue
+                    partial = bound = True
+                    yield encode('metadata', {**identity, 'partial': True})
                 source_id, kind, text = part
                 if source_id in messages and kind == 'ai':
                     continue
                 if len(messages) >= 256 and source_id not in messages:
                     raise ValueError('too many model messages')
                 local_id = messages.setdefault(source_id, f'{run_id}-{len(messages)}')
-                yield encode('messages', [{'type': 'AIMessageChunk', 'id': local_id, 'content': text}, {}])
+                yield encode('messages', [{'type': 'AIMessageChunk', 'id': local_id, 'content': text}, {'partial': True} if partial else {}])

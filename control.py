@@ -91,7 +91,7 @@ class Control:
                 CHECK(ack <= imported AND imported <= tail AND imported <= ack+1));
             CREATE TABLE IF NOT EXISTS mail(
                 bot TEXT, seq INTEGER, source TEXT, event_id TEXT, text TEXT, run_id TEXT UNIQUE,
-                reply TEXT, attempt INTEGER NOT NULL DEFAULT 1,
+                reply TEXT, attempt INTEGER NOT NULL DEFAULT 1, admission_revision INTEGER,
                 PRIMARY KEY(bot, seq), UNIQUE(bot, source, event_id));
             CREATE TABLE IF NOT EXISTS run_personas(
                 bot TEXT, seq INTEGER, attempt INTEGER, run_id TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -110,6 +110,8 @@ class Control:
         ''')
         if not any(row['name'] == 'attempt' for row in self.db.execute('PRAGMA table_info(mail)')):
             self.db.execute('ALTER TABLE mail ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0')
+        if not any(row['name'] == 'admission_revision' for row in self.db.execute('PRAGMA table_info(mail)')):
+            self.db.execute('ALTER TABLE mail ADD COLUMN admission_revision INTEGER')
         if not any(row['name'] == 'deleting' for row in self.db.execute('PRAGMA table_info(bots)')):
             self.db.execute('ALTER TABLE bots ADD COLUMN deleting INTEGER NOT NULL DEFAULT 0')
             self.db.execute('VACUUM')  # rows deleted before secure_delete was on are still in free pages
@@ -335,12 +337,22 @@ class Control:
                 'SELECT attempt,run_id,revision FROM run_personas WHERE bot=? AND seq=? ORDER BY attempt', (bot, seq))]
             return receipt
 
+    def prepare_admission(self, bot, seq, attempt):
+        with self.transaction() as db:
+            revision = db.execute('SELECT coalesce(max(revision),0) FROM personas WHERE bot=?', (bot,)).fetchone()[0]
+            changed = db.execute('''UPDATE mail SET admission_revision=? WHERE bot=? AND seq=? AND attempt=?
+                AND run_id IS NULL AND (admission_revision IS NULL OR admission_revision=?)
+                AND seq=(SELECT ack+1 FROM bots WHERE bot=? AND NOT deleting)''',
+                                 (revision, bot, seq, attempt, revision, bot))
+            if changed.rowcount != 1:
+                raise ValueError('stale admission or persona changed before import; reconcile before retry')
+
     def record_import(self, bot, seq, run_id, attempt=1):
         with self.transaction() as db:
             updated = db.execute('UPDATE bots SET imported=? WHERE bot=? AND ack=? AND tail>=? AND NOT deleting',
                                  (seq, bot, seq-1, seq))
             db.execute('''INSERT INTO run_personas SELECT bot,seq,attempt,?,
-                          coalesce((SELECT max(revision) FROM personas WHERE bot=mail.bot),0)
+                          coalesce(admission_revision,(SELECT max(revision) FROM personas WHERE bot=mail.bot),0)
                           FROM mail WHERE bot=? AND seq=? AND attempt=? AND run_id IS NULL''', (run_id, bot, seq, attempt))
             match = db.execute('''UPDATE mail SET run_id=? WHERE bot=? AND seq=? AND attempt=?
                 AND (run_id IS NULL OR run_id=?) AND NOT EXISTS(SELECT 1 FROM orphans WHERE run_id=?)''',
@@ -357,7 +369,8 @@ class Control:
                 raise ValueError('no matching blocked turn')
             if event['run_id']:
                 db.execute('INSERT INTO orphans VALUES(?,?,?,?)', (bot, event['seq'], event['attempt'], event['run_id']))
-            db.execute('UPDATE mail SET attempt=max(1,attempt)+1,run_id=NULL WHERE bot=? AND seq=?', (bot, event['seq']))
+            db.execute('UPDATE mail SET attempt=max(1,attempt)+1,run_id=NULL,admission_revision=NULL WHERE bot=? AND seq=?',
+                       (bot, event['seq']))
 
     def retry_orphan(self, bot, seq, attempt, run_id, status, stop_reason):
         if (status, stop_reason) != ('error', 'orphan_recovered'):
@@ -365,7 +378,7 @@ class Control:
         with self.transaction() as db:
             if attempt >= MAX_ATTEMPTS:
                 raise RuntimeError(f'sequence {seq} exhausted {attempt} attempts; last Run {run_id}')
-            changed = db.execute('''UPDATE mail SET attempt=?,run_id=NULL WHERE bot=? AND seq=?
+            changed = db.execute('''UPDATE mail SET attempt=?,run_id=NULL,admission_revision=NULL WHERE bot=? AND seq=?
                 AND attempt=? AND run_id=? AND reply IS NULL
                 AND seq=(SELECT ack+1 FROM bots WHERE bot=?)''', (max(1, attempt)+1, bot, seq, attempt, run_id, bot))
             if changed.rowcount != 1:
@@ -374,13 +387,13 @@ class Control:
 
     def send_once(self, bot, seq, route, reply, *, run_id, status):
         """The local outbound provider is the receipt row itself; no network retries."""
-        if status != 'success':
+        if status != 'success' or not isinstance(reply, str) or not reply.strip():
             return Delivery('rejected_before_send')
         try:
             with self.transaction() as db:
                 row = db.execute('''SELECT reply,ack FROM bots JOIN mail USING(bot)
                     WHERE bot=? AND seq=? AND route=? AND run_id=? AND NOT deleting''', (bot, seq, route, run_id)).fetchone()
-                if not row or not reply or row['reply'] not in (None, reply):
+                if not row or row['reply'] not in (None, reply):
                     return Delivery('rejected_before_send')
                 if row['reply'] is None:
                     if row['ack'] != seq-1:

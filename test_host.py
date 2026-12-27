@@ -363,6 +363,13 @@ def service(tmp_path):
     service.close()
 
 
+def test_invalid_turn_budget_rejected_before_opening_store(tmp_path, monkeypatch):
+    monkeypatch.setenv('BOT_TURN_TIMEOUT', '90')
+    with pytest.raises(ValueError, match='BOT_TURN_TIMEOUT'):
+        Host(tmp_path)
+    assert not (tmp_path / 'control.db').exists()
+
+
 def test_terminal_interrupt_finishes_current_turn(monkeypatch):
     provider = FakeProvider()
     provider.gate.clear()
@@ -561,6 +568,17 @@ def test_a_failed_drain_does_not_block_the_next_message(service):
         service.execute('send', 'chat', str(seq), 'hi')
         until(lambda seq=seq: pump.phase == 'stopped' and service.store.catalog()[0]['ack'] == seq, timeout=5)
     assert pump.drained == 'failed: ConnectError' and pump.runtime.boots == 2 and pump.is_alive()
+
+
+def test_idle_stop_recovers_after_confirmed_second_pause(service):
+    pump = service.pumps['heron']
+    pump.runtime.fail_pause = 1
+    service.execute('send', 'chat', '1', 'hi')
+    until(lambda: pump.phase == 'stopped' and service.store.catalog()[0]['ack'] == 1, timeout=5)
+    assert pump.is_alive() and pump.error is None
+    service.execute('send', 'chat', '2', 'next')
+    until(lambda: service.store.receipt('heron', 2)['reply'] == 'ok', timeout=5)
+    assert pump.runtime.boots == 2
 
 
 def test_a_failed_cleanup_is_reported_and_delete_continues(service):
