@@ -23,6 +23,7 @@ import cloud_acceptance
 import cloud_recovery
 import cloud_restore
 import cloud_snapshot
+import unit_maintenance
 import unit_snapshot
 from cloud_journal import (
     NEVER_SCHEDULED,
@@ -2045,6 +2046,207 @@ def test_the_archive_check_unpacks_nothing_but_the_database(tmp_path, monkeypatc
         monkeypatch.setattr(unit_snapshot, '_create', created)
         unit_snapshot.check_archive(archive, unit, 1, tmp_path)
     assert [call.args[0].name for call in created.call_args_list] == ['deerflow.db']
+
+
+class RestorePod:
+    """The restore mode of the maintenance program as a local process, with only the files that Dockerfile.cloud copies."""
+
+    TOKEN, UNIT, EPOCH = 'restore-token', 'a1' * 16, 3
+
+    def __init__(self, root):
+        source = Path(cloud_snapshot.__file__).parent
+        self.program = root / 'maintenance'
+        self.program.mkdir()
+        copied = next(line for line in (source / 'Dockerfile.cloud').read_text().splitlines() if line.endswith(' /maintenance/'))
+        for name in copied.split()[1:-1]:
+            shutil.copy(source / name, self.program)
+        origin = MaintenanceNode(Mock(), root)
+        origin.fill(self.UNIT, self.EPOCH)
+        with unit_snapshot.archived_unit(origin.volume, self.UNIT, self.EPOCH, origin.scratch) as archive:
+            self.archive = archive.read_bytes()
+        self.volume, self.scratch, self.permit, self.log = root / 'replacement', root / 'restore-scratch', root / 'RESTORE', root / 'restore.log'
+        (self.volume / 'lost+found').mkdir(parents=True)
+        self.scratch.mkdir()
+        self.job = {'mode': 'restore', 'unit': self.UNIT, 'epoch': self.EPOCH, 'token': self.TOKEN,
+                    'size': len(self.archive), 'sha256': hashlib.sha256(self.archive).hexdigest()}
+        self.process = None
+
+    def start(self, *mode, **changes):
+        self.permit.write_text(json.dumps({name: value for name, value in {**self.job, **changes}.items() if value is not None}))
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            self.port = probe.getsockname()[1]
+        with self.log.open('a') as output:
+            self.process = subprocess.Popen([sys.executable, '-E', '-s', self.program / 'unit_maintenance.py', *(mode or ('restore',)),
+                                             self.volume, self.scratch, self.permit, str(self.port)],
+                                            env={'PATH': os.environ['PATH']}, stdout=output, stderr=output)
+
+    def request(self, method, path, token=TOKEN, **options):
+        headers = {'Authorization': f'Bearer {token}', **options.pop('headers', {})}
+        return httpx.request(method, f'http://127.0.0.1:{self.port}{path}', headers=headers, trust_env=False, timeout=10, **options)
+
+    def reaches(self, *states):
+        seen = {}
+
+        def reached():
+            assert self.process.poll() is None, self.log.read_text()
+            try:
+                seen.update(self.request('GET', '/status').json())
+            except httpx.TransportError:
+                return False
+            return seen['state'] in states
+
+        until(reached)
+        return seen
+
+    def upload(self, content=None):
+        return self.request('PUT', '/archive', content=self.archive if content is None else content).status_code
+
+    def partial(self, size):
+        """An upload that announces the whole archive and stops after `size` bytes, with the connection still open."""
+        connection = socket.create_connection(('127.0.0.1', self.port), timeout=10)
+        connection.sendall(f'PUT /archive HTTP/1.1\r\nHost: pod\r\nAuthorization: Bearer {self.TOKEN}\r\n'
+                           f'Content-Length: {len(self.archive)}\r\n\r\n'.encode() + self.archive[:size])
+        return connection
+
+    def end(self, number=signal.SIGTERM):
+        if self.process.poll() is None:
+            self.process.send_signal(number)
+        return self.process.wait(timeout=20)
+
+    def files(self):
+        return {path.relative_to(self.volume).as_posix(): path.read_bytes() if path.is_file() else None for path in self.volume.rglob('*')}
+
+
+@pytest.fixture
+def pod(tmp_path):
+    pod = RestorePod(tmp_path)
+    try:
+        yield pod
+    finally:
+        if pod.process:
+            pod.end(signal.SIGKILL)
+
+
+def test_a_restore_pod_installs_one_archive_and_reports_it_only_when_it_is_complete(pod):
+    pod.start()
+    assert pod.reaches('waiting') == {'state': 'waiting', 'failures': 0} and pod.files() == {'lost+found': None}
+    assert pod.upload() == 200
+    result = {name: pod.job[name] for name in ('unit', 'epoch', 'size', 'sha256')}
+    assert pod.reaches('restored', 'refused') == {'state': 'restored', **result}
+    assert json.loads((pod.volume / '.generation').read_text()) == {'unit': pod.UNIT, 'issued': pod.EPOCH}
+    assert pod.upload() == 409 and pod.request('GET', '/archive').status_code == 404
+    with (pod.volume / '.writer').open('a') as writer, pytest.raises(BlockingIOError):
+        fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert pod.end() == 128 + signal.SIGTERM and not list(pod.scratch.iterdir())
+    assert (pod.volume / 'home/users/owner/memory.json').read_text() == '{"note": "cedar"}'
+    assert not (pod.volume / 'home/.jwt_secret').exists() and pod.TOKEN not in pod.log.read_text()
+    with unit_snapshot.archived_unit(pod.volume, pod.UNIT, pod.EPOCH, pod.scratch) as again:
+        assert again.read_bytes() == pod.archive
+    before = pod.files()
+    pod.start()
+    assert 'not fresh' in pod.reaches('refused', 'waiting')['error'] and pod.upload() == 409 and pod.files() == before
+
+
+def test_an_upload_needs_the_token_and_the_exact_length(pod):
+    pod.start()
+    pod.reaches('waiting')
+    assert pod.request('GET', '/status', token='wrong').status_code == 401
+    assert pod.request('PUT', '/archive', token='wrong', content=pod.archive).status_code == 401
+    assert pod.request('PUT', '/other', content=pod.archive).status_code == 404
+    assert pod.upload(pod.archive[:-1]) == pod.upload(pod.archive + b'x') == pod.upload(b'') == 400
+    assert pod.request('PUT', '/archive', content=iter([pod.archive])).status_code == 400
+    assert pod.reaches('waiting')['failures'] == 0 and pod.files() == {'lost+found': None}
+
+
+def test_interrupted_and_damaged_uploads_are_repeated_without_a_trace(pod):
+    pod.start()
+    pod.reaches('waiting')
+    with pod.partial(len(pod.archive) // 2):
+        pod.reaches('receiving')
+        assert pod.upload() == 409
+    until(lambda: pod.reaches('waiting')['failures'] == 1)
+    assert pod.upload(pod.archive[:-1] + b'x') == 422
+    assert pod.reaches('waiting')['failures'] == 2 and pod.files() == {'lost+found': None}
+    assert pod.upload() == 200 and pod.reaches('restored', 'refused')['state'] == 'restored'
+
+
+def test_uploads_that_never_arrive_intact_end_the_job(pod):
+    pod.start()
+    pod.reaches('waiting')
+    assert [pod.upload(bytes(len(pod.archive))) for _ in range(3)] == [422] * 3
+    assert 'did not arrive intact in 3 transfers' in pod.reaches('refused')['error']
+    assert pod.upload() == 409 and pod.files() == {'lost+found': None} and not list(pod.scratch.iterdir())
+
+
+def test_the_snapshot_mode_takes_no_upload(pod):
+    with unit_maintenance.Offer(0, pod.TOKEN) as offer:
+        pod.port = offer.server_address[1]
+        threading.Thread(target=offer.serve_forever).start()
+        try:
+            assert pod.upload() == 501 and pod.request('GET', '/status').json() == {'state': 'building'}
+        finally:
+            offer.shutdown()
+
+
+def test_an_upload_that_stalls_makes_room_for_the_next_one(pod, monkeypatch):
+    monkeypatch.setattr(unit_maintenance.Upload, 'timeout', .3)
+    spool = pod.scratch / 'snapshot.tar'
+    with unit_maintenance.Intake(0, pod.TOKEN) as intake:
+        pod.port = intake.server_address[1]
+        serving = threading.Thread(target=intake.serve_forever)
+        collecting = threading.Thread(target=intake.collect, args=(spool, len(pod.archive), pod.job['sha256']))
+        serving.start()
+        collecting.start()
+        try:
+            until(lambda: intake.report['state'] == 'waiting')
+            with pod.partial(100):
+                until(lambda: intake.report == {'state': 'waiting', 'failures': 1})
+                assert collecting.is_alive() and pod.upload() == 200
+            collecting.join(timeout=10)
+            assert not collecting.is_alive() and spool.read_bytes() == pod.archive and spool.stat().st_mode & 0o777 == 0o600
+        finally:
+            intake.ended.set()
+            intake.shutdown()
+
+
+@pytest.mark.parametrize('number', [signal.SIGTERM, signal.SIGKILL])
+def test_a_pod_that_ends_during_the_upload_leaves_the_volume_fresh(pod, number):
+    pod.start()
+    pod.reaches('waiting')
+    with pod.partial(len(pod.archive) - 1):
+        pod.reaches('receiving')
+        pod.end(number)
+    assert pod.files() == {'lost+found': None}
+    assert number == signal.SIGKILL or not list(pod.scratch.iterdir())
+    pod.start()
+    pod.reaches('waiting')
+    assert pod.upload() == 200 and pod.reaches('restored', 'refused')['state'] == 'restored'
+
+
+@pytest.mark.parametrize('changes', [
+    {'mode': None}, {'mode': 'snapshot'}, {'extra': 1}, {'unit': 'heron'}, {'epoch': 0}, {'epoch': True}, {'epoch': 2 ** 63},
+    {'size': 0}, {'size': '10'}, {'size': 5 * 1024 ** 3 + 1}, {'sha256': 'A' * 64}, {'sha256': None}])
+def test_an_unclear_restore_job_is_refused(pod, changes):
+    pod.start(**changes)
+    assert 'the job' in pod.reaches('refused', 'waiting')['error'] and pod.upload() == 409 and pod.files() == {'lost+found': None}
+
+
+@pytest.mark.parametrize('changes', [{'epoch': 4}, {'unit': 'b2' * 16}])
+def test_an_archive_of_another_identity_leaves_the_volume_fresh(pod, changes):
+    pod.start(**changes)
+    pod.reaches('waiting')
+    assert pod.upload() == 200
+    assert 'another unit or epoch' in pod.reaches('refused', 'restored')['error'] and pod.files() == {'lost+found': None}
+
+
+def test_the_two_modes_never_take_the_job_of_the_other(pod):
+    with pytest.raises(SnapshotRefused, match='not a snapshot'):
+        unit_maintenance.snapshot(pod.volume, pod.scratch, pod.job, Mock())
+    with pytest.raises(SnapshotRefused, match='not a restore'):
+        unit_maintenance.restore(pod.volume, pod.scratch, {'unit': pod.UNIT, 'epoch': pod.EPOCH, 'token': pod.TOKEN}, Mock())
+    pod.start('unknown')
+    assert pod.process.wait(timeout=20) == 1 and pod.files() == {'lost+found': None}
 
 
 @pytest.fixture
