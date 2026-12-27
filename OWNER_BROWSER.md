@@ -59,7 +59,10 @@ Each check of absence follows a check that the same data was visible before, or 
 
 - **Pause reason during an outage (fixed after the run on `42b57ca`).** That build reported "the Gateway does not require authentication" even when the Gateway was offline. The host now reports a failed check for outages and still pauses the Bot. See [Owner mode](OWNER.md) for the possible reasons.
 
-## Findings outside this repository
+## Signed-in browser result
 
-- **The login page crashes for a suspended account.** Open `/login` with the session cookie of a disabled account: the server fails with "Element type is invalid … undefined", and the browser shows "This page couldn't load". The probable cause, from reading the code: `frontend/src/app/(auth)/layout.tsx` is a server component and renders `<AuthDisabledContext.Provider>`, but the context comes from a `"use client"` module, so `.Provider` is `undefined` there. A page that is open during the suspension crashes too, when its next session check sends it to `/login`. No Bot data is shown, but nobody can sign in with this browser profile until its cookies are deleted. This code is older than owner mode. `main` has the same source, but was not run. **The drill fails on this** until it is fixed. It then deletes the cookies, notes it in `workaround`, and continues.
-- **Settings open for the next user.** Sign out from the Settings dialog, then sign in again in the same tab: the dialog is open again and covers the page. No data of the earlier user is in it. The drill closes it and counts it in `settings_dialog_reopened`.
+All 34 checks passed with DeerFlow `afb20b462` and Bot Host `f3c0c12`. The [recorded run](evidence/owner_browser.json) used clean source snapshots and found no drift during the build or run.
+
+- With the suspended account's session still present, the login page explained the suspension and B signed in without clearing cookies. The earlier HTTP 500 on DeerFlow `e1a2f5d92` came from rendering a client context's provider directly in a server layout. The layout now renders a named client component.
+- Signing out from Settings no longer carried an open dialog into the next account. Both `settings_dialog_reopened` and `page_errors` were empty.
+- During the outage the host paused B's Bot and reported `the Gateway check failed: ConnectError`. After recovery, the tab showed B's data only.
