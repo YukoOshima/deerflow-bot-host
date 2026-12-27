@@ -351,10 +351,10 @@ def test_the_interrupted_run_survives_until_its_stop_is_confirmed(service, class
     assert imported.wait(5)
     unit.stubborn = 1 + failures
     classic.disabled.add(ALICE)
-    for _ in range(failures):
+    for failure in range(failures):
         until(lambda: not service.pumps['heron'].is_alive(), timeout=5)
         row = service.execute('status')[0]
-        assert row['phase'] == 'blocked' and service.store.pending('heron')['shutdown_run'] is None
+        assert row['phase'] == 'blocked' and service.store.pending('heron')['shutdown_run'] is None, failure
         service.execute('confirm-stop', 'heron', row['stop_token'])
     replacement = service.pumps['heron']
     until(lambda: replacement.held, timeout=5)
