@@ -522,6 +522,22 @@ def test_blocked_turn_recovery_preserves_order_and_rejects_stale_retry(service, 
     assert service.store.receipt('heron', 2)['attempt'] == 1
 
 
+def test_a_local_backend_offers_no_cloud_retry(service, monkeypatch):
+    worker = service.pumps['heron']
+
+    def refuse():
+        raise RuntimeError('refused')
+
+    monkeypatch.setattr(worker.runtime, 'provision', refuse)
+    service.execute('send', 'chat', '1', 'hi')
+    worker.join(5)
+    row, = service.execute('status')
+    assert row['phase'] == 'blocked' and row['error'] == 'refused' and not {'cloud_boot', 'cloud_retry_token'} & set(row)
+    with pytest.raises(ValueError, match='no matching refused cloud provisioning'):
+        service.execute('cloud-retry', 'heron', worker.provision_token)
+    assert service.pumps['heron'] is worker
+
+
 def test_options_and_profile_changes(service):
     policy = {'avatar': 'panda', 'model': 'fixture', 'skills': ['translate'], 'tools': ['memory_search']}
     assert service.execute('options') == {'model': None, 'tools': ['read_file', 'write_file', 'memory_add',

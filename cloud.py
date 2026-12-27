@@ -146,6 +146,20 @@ class KubernetesRuntime(ProcessRuntime):
         self.reconnected_run = None
         self.journal = BootJournal(self._beside('.boot'), self.unit, lambda: self.volume)
 
+    def boot_summary(self):
+        """The recorded boot for the operator, from the host disk only. None: no boot is open.
+
+        A record that does not pass the checks is untrusted, so neither its content nor its path is repeated.
+        """
+        try:
+            record = self.journal.read()
+        except (WriterFence, RecursionError):
+            return {'state': 'invalid'}
+        if not record:
+            return None
+        state = 'stopped' if record['stopped'] else 'writer may run' if record['requested'] else 'not requested'
+        return {'state': state, **{key: record[key] for key in ('boot', 'pod', 'node', 'stopped')}}
+
     def _get(self, resource):
         """This unit's resource, or None when the API server has none. Callers rely on the shape checked here."""
         found = self.cluster.request(f'{self.base}/{resource}/{self.name}', missing=True)
