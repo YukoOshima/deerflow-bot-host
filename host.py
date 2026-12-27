@@ -18,6 +18,7 @@ import httpx
 
 import cells
 import model_proxy
+import owner
 import sentinel
 from catalog import Catalog, needs_catalog
 from consumer import turn_timeout
@@ -25,6 +26,8 @@ from control import TOOLS, Control, validate_policy
 from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
 
 BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime}
+HELD_RETRY = 5
+REVOKE_GRACE = 3
 
 
 class Pump(threading.Thread):
@@ -44,6 +47,95 @@ class Pump(threading.Thread):
         self.shutdown_run = None
         self.reconnected = False
         self.consumer = None
+        self.refusal = None
+        self.held = None
+        self.revoked = threading.Event()
+        self.revoking = threading.Lock()
+        self.revocation = threading.Lock()
+        self.halted = threading.Event()
+        self.watch = None
+
+    def admit_wake(self):
+        """Verify the owner right before a wake, and keep verifying until the unit is down."""
+        if not self.refusal:
+            return True
+        self.end_watch()
+        self.finish_revocation()
+        self.held = self.refusal()
+        if self.held:
+            return False
+        halted = self.halted = threading.Event()
+        self.watch = owner.Watch(self.refusal, lambda reason: self.revoke(reason, halted))
+        self.watch.start()
+        return True
+
+    def end_watch(self):
+        """End the verification of this boot. A revocation that did not start yet does nothing from here on."""
+        with self.revoking:
+            self.halted.set()
+        if self.watch:
+            self.watch.ended.set()
+            self.watch = None
+
+    def finish_revocation(self):
+        """Wait for a revocation that already runs. It ends keys and containers by names that the next boot uses again.
+
+        Call `end_watch` first, because the revocation itself waits for the end of its boot.
+        """
+        with self.revocation:
+            pass
+
+    def revoke(self, reason, halted=None):
+        """Stop streams, writes and the turn now, then end the unit until its pump confirms the stop.
+
+        `halted` identifies the boot that the refusal is about. Any other boot stays untouched.
+        """
+        with self.revocation:
+            with self.revoking:
+                halted = halted or self.halted
+                if halted is not self.halted or halted.is_set():
+                    return
+                self.held = reason
+                self.revoked.set()
+                self.interrupted.set()
+            print(f'{self.bot}: owner authorization ended: {reason}', flush=True)
+            if self.runtime.sentinel:
+                self.runtime.sentinel.revoke(self.runtime.root)
+            if child := self.consumer:
+                child.kill()
+            while not halted.wait(REVOKE_GRACE):
+                self._kill()
+
+    def hold(self):
+        """Confirm the stop of a revoked unit. Mail stays queued, and the next wake verifies the owner again."""
+        if not self.stop_unit():
+            return False
+        self.end_watch()
+        self.record_shutdown_run()
+        with self.revoking:
+            self.interrupted.clear()
+            self.revoked.clear()
+        return True
+
+    def record_shutdown_run(self):
+        """Record the Run that a confirmed stop interrupted, before its replay. Returns the error that prevented it."""
+        interrupted, self.shutdown_run = self.shutdown_run, None
+        if interrupted:
+            try:
+                self.store.confirm_shutdown_run(self.bot, *interrupted)
+            except (ValueError, sqlite3.Error) as error:
+                print(f'{self.bot}: shutdown Run not confirmed: {error}', flush=True)
+                return error
+        return None
+
+    def stop_unit(self):
+        """Pause the unit. A transient failure gets one confirmation retry."""
+        try:
+            self.runtime.pause()
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            return self.finish_idle_stop()
+        self.phase = 'stopped'
+        return True
 
     def interrupt_turn(self):
         self.interrupted.set()
@@ -149,6 +241,8 @@ class Pump(threading.Thread):
                     self.interrupt_unit(event)
                 return False
             if code == os.EX_TEMPFAIL:
+                if self.revoked.is_set():
+                    return False
                 reconnect = getattr(unit, 'reconnect', None)
                 if first and reconnect and not self.store.deleting(self.bot) and reconnect(run_id):
                     self.reconnected = True
@@ -179,8 +273,10 @@ class Pump(threading.Thread):
     def run(self):
         try:
             if not self.store.deleting(self.bot):
-                if self.phase == 'draining' and not self.finish_idle_stop():
-                    return
+                if self.phase == 'draining':
+                    if not self.finish_idle_stop():
+                        return
+                    self.record_shutdown_run()
                 self.loop()
         except (OSError, ValueError, RuntimeError, KeyError, sqlite3.Error, httpx.HTTPError, subprocess.SubprocessError) as error:
             if not self.store.deleting(self.bot):
@@ -188,12 +284,10 @@ class Pump(threading.Thread):
                 traceback.print_exc()
         finally:
             stopped = self.phase != 'blocked' and self.confirm_stop()
-            if stopped and self.shutdown_run:
-                try:
-                    self.store.confirm_shutdown_run(self.bot, *self.shutdown_run)
-                except (ValueError, sqlite3.Error) as error:
-                    self.error = f'shutdown Run not confirmed: {error}'
-                    print(f'{self.bot}: {self.error}', flush=True)
+            self.end_watch()
+            self.finish_revocation()
+            if stopped and (error := self.record_shutdown_run()):
+                self.error = f'shutdown Run not confirmed: {error}'
             if stopped and self.error and self.attached and self.store.pending(self.bot):
                 self.retry_token = secrets.token_hex(16)
             self.phase = 'blocked' if self.error else 'stopped'
@@ -224,6 +318,10 @@ class Pump(threading.Thread):
     def loop(self):
         last = time.monotonic()
         while not self.shutdown.is_set():
+            if self.revoked.is_set():
+                if not self.hold():
+                    return
+                continue
             event = self.store.pending(self.bot)
             if event:
                 crashed = reconnected = False
@@ -233,16 +331,30 @@ class Pump(threading.Thread):
                             self.interrupt_unit(event)
                         return
                     if self.phase == 'stopped':
+                        if not self.admit_wake():
+                            self.shutdown.wait(HELD_RETRY)
+                            break
                         self.phase = 'starting'
                         self.attached = False
-                        self.runtime.provision()
-                        self.runtime.attach_volume()
-                        self.attached = True
-                        self.runtime.resume()
+                        try:
+                            self.runtime.provision()
+                            self.runtime.attach_volume()
+                            self.attached = True
+                            if not self.revoked.is_set():
+                                self.runtime.resume()
+                        except (OSError, ValueError, RuntimeError, KeyError, httpx.HTTPError, subprocess.SubprocessError):
+                            if not self.revoked.is_set():
+                                raise
                         if self.shutdown.is_set():
                             return
+                        if self.revoked.is_set():
+                            break
                     self.phase = 'busy'
                     if self.attempt(event):
+                        last = time.monotonic()
+                        self.phase = 'idle'
+                        break
+                    if self.revoked.is_set():
                         break
                     if self.reconnected and not reconnected:
                         reconnected = True
@@ -251,8 +363,6 @@ class Pump(threading.Thread):
                     else:
                         crashed = True
                     event = self.store.pending(self.bot)
-                last = time.monotonic()
-                self.phase = 'idle'
             elif self.phase == 'idle' and time.monotonic()-last >= self.idle:
                 self.phase = 'draining'
                 # A gate that closed cannot reopen, so any outcome ends in a stop. Mail stays in control.db.
@@ -260,18 +370,18 @@ class Pump(threading.Thread):
                 if self.drained not in (None, 'drained'):
                     print(f'{self.bot}: drain ended with {self.drained}; relying on the graceful stop', flush=True)
                 self.before_stop()
-                try:
-                    self.runtime.pause()
-                except (OSError, RuntimeError, subprocess.SubprocessError):
-                    if not self.finish_idle_stop():
-                        return
-                self.phase = 'stopped'
+                if not self.stop_unit():
+                    return
+                self.end_watch()
             else:
                 self.shutdown.wait(.025)
 
 
 class Host:
-    def __init__(self, root, backend='process', idle=10, pump=Pump):
+    def __init__(self, root, backend='process', idle=10, pump=Pump, owner_gateway=None):
+        gateway = owner.Gateway(owner_gateway) if owner_gateway is not None else None
+        if gateway and os.environ.get('BOT_DEERFLOW_ROOT'):
+            raise ValueError('BOT_DEERFLOW_ROOT is a single-user catalog; owner mode cannot offer it')
         # A name, or for a drill a runtime class. It is set before the first tick, which starts the units of a restart.
         self.root, self.backend, self.idle, self.pump = root, BACKENDS.get(backend, backend), idle, pump
         turn_timeout()
@@ -293,7 +403,7 @@ class Host:
         try:
             if not self.cloud and (checkout := os.environ.get('BOT_DEERFLOW_ROOT')):
                 self.catalog = Catalog(Path(checkout).resolve(strict=True))
-            self.store = Control(root, cloud=self.cloud.target if self.cloud else None)
+            self.store = Control(root, cloud=self.cloud.target if self.cloud else None, owned=gateway is not None)
         except Exception:
             if self.catalog:
                 self.catalog.close()
@@ -301,8 +411,16 @@ class Host:
                 self.cloud.close()
             raise
         self.sentinel = sentinel.Sentinel(self.store)
+        self.owners = owner.Owners(gateway, self.store) if gateway else None
         self.pumps = {}
         self.tick()
+
+    def worker(self, bot, unit):
+        worker = self.pump(self.store, bot, unit, self.idle)
+        if self.owners:
+            account = self.store.account(bot)
+            worker.refusal = lambda: self.owners.check(account)
+        return worker
 
     def tick(self):
         catalog = self.store.catalog()
@@ -322,7 +440,7 @@ class Host:
                 unit.policy = row['policy']
                 unit.catalog = self.catalog
                 unit.generations = self.store
-                worker = self.pump(self.store, bot, unit, self.idle)
+                worker = self.worker(bot, unit)
                 self.pumps[bot] = worker
                 worker.start()
 
@@ -373,7 +491,7 @@ class Host:
         if type(seq) is not int or not all(isinstance(field, str) and field for field in (bot, route, run_id)):
             raise ValueError('invalid stream request')
         worker = self.pumps.get(bot)
-        if not worker or worker.phase != 'busy':
+        if not worker or worker.phase != 'busy' or worker.revoked.is_set():
             raise ValueError('no active turn')
         unit = worker.runtime
         client = unit.client
@@ -385,16 +503,68 @@ class Host:
         event = self.store.pending(bot)
         return event and (event['route'], event['seq'], event['run_id']) == (route, seq, run_id)
 
+    def register(self, account, bot, route, *profile):
+        if len(profile) not in (0, 2, 3) or not all(isinstance(field, str) for field in profile[:2]):
+            raise ValueError('expected a bot, a route and an optional profile')
+        if len(profile) == 3:
+            self.check_policy(profile[2])
+        self.store.register(bot, route, *profile, account=account)
+        self.tick()
+        return {'bot': bot, 'route': route}
+
+    def as_desk(self, account, command):
+        """Run a desk command. In owner mode the account comes from a verified session and limits every Bot."""
+        if (account is not None) != bool(self.owners):
+            raise ValueError('the desk and the host run in different modes')
+        match command:
+            case ['options']:
+                return self.execute(*command)
+            case ['status']:
+                return [row for row in self.execute(*command) if row['account'] == account]
+            case ['register', str() as bot, str() as route, *profile]:
+                return self.register(account, bot, route, *profile)
+            case (['update' | 'delete' | 'retry' | 'stream', str() as bot, str(), *_] | ['history', str(), str() as bot]
+                  | ['web', str(), str(), str(), str() as bot] | ['handoff', str(), str(), str(), str() as bot, str()]):
+                if self.store.account(bot) != account:
+                    raise ValueError('unknown bot')
+            case ['history' | 'web', *_] if account is None:
+                pass
+            case _:
+                raise ValueError('not a desk command')
+        return self.subscription(*command[1:]) if command[0] == 'stream' else self.execute(*command)
+
+    def ingress(self, command):
+        """Commands that ask the classic Gateway. They use the store only, so they need no server lock."""
+        match command:
+            case ['enroll-owner', str() as token_file] if self.owners:
+                return {'account': self.owners.enroll(token_file)}
+            case ['im-binding', str() as bot, str() as route]:
+                binding = self.store.binding(bot, route)
+                self.require_owner(bot)
+                return binding
+            case ['im-send', str() as bot, str() as route, str() as registration_id, str() as event_id, str() as text]:
+                self.store.check_binding(bot, route, registration_id)
+                self.require_owner(bot)
+                return self.store.accept(route, event_id, text, expected_bot=bot, registration_id=registration_id)
+            case ['im-receipt', str() as bot, str() as route, str() as registration_id, int() | str() as seq]:
+                self.store.check_binding(bot, route, registration_id)
+                self.require_owner(bot)
+                return self.store.receipt(bot, int(seq), route=route, registration_id=registration_id)
+            case _:
+                raise ValueError('bad ingress command, or no owner mode')
+
+    def require_owner(self, bot):
+        if self.owners and (refusal := self.owners.check(self.store.account(bot))):
+            raise PermissionError(f'owner not verified: {refusal}')
+
     def execute(self, command, *args):
         match command, args:
             case 'options', ():
                 return self.options()
-            case 'register', (bot, route, *profile) if len(profile) in (0, 2, 3) and all(isinstance(field, str) for field in profile[:2]):
-                if len(profile) == 3:
-                    self.check_policy(profile[2])
-                self.store.register(bot, route, *profile)
-                self.tick()
-                return {'bot': bot, 'route': route}
+            case 'register', (bot, route, *profile):
+                return self.register(None, bot, route, *profile)
+            case 'register-for', (str() as account, bot, route, *profile):
+                return self.register(account, bot, route, *profile)
             case 'update', (bot, route, name, instructions, policy):
                 self.check_policy(policy)
                 worker = self.pumps.get(bot)
@@ -410,8 +580,9 @@ class Host:
                 if (not worker or worker.is_alive() or not worker.stop_token or token != worker.stop_token
                         or self.store.deleting(bot)):
                     raise ValueError('no matching unconfirmed idle stop')
-                replacement = self.pump(self.store, bot, worker.runtime, self.idle)
+                replacement = self.worker(bot, worker.runtime)
                 replacement.phase = 'draining'
+                replacement.shutdown_run = worker.shutdown_run
                 self.pumps[bot] = replacement
                 replacement.start()
                 return {'confirming_stop': bot}
@@ -464,7 +635,7 @@ class Host:
                 self.store.settle(bot, intent, decision, 'settled by the operator', held='unknown')
                 return {'bot': bot, 'intent': intent, 'state': decision}
             case 'status', ():
-                return [dict(row, phase=pump.phase, error=pump.error, drained=pump.drained, sqlite=getattr(pump.runtime, 'sqlite', None),
+                return [dict(row, phase=pump.phase, error=pump.error, drained=pump.drained, held=pump.held, sqlite=getattr(pump.runtime, 'sqlite', None),
                              fenced=[item['resource'] for item in self.store.intents(row['bot']) if item['state'] == 'unknown'],
                              **({'editable_blocked': True, 'retry_token': pump.retry_token}
                                 if not row['deleting'] and pump.recoverable() else {}),
@@ -472,45 +643,59 @@ class Host:
                              **({'cloud_unit': pump.runtime.unit} if self.cloud else {}))
                         for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected options, register, update, retry, confirm-stop, personas, send, web, alarm, history, receipt, grant, intents, intent, status or delete; see README')
+                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, confirm-stop, personas, send, web, alarm, history, '
+                                 'receipt, im-binding, im-send, im-receipt, grant, intents, intent, status or delete; see README and OWNER')
 
 
 class Handler(socketserver.StreamRequestHandler):
-    def stream(self, bot, route, seq, run_id):
+    def stream(self, account, bot, route, seq, run_id):
         from stream_events import follow
 
         with self.server.commands:
             if self.server.closing:
                 raise ValueError('host stopping')
-            worker, client, headers, cookies = self.server.host.subscription(bot, route, seq, run_id)
+            worker, client, headers, cookies = self.server.host.as_desk(account, ['stream', bot, route, seq, run_id])
         self.wfile.write(b'{"stream":true}\n')
         try:
             with httpx.Client(base_url=client.base_url, headers=headers, cookies=cookies, trust_env=False, timeout=45) as upstream:
                 for frame in follow(upstream, 'bot-' + bot, run_id):
-                    if (worker.shutdown.is_set() or worker.runtime.client is not client or client.is_closed
+                    if (worker.shutdown.is_set() or worker.revoked.is_set() or worker.runtime.client is not client or client.is_closed
                             or not self.server.host.current_turn(bot, route, seq, run_id)):
                         break
                     self.wfile.write(frame)
         except (httpx.HTTPError, OSError, ValueError, RuntimeError, sqlite3.Error):
             return
 
+    def run(self, command):
+        host = self.server.host
+        if isinstance(command, list) and command[:1] and command[0] in ('enroll-owner', 'im-binding', 'im-send', 'im-receipt'):
+            with self.server.commands:
+                if self.server.closing:
+                    raise ValueError('host stopping')
+            return host.ingress(command)
+        with self.server.commands:
+            if self.server.closing:
+                raise ValueError('host stopping')
+            if command[:1] == ['desk']:
+                _, account, desk_command = command
+                return host.as_desk(account, desk_command)
+            return host.execute(*command)
+
     def handle(self):
         self.request.settimeout(3)
         try:
             command = json.loads(self.rfile.readline(65536))
-            if isinstance(command, list) and command[:1] == ['stream']:
-                if not self.server.subscribers.acquire(blocking=False):
-                    raise ValueError('too many streams')
-                try:
-                    return self.stream(*command[1:])
-                finally:
-                    self.server.subscribers.release()
-            with self.server.commands:
-                if self.server.closing:
-                    raise ValueError('host stopping')
-                result = self.server.host.execute(*command)
-        except (OSError, RuntimeError, ValueError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
-            result = {'error': str(error)}
+            match command:
+                case ['desk', account, ['stream', bot, route, seq, run_id]]:
+                    if not self.server.subscribers.acquire(blocking=False):
+                        raise ValueError('too many streams')
+                    try:
+                        return self.stream(account, bot, route, seq, run_id)
+                    finally:
+                        self.server.subscribers.release()
+            result = self.run(command)
+        except (OSError, RuntimeError, ValueError, TypeError, sqlite3.Error, subprocess.SubprocessError, owner.Unverified) as error:
+            result = {'error': str(error), **({'denied': True} if isinstance(error, (PermissionError, owner.Unverified)) else {})}
         self.wfile.write(json.dumps(result).encode() + b'\n')
 
 
@@ -546,11 +731,12 @@ def main():
     parser.add_argument('--root', type=Path, default=Path('.state'))
     parser.add_argument('--backend', choices=[*BACKENDS, 'kubernetes'], default='process')
     parser.add_argument('--idle', type=float, default=10)
+    parser.add_argument('--owner-gateway', help='classic Gateway origin; serve verifies the owner of every Bot there')
     parser.add_argument('command', nargs='+')
     args = parser.parse_args()
     path = str(args.root / 'control.sock')
     if args.command == ['serve']:
-        host = Host(args.root, args.backend, args.idle)
+        host = Host(args.root, args.backend, args.idle, owner_gateway=args.owner_gateway)
         try:
             Path(path).unlink(missing_ok=True)
             with Server(path, Handler) as server:

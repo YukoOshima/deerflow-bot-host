@@ -1,0 +1,40 @@
+format = 1
+name = "deerflow-bot-host"
+version = "0.1.0"
+python = "3.12.16"
+
+[deerflow]
+source = "https://github.com/bytedance/deer-flow.git"
+revision = "86e0427604daef8e6b55294729a285aa522bf201"
+
+[image]
+base = "python:3.12-slim-bookworm"
+digest = "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
+
+[files]
+entrypoints = ["host.py", "desk.py", "im_bridge.py", "cloud_recovery.py", "cloud_acceptance.py"]
+guides = ["README.md", "DEPLOY.md", "OWNER.md", "IM.md", "CLOUD.md"]
+assets = [
+    "Dockerfile",
+    "Dockerfile.cloud",
+    "deploy/botctl",
+    "deploy/botctl.py",
+    "deploy/release.py",
+    "deploy/release.toml",
+    "deploy/requirements-cloud.in",
+    "deploy/requirements-cloud.lock",
+    "requirements-im.txt",
+    "unit/bot.py",
+    "unit/config.yaml",
+    "unit/extensions.json",
+    "unit/launch.py",
+    "unit/native_model.py",
+    "unit/native_tools.py",
+]
+development = [
+    "fake_classic.py",
+    "fake_provider.py",
+    "fixtures.py",
+    "unit/fixture.py",
+    "unit/shutdown_model.py",
+]
