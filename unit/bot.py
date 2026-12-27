@@ -15,7 +15,10 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
 
-PERSONA = 'You are Heron, a private notebook bot. Reply only to the originating chat.'
+DISPLAY_NAME = os.environ.pop('BOT_DISPLAY_NAME', 'Heron')
+INSTRUCTIONS = os.environ.pop('BOT_INSTRUCTIONS', '')
+PERSONA = (f'You are {DISPLAY_NAME}.\n{INSTRUCTIONS}' if INSTRUCTIONS else f'You are {DISPLAY_NAME}, a private notebook bot.')
+PERSONA += ' Reply only to the originating chat.'
 NOTE = '/mnt/user-data/workspace/note.txt'
 GATE = Path('crash-gate').read_text() if Path('crash-gate').exists() else None
 PRAGMAS = ('journal_mode', 'synchronous')
@@ -90,7 +93,7 @@ class OfflineModel(BaseChatModel):
             answer = AIMessage(content='', tool_calls=[{'name': name, 'args': args, 'id': uuid4().hex}])
         else:
             response = ' | '.join(map(result_text, results)) or command
-            answer = AIMessage(content=f'Heron: {response}')
+            answer = AIMessage(content=f'{DISPLAY_NAME}: {response}')
         return ChatResult(generations=[ChatGeneration(message=answer)])
 
 

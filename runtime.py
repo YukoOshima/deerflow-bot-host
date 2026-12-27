@@ -111,6 +111,7 @@ class ProcessRuntime:
 
     def __init__(self, root: Path):
         self.root = root.resolve()
+        self.display_name = self.instructions = ''
         self.lease = self.child = self.client = self.sqlite = None
         self.boots = 0
         self.log = self._beside('.log')
@@ -166,6 +167,8 @@ class ProcessRuntime:
             port = sock.getsockname()[1]
         env = {'PATH': os.environ['PATH'], 'BOOT_PERMIT': secrets.token_hex(), 'BOT_SESSION': secrets.token_hex(),
                'DEER_FLOW_INTERNAL_AUTH_TOKEN': secrets.token_hex()}
+        if self.display_name:
+            env.update(BOT_DISPLAY_NAME=self.display_name, BOT_INSTRUCTIONS=self.instructions)
         place(self.root / '.permit', env['BOOT_PERMIT'])
         if edits := self._brokered(env):
             config = (PLUGIN / 'config.yaml').read_text()

@@ -92,6 +92,7 @@ def test_exclusive_boot_pause_and_orphan_cleanup(cluster, tmp_path, monkeypatch)
         forward = Mock()
         monkeypatch.setattr(cloud.subprocess, 'Popen', forward)
         env = {'BOOT_PERMIT': 'permit', 'BOT_SESSION': 'session', 'DEER_FLOW_INTERNAL_AUTH_TOKEN': 'internal',
+               'BOT_DISPLAY_NAME': 'Notebook', 'BOT_INSTRUCTIONS': 'Keep notes',
                'AWS_SECRET_ACCESS_KEY': 'host'}
         assert host.execute('status')[0]['cloud_unit'] == unit.unit
         unit._launch(env, 8080, None)
@@ -99,7 +100,9 @@ def test_exclusive_boot_pause_and_orphan_cleanup(cluster, tmp_path, monkeypatch)
         assert unit._get('persistentvolumeclaims')['spec']['accessModes'] == ['ReadWriteOncePod']
         pod = unit._get('pods')['spec']
         assert not pod['automountServiceAccountToken'] and pod['volumes'][0]['persistentVolumeClaim']['claimName'] == unit.name
-        assert 'AWS_SECRET_ACCESS_KEY' not in unit._get('secrets')['stringData']
+        values = unit._get('secrets')['stringData']
+        assert 'AWS_SECRET_ACCESS_KEY' not in values
+        assert values['BOT_DISPLAY_NAME'] == 'Notebook' and values['BOT_INSTRUCTIONS'] == 'Keep notes'
         unit.pause()
         assert unit.residue()[-2:] == ['persistentvolumeclaims', unit.volume]
         unit.provision()

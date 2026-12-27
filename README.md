@@ -103,9 +103,15 @@ The host removes the key from its own environment at the first start of a unit. 
 
 Start the host as above, then run `.venv/bin/python desk.py` in a second terminal with the same working directory and optional `--root`. Open http://127.0.0.1:8787/ on the same trusted machine. This is a single-user development console with no login. Do not publish it, tunnel it or use it on a shared machine. Only use synthetic data.
 
-Enter a lowercase Bot ID such as `heron` and press 创建. Registration creates a private route; the first message wakes the Gateway. Try `remember cedar` and then `recall`. Create another Bot and switch between them in the sidebar. The desk shows each route's last 50 messages and replies, including IM and alarms. It polls the host, not the Gateway, so reading history does not wake a sleeping Bot. The ID is not a custom persona: the offline notebook fixture still answers as Heron for every Bot.
+Enter a lowercase Bot ID such as `heron` and press 创建. Registration creates a private route; the first message wakes the Gateway. Try `remember cedar` and then `recall`. Create another Bot and switch between them in the sidebar. The desk shows each route's last 50 messages and replies, including IM and alarms. It polls the host, not the Gateway, so reading history does not wake a sleeping Bot. The ID is not a custom persona: the offline notebook fixture answers as Heron for Bots created in this standalone desk.
 
 The traditional Thread link opens a separate DeerFlow frontend at localhost:2026; start that stack separately. The desk does not modify the Classic sidebar, share its login or import a Thread. Run `node desk.mjs http://127.0.0.1:8787/` with the Playwright setup below against a disposable host root only: it creates two Bots and sends test messages.
+
+### Native DeerFlow workspace
+
+For the optional local, single-user DeerFlow workspace integration, run the desk with `--workspace-origin http://localhost:2026`. Use the exact local HTTP origin of your frontend and set `NEXT_PUBLIC_BOT_DESK_PORT=8787` before starting the matching DeerFlow frontend in local single-user development mode. Without the flag only the desk's own origin works. All pages at the chosen origin can access this unauthenticated local service. Do not expose it on a shared machine or through a proxy.
+
+Open **Bots → Create Bot** in the workspace. A new registration gets a generated ID and route. Its display name (up to 64 characters) and optional instructions (up to 1500 characters) persist in the control database until deletion. The equivalent CLI is `bot register reader room-reader 'Reader' 'Summarize sources in English.'`. Each boot adds the profile to the model prompt. The offline fixture checks the prompt and uses the display name, but does not interpret instructions. Legacy registrations without a profile still use Heron. Rebuild cloud images to include the updated unit plugin.
 
 ## Web and IM ordering
 

@@ -34,6 +34,8 @@ class Control:
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS cloud_units(
                 bot TEXT PRIMARY KEY, target TEXT NOT NULL, unit TEXT NOT NULL UNIQUE, volume TEXT);
+            CREATE TABLE IF NOT EXISTS profiles(
+                bot TEXT PRIMARY KEY, display_name TEXT NOT NULL, instructions TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS bots(
                 bot TEXT PRIMARY KEY, route TEXT NOT NULL UNIQUE, tail INTEGER DEFAULT 0,
                 imported INTEGER DEFAULT 0, ack INTEGER DEFAULT 0,
@@ -85,11 +87,21 @@ class Control:
             self.db.execute('BEGIN IMMEDIATE')
             yield self.db
 
-    def register(self, bot, route):
+    def register(self, bot, route, display_name=None, instructions=''):
         if not re.fullmatch('[a-z][a-z0-9-]{0,39}', bot) or not route:
             raise ValueError('bad bot or route')
+        if display_name is not None:
+            if (not isinstance(display_name, str) or not display_name.strip() or len(display_name) > 64
+                    or re.search(r'[\x00-\x1f\x7f]', display_name)):
+                raise ValueError('bad display name')
+            if not isinstance(instructions, str) or len(instructions) > 1500 or '\x00' in instructions:
+                raise ValueError('bad instructions')
+        elif instructions:
+            raise ValueError('missing display name')
         with self.transaction() as db:
             db.execute('INSERT INTO bots(bot,route) VALUES(?,?)', (bot, route))
+            if display_name is not None:
+                db.execute('INSERT INTO profiles VALUES(?,?,?)', (bot, display_name.strip(), instructions.strip()))
             if self.cloud is not None:
                 db.execute('INSERT INTO cloud_units(bot,target,unit) VALUES(?,?,?)', (bot, self.cloud, secrets.token_hex(16)))
 
@@ -124,6 +136,7 @@ class Control:
                 raise ValueError('unknown bot')
             db.execute('DELETE FROM alarms WHERE bot=?', (bot,))
             db.execute('DELETE FROM grants WHERE bot=?', (bot,))
+            db.execute('DELETE FROM profiles WHERE bot=?', (bot,))
 
     def deleting(self, bot):
         with self.lock:
@@ -148,8 +161,9 @@ class Control:
 
     def catalog(self):
         with self.lock:
-            return [dict(row) for row in self.db.execute('''SELECT *,
-                (SELECT min(due) FROM alarms WHERE alarms.bot=bots.bot) AS alarm FROM bots''')]
+            return [dict(row) for row in self.db.execute('''SELECT bots.*,
+                coalesce(profiles.display_name,'') AS display_name, coalesce(profiles.instructions,'') AS instructions,
+                (SELECT min(due) FROM alarms WHERE alarms.bot=bots.bot) AS alarm FROM bots LEFT JOIN profiles USING(bot)''')]
 
     @staticmethod
     def _accept(db, bot, source, event_id, text):
