@@ -84,7 +84,7 @@ For a host in owner mode, add `--owner-mode` before the command.
 
 No command of this tool does the recovery of a host start. Open boots in `control.db` and external writes in progress stay as the last host left them, for every Bot, until the next host starts. `inspect`, `stop` and `release` work regardless; [`snapshot` refuses an open boot](SNAPSHOTS.md#if-it-fails).
 
-The same tool can [snapshot a stopped unit](SNAPSHOTS.md#snapshot-a-stopped-kubernetes-unit) to the bucket of its registration, and [check the last snapshot](SNAPSHOTS.md#check-a-snapshot-against-a-lost-kubernetes-volume) after the claim and the volume were lost. That check only reads, and a pass releases no fence and authorizes no new volume.
+The same tool can [snapshot a stopped unit](SNAPSHOTS.md#snapshot-a-stopped-kubernetes-unit) to the bucket of its registration, and [check the last snapshot](SNAPSHOTS.md#check-a-snapshot-against-a-lost-kubernetes-volume) after the claim and the volume were lost. That check only reads, and a pass releases no fence and authorizes no new volume. The image also has the [Pod side of a restore](SNAPSHOTS.md#restore-into-a-fresh-volume-in-the-pod), which no command uses yet.
 
 Each read checks the types of the record, that its fields fit together, that its stop evidence has a known form for the same Pod and node, and that its volume is the registered one. A record that fails blocks boot, delete and the tool, `release` included. Prove that the writer stopped before you move that file away.
 

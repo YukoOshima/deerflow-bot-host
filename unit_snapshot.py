@@ -5,6 +5,8 @@ import fcntl
 import json
 import os
 import re
+import secrets
+import shutil
 import signal
 import sqlite3
 import stat
@@ -35,6 +37,10 @@ SKIPPED = re.compile(
     r'|home/(\.jwt_secret|\.credentials_key|\.retrieval|skills_view|\.skills_view\.projection\.lock|\.\.user-thread-directories-v1\.lock)'
     rf'|{USER}/(\.memory\.lock|skills_view|\.skills_view\.projection\.lock|(agents/[A-Za-z0-9_-]+/(facts|\.metadata)/(.+/)?)?\.[^/]+\.[0-9a-f]{{32}}\.tmp)'
     rf'|{THREAD}/(skills_view|subagent_skills_views)')
+WRITER = '.writer'
+MARKER = '.generation'
+STAGING = '.restoring'
+PENDING = {'unit': None, 'issued': 0}
 LIVE = ('.writer', '.generation', '.permit', '.control.lock', 'control.db')
 
 
@@ -406,16 +412,162 @@ def stage_unit(snapshots, unit, epoch, work, expected=None):
     return manifest, staging
 
 
+def _write_marker(path, marker):
+    with _create(path) as target:
+        target.write(json.dumps(marker).encode())
+        _sync(target)
+
+
 def mark_generation(volume, unit, epoch):
     """Give a staged volume the boot marker of its epoch, which the archive leaves out.
 
-    Only `unit_recovery.py` may call this, after control.db confirmed that no later boot exists. The `confirmed` of
-    that boot was never recorded, so the marker has none. The boot guard compares `unit` and `issued` only.
+    Only `unit_recovery.py` may call this, after control.db confirmed that no later boot exists. `restored_unit` writes the
+    same content for a host that confirmed it. The `confirmed` of that boot was never recorded, so the marker has none.
+    The boot guard compares `unit` and `issued` only.
     """
-    with _create(volume / '.generation') as target:
-        target.write(json.dumps({'unit': unit, 'issued': epoch}).encode())
-        _sync(target)
+    _write_marker(volume / MARKER, {'unit': unit, 'issued': epoch})
     sync_directory(volume)
+
+
+def move_into_place(staged, volume):
+    """Move the finished unit to its place without replacing anything there.
+
+    A plain rename replaces an empty directory. So claim the name first: `mkdir` fails if anything has it, and the
+    rename then replaces only this claim, and only while it is empty.
+    """
+    try:
+        volume.mkdir(mode=0o700)
+    except FileExistsError:
+        raise SnapshotRefused(f'{volume} appeared during the recovery') from None
+    try:
+        staged.rename(volume)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            volume.rmdir()
+        raise
+    sync_directory(volume.parent)
+
+
+def _check_fresh(directory, own=()):
+    """Refuse a volume that holds anything but the empty `lost+found` of a new filesystem and the names in `own`."""
+    listing = _open_beneath(directory, '.', os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with os.scandir(listing) as entries:
+            for entry in entries:
+                if entry.name in own:
+                    continue
+                if entry.name != 'lost+found' or not entry.is_dir(follow_symlinks=False):
+                    raise SnapshotRefused(f'the volume is not fresh: it has {entry.name!r}')
+                _check_empty(directory, entry)
+    finally:
+        os.close(listing)
+
+
+def _check_empty(directory, entry):
+    """The filesystem creates `lost+found` for root. Only then may it be unreadable, because nobody else could have filled it."""
+    try:
+        found = _open_beneath(directory, entry.name, os.O_RDONLY | os.O_DIRECTORY)
+    except PermissionError:
+        if entry.stat(follow_symlinks=False).st_uid == 0:
+            return
+        raise
+    try:
+        if os.listdir(found):
+            raise SnapshotRefused(f'the volume is not fresh: {entry.name!r} is not empty')
+    finally:
+        os.close(found)
+
+
+@contextlib.contextmanager
+def fresh_volume(root):
+    """Lock an empty volume against another restore, without a change to it, and yield a descriptor of its root."""
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SnapshotRefused('another restore holds the volume') from None
+        _check_fresh(directory)
+        yield directory
+    finally:
+        os.close(directory)
+
+
+@contextlib.contextmanager
+def _claimed_writer(directory):
+    """Create and hold the writer lock of a volume that never had one."""
+    try:
+        writer = os.open(WRITER, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+    except FileExistsError:
+        raise SnapshotRefused('the volume is not fresh: it has a writer lock') from None
+    try:
+        fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.pwrite(writer, f'{os.getpid()}\n'.encode(), 0)
+        yield
+    finally:
+        os.ftruncate(writer, 0)
+        os.close(writer)
+
+
+def _stage_volume(root, directory, archive, unit, epoch):
+    """Unpack beside the final place. From the first change on, the pending marker makes every boot and snapshot refuse.
+
+    A failure here takes everything back, the marker last. So a volume that cannot be cleaned stays refused.
+    """
+    try:
+        _check_fresh(directory, {WRITER})
+    except BaseException:
+        os.unlink(WRITER, dir_fd=directory)
+        raise
+    _write_marker(root / MARKER, PENDING)
+    try:
+        sync_directory(root)
+        _unpack(archive, root / STAGING, unit, epoch)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            if os.path.lexists(root / STAGING):
+                shutil.rmtree(root / STAGING)
+            sync_directory(root)
+            os.unlink(WRITER, dir_fd=directory)
+            os.unlink(MARKER, dir_fd=directory)
+            sync_directory(root)
+        raise
+
+
+def _check_installed(root, directory, index):
+    _check_archived_database(root / DATABASE)
+    files, directories = _scan(directory)
+    rows = sorted([path, signature[3], bool(signature[2] & stat.S_IXUSR)] for path, signature in files.items())
+    if rows != sorted(index['files']) or not set(index['directories']) <= set(directories):
+        raise SnapshotRefused('the installed files do not match the archive')
+
+
+@contextlib.contextmanager
+def restored_unit(root, directory, archive, unit, epoch, scratch):
+    """Install an archive in the volume that `fresh_volume` yielded as `directory`. Its writer lock is held until the block ends.
+
+    The block starts only after everything is durable and checked. The real marker is the last write. An error after the
+    first move leaves the volume refused; it must be discarded, because nothing here deletes a unit at its final place.
+    """
+    root = Path(root).absolute()
+    check_archive(archive, unit, epoch, scratch)
+    with _claimed_writer(directory):
+        _stage_volume(root, directory, archive, unit, epoch)
+        staging = root / STAGING
+        index = json.loads((staging / INDEX).read_bytes())
+        for staged in sorted((staging / 'unit').iterdir()):
+            move_into_place(staged, root / staged.name)
+        (staging / INDEX).unlink()
+        (staging / 'unit').rmdir()
+        staging.rmdir()
+        sync_directory(root)
+        _check_installed(root, directory, index)
+        replacement = root / f'{MARKER}-{secrets.token_hex(16)}'
+        _write_marker(replacement, {'unit': unit, 'issued': epoch})
+        replacement.replace(root / MARKER)
+        sync_directory(root)
+        _check_marker(directory, unit, epoch)
+        yield
 
 
 def restore_unit(snapshots, unit, epoch, destination):

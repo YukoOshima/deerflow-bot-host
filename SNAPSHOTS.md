@@ -1,6 +1,6 @@
 # Epoch snapshots in object storage
 
-`object_store.py` stores one archive file per epoch under the S3 prefix of one Bot registration. `unit_snapshot.py` makes that archive from a stopped unit and restores it into a new staging directory. `idle_snapshot.py` lets the host do the first part after an idle stop. `unit_recovery.py` puts a missing unit back from such a snapshot, by hand. `cloud_recovery.py snapshot` archives the volume of a stopped Kubernetes unit through a maintenance Pod, and `cloud_recovery.py verify-restore` checks such a snapshot after the volume was lost. Together they cover the storage part of the "verified epoch-scoped snapshot" and "`MANIFEST`-last" clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332).
+`object_store.py` stores one archive file per epoch under the S3 prefix of one Bot registration. `unit_snapshot.py` makes that archive from a stopped unit and restores it into a new staging directory. `idle_snapshot.py` lets the host do the first part after an idle stop. `unit_recovery.py` puts a missing unit back from such a snapshot, by hand. `cloud_recovery.py snapshot` archives the volume of a stopped Kubernetes unit through a maintenance Pod, and `cloud_recovery.py verify-restore` checks such a snapshot after the volume was lost. The maintenance Pod can also [install one in a fresh volume](#restore-into-a-fresh-volume-in-the-pod), but no command uses that yet. Together they cover the storage part of the "verified epoch-scoped snapshot" and "`MANIFEST`-last" clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332).
 
 **Status:** a library, manual operator commands and an opt-in for the `process` backend. **By default no Bot is backed up automatically**, and no unit is ever restored automatically. The code was tested offline against a simulated S3 and a simulated Kubernetes API, never against a real bucket or cluster, and never on a mounted cloud volume.
 
@@ -262,6 +262,84 @@ The archive and its database are plain text in `<bot>.snapshot`, open to your ac
 
 It was tested against a simulated Kubernetes API and a simulated S3 only, never against a real cluster or bucket.
 
+## Restore into a fresh volume, in the Pod
+
+This is the Pod side only, for a later recovery of a lost Kubernetes volume. **No command of the host uses it yet**, and it does not bring a Bot back: nothing here creates a claim or a volume, starts a Pod, changes `control.db` or wakes a Bot.
+
+`unit_maintenance.py` has two modes. Without a mode it makes a [snapshot](#snapshot-a-stopped-kubernetes-unit), with the same arguments, job and answers as before. The restore must be named:
+
+```text
+unit_maintenance.py restore /unit /tmp /boot/JOB 8001
+```
+
+`JOB` is a JSON object with exactly these fields. A snapshot refuses a job that has a `mode`, and a restore refuses one without it.
+
+| Field | Value |
+| --- | --- |
+| `mode` | `restore` |
+| `unit`, `epoch` | The registration, and the epoch of the snapshot |
+| `size`, `sha256` | Those of the archive, from the recorded manifest. At most 5 GiB |
+| `token` | Random, for this one job |
+
+### Protocol
+
+The program listens on Pod loopback only. Every request needs `Authorization: Bearer <token>`; without it the answer is 401.
+
+`PUT /archive` takes the archive as its body. `Content-Length` must be exactly `size`, and a chunked body is refused, both with 400 before anything is read. One upload runs at a time, and any other gets 409. 200 means only that the bytes arrived intact. **It does not mean that the unit is restored.** 422 means a short or damaged body. A transfer that breaks can be repeated; the third one that is not intact ends the job. A client can lose the answer, so read the status.
+
+`GET /status` answers with a `state`:
+
+| State | Meaning |
+| --- | --- |
+| `checking` | The job and the volume are being checked |
+| `waiting` | Ready for an upload. `failures` counts the transfers that were not intact |
+| `receiving` | An upload is in progress |
+| `installing` | No more uploads are accepted |
+| `restored` | Everything is durable and checked. Repeats `unit`, `epoch`, `size` and `sha256`. **Only this is success** |
+| `refused` | The job ended with the reason in `error` |
+
+After `restored` or `refused` the program answers until the Pod ends. It ends by itself one hour after its start, whatever it is doing.
+
+### Order
+
+1. Lock the root directory of the volume, and check that the volume is fresh. **The volume may hold nothing except an empty directory `lost+found`.** An empty directory, a link or a leftover of an earlier restore is refused too, and stays as it is. Only a `lost+found` that belongs to root may be unreadable, because the program then cannot see inside.
+2. Receive the archive in the scratch directory, and compare its size and SHA-256.
+3. Check it there as a [restore](#restore-into-a-staging-directory) would: identity, epoch, paths, sizes, headers and the database. Until here the volume has not changed.
+4. Create `.writer`, lock it as a Gateway would, and check again that nothing else appeared.
+5. Write a **pending marker** as `.generation`. It names no unit, so the boot guard refuses it for every registration, also for a new one, and a snapshot refuses it as well.
+6. Unpack into `.restoring` on the volume, sync every file and directory, and check the database again.
+7. Move `db` and `home` to their places without replacing anything, and remove `.restoring`.
+8. Compare names, sizes and executable bits on the volume with the index, and check the database at its final place.
+9. Replace the pending marker with the real one, sync, and read it back. Then report `restored`, with the writer lock held until the Pod ends.
+
+### If it fails
+
+| When | The volume |
+| --- | --- |
+| Before step 4, also after `kill -9` | Unchanged. It can be used again |
+| An error or SIGTERM in steps 4 to 6 | Normally taken back to a fresh volume. If that fails or is interrupted, the volume stays refused |
+| An error or SIGTERM after that, or a `kill -9` from step 4 on | Not fresh, so a second restore refuses it. Discard the volume and start with a new one |
+
+The program never deletes what is at its final place, and it cannot continue an interrupted restore. In a failure right at step 9, the real marker can be there without a `restored`. The data is then complete and checked, but its durability is not confirmed. Discard that volume too.
+
+### Marker and handoff
+
+The marker is `{"unit": ..., "issued": <epoch>}`, as in a [local recovery](#put-a-missing-unit-back). It says that this volume holds the snapshot of that epoch. **It is no permission to boot.** The Pod cannot know whether the epoch is the last one, or whether the old volume is gone. The host that uses this must:
+
+- hold the lock of the ledger from before the check until after the handoff, and have every condition of [`verify-restore`](#check-a-snapshot-against-a-lost-kubernetes-volume) met;
+- take `unit`, `epoch`, `size` and `sha256` from the recorded snapshot, never from the volume or from an operator's guess;
+- record the Pod as a boot before it requests it, as for a snapshot, so that no Gateway can exist beside it;
+- mount a new, exclusive volume at `/unit`. The program checks its content, not which volume it is. It cannot tell an empty volume of someone else from the right one;
+- accept only `restored` with the values of its own job, and then prove that the Pod stopped, before it registers the volume. A lost answer, a `refused` or a Pod that is gone counts as a failure, and the volume must be discarded;
+- register the new volume in `control.db` as a step of its own. Until then a wake is refused with `registered cloud volume missing`. The next wake issues `epoch + 1`, as after any stop.
+
+### Limits of the Pod side
+
+- The suite runs the maintenance program on a local directory. A separate Linux container smoke test ran as UID 10001 with a read-only root and a fresh tmpfs volume. It rejected corrupt and duplicate uploads and verified the database, memory file and generation after SIGTERM. Real CSI volumes, Kubernetes and power loss remain untested.
+- The scratch directory needs room for the archive and a second copy of the database, and the volume needs room for the unit. Neither is checked first; a full disk is a failure as above.
+- An upload that sends nothing for 60 seconds counts as broken. Time spent waiting counts towards the hour.
+- What the archive leaves out is new or gone, as for a staging restore. That includes `.jwt_secret` and `.credentials_key`.
+
 ## Restore into a staging directory
 
 ```sh
@@ -273,7 +351,7 @@ The destination must not exist. Its parent must exist, and may not be inside a u
 
 The unit and epoch in the archive, every path, all sizes and every tar header are checked against the index. The database must pass its integrity check. The destination gets its name only after that; a failure leaves nothing, and a killed process can leave a `.unit-restore-*` directory.
 
-**This is for inspection. It does not start a Bot or authorize a boot.** There is no `.generation`, no permit and no lock file in the result, and no epoch is changed. The boot guard therefore refuses the data for a registration that already confirmed a boot. **It does not refuse it for a new registration**, which takes a volume without a marker as a fresh one. So keep `unit/` out of every unit root and volume. Do not add a `.generation` by hand to get past the guard: the host may have confirmed later epochs, and their messages and external writes would be forgotten. The only supported way back into service is the [next section](#put-a-missing-unit-back), which does not use this directory. To return a local instance to an earlier state, use the [backup](DEPLOY.md), which keeps `control.db` and all volumes of one moment together.
+**This is for inspection. It does not start a Bot or authorize a boot.** There is no `.generation`, no permit and no lock file in the result, and no epoch is changed. The boot guard therefore refuses the data for a registration that already confirmed a boot. **It does not refuse it for a new registration**, which takes a volume without a marker as a fresh one. So keep `unit/` out of every unit root and volume. Do not add a `.generation` by hand to get past the guard: the host may have confirmed later epochs, and their messages and external writes would be forgotten. The only supported way back into service is, for a `process` host, the [next section](#put-a-missing-unit-back), which does not use this directory. To return a local instance to an earlier state, use the [backup](DEPLOY.md), which keeps `control.db` and all volumes of one moment together.
 
 ## Put a missing unit back
 

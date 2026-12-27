@@ -15,7 +15,7 @@ from pathlib import Path
 
 from object_store import Snapshots
 from runtime import exclusive
-from unit_snapshot import SnapshotRefused, mark_generation, stage_unit, sync_directory
+from unit_snapshot import SnapshotRefused, mark_generation, move_into_place, stage_unit
 
 MAX_LOGIN = 4096
 
@@ -108,25 +108,6 @@ def storage_blockers(snapshots, row):
     except (RuntimeError, ValueError) as error:
         return [str(error)]
     return []
-
-
-def move_into_place(staged, volume):
-    """Move the finished unit to its place without replacing anything there.
-
-    A plain rename replaces an empty directory. So claim the name first: `mkdir` fails if anything has it, and the
-    rename then replaces only this claim, and only while it is empty.
-    """
-    try:
-        volume.mkdir(mode=0o700)
-    except FileExistsError:
-        raise SnapshotRefused(f'{volume} appeared during the recovery') from None
-    try:
-        staged.rename(volume)
-    except BaseException:
-        with suppress(OSError):
-            volume.rmdir()
-        raise
-    sync_directory(volume.parent)
 
 
 @contextmanager

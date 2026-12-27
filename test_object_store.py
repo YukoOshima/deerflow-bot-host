@@ -2,11 +2,15 @@ import fcntl
 import json
 import os
 import shutil
+import signal
 import sqlite3
+import subprocess
+import sys
 import tarfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from hashlib import sha256
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -771,6 +775,242 @@ def test_minimal_archive_restores(cell, tmp_path):
     cell.publish(EPOCH, build_archive(tmp_path / 'valid.tar', [('db/deerflow.db', path.read_bytes()), (note, b'note')]))
     restore_unit(cell, UNIT, EPOCH, tmp_path / 'staging')
     assert (tmp_path / 'staging/unit' / note).read_bytes() == b'note'
+
+
+@pytest.fixture
+def packed(heron, scratch, tmp_path):
+    """The archive of a real unit, and a fresh volume as a new filesystem gives it."""
+    archive = tmp_path / 'packed.tar'
+    with unit_snapshot.archived_unit(heron, UNIT, EPOCH, scratch) as built:
+        shutil.copy(built, archive)
+    volume = tmp_path / 'volume'
+    (volume / 'lost+found').mkdir(parents=True)
+    return archive, volume
+
+
+@contextmanager
+def installed(archive, volume, scratch):
+    with (unit_snapshot.fresh_volume(volume) as directory,
+          unit_snapshot.restored_unit(volume, directory, archive, UNIT, EPOCH, scratch)):
+        yield
+
+
+def assert_install_refused(archive, volume, scratch, message):
+    before = tree(volume)
+    with pytest.raises((SnapshotRefused, OSError), match=message), installed(archive, volume, scratch):
+        pytest.fail('a refused volume was reported as restored')
+    assert tree(volume) == before and not list(scratch.iterdir())
+
+
+def assert_unusable(volume, scratch, archive):
+    """Neither the registration of the snapshot nor a new one can boot it, and no command accepts it."""
+    from unit.launch import advance
+
+    for unit, confirmed in ((UNIT, EPOCH), (UNIT, 0), ('b2' * 16, 0)):
+        with pytest.raises(RuntimeError, match='wrong volume'):
+            advance(volume, {'unit': unit, 'issued': EPOCH + 1, 'confirmed': confirmed})
+    with pytest.raises((SnapshotRefused, OSError)), unit_snapshot.archived_unit(volume, UNIT, EPOCH, scratch):
+        pass
+    assert_install_refused(archive, volume, scratch, 'not fresh')
+
+
+def test_a_fresh_volume_gets_the_whole_unit_and_continues_its_epochs(packed, heron, scratch):
+    from unit.launch import advance
+
+    archive, volume = packed
+    with installed(archive, volume, scratch):
+        with (volume / '.writer').open('a') as writer, pytest.raises(BlockingIOError):
+            fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert json.loads((volume / '.generation').read_text()) == {'unit': UNIT, 'issued': EPOCH}
+    assert {path.name for path in volume.iterdir()} == {'.generation', '.writer', 'db', 'home', 'lost+found'}
+    assert (volume / '.writer').read_bytes() == b'' and not list(scratch.iterdir())
+    for name in (f'{OWNER}/memory.json', f'{FILES}/workspace/note.txt', f'{FILES}/{DEEP}'):
+        assert (volume / name).read_bytes() == (heron / name).read_bytes()
+    assert (volume / FILES / 'outputs').is_dir() and (volume / FILES / 'workspace/run.sh').stat().st_mode & 0o777 == 0o700
+    assert not [value for value in SECRETS.values() for content in tree(volume).values() if value.encode() in (content or b'')]
+    with closing(sqlite3.connect(volume / 'db/deerflow.db')) as connection:
+        assert connection.execute('SELECT run_id FROM runs').fetchall() == [('first',), ('only-in-wal',)]
+    with unit_snapshot.archived_unit(volume, UNIT, EPOCH, scratch) as again:
+        assert again.read_bytes() == archive.read_bytes()
+    with pytest.raises(RuntimeError, match='rolled back'):
+        advance(volume, {'unit': UNIT, 'issued': EPOCH + 2, 'confirmed': EPOCH + 1})
+    assert advance(volume, {'unit': UNIT, 'issued': EPOCH + 1, 'confirmed': EPOCH})['issued'] == EPOCH + 1
+
+
+@pytest.mark.parametrize('kind', ['file', 'empty directory', '.generation', '.writer', '.restoring', 'full lost+found',
+                                  'linked lost+found', 'lost+found file', 'linked home'])
+def test_a_volume_with_any_content_is_refused_and_not_changed(packed, scratch, tmp_path, kind):
+    archive, volume = packed
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    lost = volume / 'lost+found'
+    if kind == 'full lost+found':
+        (lost / '#12').write_text('found by fsck')
+    elif kind == 'linked lost+found':
+        lost.rmdir()
+        lost.symlink_to(outside)
+    elif kind == 'lost+found file':
+        lost.rmdir()
+        lost.write_text('')
+    elif kind == 'linked home':
+        (volume / 'home').symlink_to(outside)
+    elif kind in ('empty directory', '.restoring'):
+        (volume / {'empty directory': 'home'}.get(kind, kind)).mkdir()
+    else:
+        (volume / {'file': 'notes.txt'}.get(kind, kind)).write_text('')
+    assert_install_refused(archive, volume, scratch, 'not fresh')
+    assert not list(outside.iterdir())
+
+
+def test_a_linked_a_busy_and_an_unreadable_volume_are_refused(packed, scratch, tmp_path):
+    archive, volume = packed
+    (tmp_path / 'link').symlink_to(volume)
+    with pytest.raises(OSError), unit_snapshot.fresh_volume(tmp_path / 'link'):
+        pass
+    with unit_snapshot.fresh_volume(volume):
+        assert_install_refused(archive, volume, scratch, 'another restore')
+    (volume / 'lost+found').chmod(0)
+    try:
+        if os.geteuid():
+            assert_install_refused(archive, volume, scratch, 'Permission denied')
+    finally:
+        (volume / 'lost+found').chmod(0o700)
+
+
+@pytest.mark.parametrize('owner', [0, 10001])
+def test_only_the_lost_and_found_of_root_may_be_unreadable(monkeypatch, owner):
+    monkeypatch.setattr(unit_snapshot, '_open_beneath', Mock(side_effect=PermissionError('denied')))
+    entry = Mock(stat=Mock(return_value=Mock(st_uid=owner)))
+    if owner:
+        with pytest.raises(PermissionError):
+            unit_snapshot._check_empty(3, entry)
+    else:
+        unit_snapshot._check_empty(3, entry)
+
+
+def test_content_that_appears_during_the_transfer_is_kept(packed, scratch):
+    archive, volume = packed
+    with unit_snapshot.fresh_volume(volume) as directory:
+        (volume / '.generation').write_text('foreign')
+        before = tree(volume)
+        with (
+            pytest.raises(SnapshotRefused, match='not fresh'),
+            unit_snapshot.restored_unit(volume, directory, archive, UNIT, EPOCH, scratch),
+        ):
+            pass
+        assert tree(volume) == before
+
+
+@pytest.mark.parametrize('damage', ['other unit', 'other epoch', 'trailing', 'bad database', 'secret', 'traversal'])
+def test_an_invalid_archive_never_touches_the_volume(packed, scratch, tmp_path, monkeypatch, damage):
+    _, volume = packed
+    database = ('db/deerflow.db', b'text' * 2000)
+    extra = {'secret': ('home/.jwt_secret', b'planted'), 'traversal': ('home/../../escaped', b'planted')}
+    options = {'other unit': {'unit': 'b2' * 16}, 'other epoch': {'epoch': EPOCH - 1}, 'trailing': {'end': bytes(1536)}}
+    archive = build_archive(tmp_path / 'hostile.tar', [database, *([extra[damage]] if damage in extra else [])],
+                            **options.get(damage, {}))
+    claim = Mock()
+    monkeypatch.setattr(unit_snapshot, '_claimed_writer', claim)
+    assert_install_refused(archive, volume, scratch, 'database' if damage == 'bad database' else 'invalid unit archive')
+    assert not claim.called
+
+
+@pytest.mark.parametrize('failure', [OSError('No space left on device'), SystemExit(143)])
+def test_a_failure_before_the_first_move_leaves_a_fresh_volume(packed, scratch, monkeypatch, failure):
+    archive, volume = packed
+    before = tree(volume)
+    with monkeypatch.context() as patch:
+        patch.setattr(unit_snapshot, '_check_archived_database', Mock(side_effect=[None, failure]))
+        with pytest.raises(type(failure)), installed(archive, volume, scratch):
+            pytest.fail('restored')
+    assert tree(volume) == before and not list(scratch.iterdir())
+    with installed(archive, volume, scratch):
+        pass
+
+
+def test_a_volume_that_cannot_be_cleaned_stays_refused(packed, scratch, monkeypatch):
+    archive, volume = packed
+    remove = shutil.rmtree
+
+    def fail_on_the_volume(path, *arguments, **options):
+        if volume in Path(path).parents:
+            raise OSError('read-only file system')
+        return remove(path, *arguments, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(unit_snapshot, '_check_archived_database', Mock(side_effect=[None, OSError('damaged disk')]))
+        patch.setattr(unit_snapshot.shutil, 'rmtree', fail_on_the_volume)
+        with pytest.raises(OSError, match='damaged disk'), installed(archive, volume, scratch):
+            pytest.fail('restored')
+    assert_unusable(volume, scratch, archive)
+
+
+@pytest.mark.parametrize('step', ['second move', 'check', 'marker'])
+@pytest.mark.parametrize('failure', [OSError('No space left on device'), SystemExit(143)])
+def test_a_failure_after_the_first_move_leaves_a_refused_volume(packed, scratch, monkeypatch, step, failure):
+    archive, volume = packed
+    name = {'second move': 'move_into_place', 'check': '_check_installed', 'marker': '_write_marker'}[step]
+    original = getattr(unit_snapshot, name)
+    with monkeypatch.context() as patch:
+        calls = []
+
+        def fail(*arguments):
+            calls.append(arguments)
+            if step == 'check' or len(calls) == 2:
+                raise failure
+            return original(*arguments)
+
+        patch.setattr(unit_snapshot, name, fail)
+        with pytest.raises(type(failure)), installed(archive, volume, scratch):
+            pytest.fail('restored')
+    assert_unusable(volume, scratch, archive)
+
+
+KILLED = '''
+import os, signal, sys
+source, archive, volume, scratch, unit, epoch, name, count = sys.argv[1:]
+sys.path.insert(0, source)
+import unit_snapshot
+original, calls = getattr(unit_snapshot, name), []
+def kill(*arguments):
+    calls.append(arguments)
+    if len(calls) == int(count):
+        os.kill(os.getpid(), signal.SIGKILL)
+    return original(*arguments)
+setattr(unit_snapshot, name, kill)
+from pathlib import Path
+with unit_snapshot.fresh_volume(volume) as directory:
+    with unit_snapshot.restored_unit(volume, directory, Path(archive), unit, int(epoch), scratch):
+        print('restored')
+'''
+
+
+@pytest.mark.parametrize('name,count', [('_unpack', 1), ('_check_archived_database', 2), ('move_into_place', 1), ('move_into_place', 2),
+                                        ('_check_installed', 1), ('_write_marker', 2)])
+def test_a_killed_restore_leaves_a_refused_volume(packed, scratch, name, count):
+    archive, volume = packed
+    source = Path(unit_snapshot.__file__).parent
+    result = subprocess.run([sys.executable, '-I', '-c', KILLED, source, archive, volume, scratch, UNIT, str(EPOCH), name, str(count)],
+                            check=False, capture_output=True, timeout=60)
+    assert result.returncode == -signal.SIGKILL and result.stdout == b''
+    for left in scratch.iterdir():
+        shutil.rmtree(left)
+    assert_unusable(volume, scratch, archive)
+
+
+def test_an_installed_file_that_differs_from_the_archive_is_never_committed(packed, scratch, monkeypatch):
+    archive, volume = packed
+    move = unit_snapshot.move_into_place
+
+    def shorten(staged, place):
+        move(staged, place)
+        if place.name == 'home':
+            (volume / FILES / 'workspace/note.txt').write_text('')
+
+    monkeypatch.setattr(unit_snapshot, 'move_into_place', shorten)
+    with pytest.raises(SnapshotRefused, match='do not match'), installed(archive, volume, scratch):
+        pytest.fail('restored')
+    assert_unusable(volume, scratch, archive)
 
 
 def test_restored_directory_cannot_continue_a_confirmed_unit(cell, heron, scratch, tmp_path):
