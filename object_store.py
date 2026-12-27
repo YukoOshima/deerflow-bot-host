@@ -9,7 +9,7 @@ from base64 import b64encode
 from contextlib import closing
 from functools import cached_property
 from hashlib import sha256
-from itertools import batched
+from itertools import batched, chain
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -213,6 +213,20 @@ class Snapshots:
         finally:
             os.close(directory)
         return manifest
+
+    def published(self, epoch):
+        """The manifest of the epoch, or None. Its payload is not read."""
+        return self._manifest(epoch)
+
+    def epochs(self):
+        """Every epoch that has any trace under the prefix: a version, a delete marker or an incomplete upload."""
+        found = set()
+        for key, _ in chain(*self._inventory()):
+            match = re.fullmatch('epochs/([1-9][0-9]*)/.+', key.removeprefix(self.prefix), re.ASCII)
+            if not match:
+                raise RuntimeError('unexpected object under the snapshot prefix')
+            found.add(int(match[1]))
+        return found
 
     def _entries(self, operation, *groups):
         pages = self.client.get_paginator(operation).paginate(Bucket=self.bucket, Prefix=self.prefix)

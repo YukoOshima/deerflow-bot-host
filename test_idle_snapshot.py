@@ -2,6 +2,8 @@
 import http.server
 import json
 import os
+import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -18,12 +20,13 @@ import host
 import idle_snapshot
 import model_proxy
 import owner
+import unit_recovery
 from control import Control
 from fixtures import until
 from host import Host
 from object_store import Snapshots
 from runtime import SOURCE, ProcessRuntime, exclusive
-from unit_snapshot import restore_unit
+from unit_snapshot import SnapshotRefused, restore_unit
 
 BUCKET = 'snapshots'
 GATEWAY = '''
@@ -939,6 +942,298 @@ def test_delete_removes_copies_that_a_killed_publisher_left(tmp_path):
     assert unit.residue() == [] and not list((tmp_path / 'units').iterdir())
 
 
+# --- Recovery of a missing unit ----------------------------------------------
+
+
+class Lost:
+    """A stopped host whose Bot answered two messages, was backed up after each, and then lost its unit directory."""
+
+    def __init__(self, service, aside):
+        for seq in (1, 2):
+            send(service, seq)
+            settled(service, 'stored', seq)
+        self.root, self.volume = service.root, service.pumps['heron'].runtime.root
+        self.unit, self.aside = identity(service), aside
+        service.close()
+        self.login = self.volume.with_suffix('.login')
+        self.login.write_text(json.dumps({'email': 'unit@example.com', 'password': 'synthetic'}))
+        self.volume.rename(aside)
+
+    def inspect(self):
+        return unit_recovery.inspect(self.root, 'heron')
+
+    def recover(self, unit=None, epoch=2, writer_stopped=True):
+        return unit_recovery.recover(self.root, 'heron', unit or self.unit, epoch, writer_stopped)
+
+    def edit(self, *statements):
+        with closing(sqlite3.connect(self.root / 'control.db')) as connection, connection:
+            for statement in statements:
+                connection.execute(statement)
+
+    def ledger(self):
+        with closing(sqlite3.connect(self.root / 'control.db')) as connection:
+            return list(connection.iterdump())
+
+    def files(self):
+        return {path.relative_to(self.root).as_posix(): path.read_bytes() if path.is_file() else None
+                for path in self.root.rglob('*') if not path.name.startswith('control.db')}
+
+    def command(self, *arguments):
+        return [sys.executable, host.ROOT / 'unit_recovery.py', '--root', self.root, *arguments]
+
+
+@pytest.fixture
+def lost(service, tmp_path):
+    return Lost(service, tmp_path / 'aside')
+
+
+def assert_blocked(lost, message):
+    """`inspect` names the reason, and `recover` changes neither the ledger nor any file."""
+    ledger, files = lost.ledger(), lost.files()
+    report = lost.inspect()
+    assert not report['ready'] and any(message in blocker for blocker in report['blockers']), report
+    with pytest.raises(SnapshotRefused, match=message):
+        lost.recover()
+    assert lost.ledger() == ledger and lost.files() == files
+
+
+def test_a_recovered_unit_wakes_at_the_next_epoch_and_answers_waiting_mail(lost):
+    store = Control(lost.root)
+    store.accept('chat', '3', 'waits')
+    store.close()
+    ledger, files = lost.ledger(), lost.files()
+    seen = subprocess.run(lost.command('inspect', 'heron'), capture_output=True, text=True, check=True)
+    assert json.loads(seen.stdout) == {'bot': 'heron', 'unit': lost.unit, 'epoch': 2, 'waiting': 1, 'ready': True, 'blockers': []}
+    assert lost.files() == files
+    arguments = ('recover', 'heron', '--unit', lost.unit, '--epoch', '2')
+    refused = subprocess.run(lost.command(*arguments), capture_output=True, text=True, check=False)
+    assert refused.returncode == 1 and 'needs --writer-stopped' in refused.stderr and lost.files() == files
+    done = subprocess.run(lost.command(*arguments, '--writer-stopped'), capture_output=True, text=True, check=True)
+    assert json.loads(done.stdout)['recovered'] == str(lost.volume) and lost.ledger() == ledger
+    assert {path.relative_to(lost.volume).as_posix() for path in lost.volume.rglob('*')} == {'.generation', 'db', 'db/deerflow.db'}
+    assert json.loads((lost.volume / '.generation').read_text()) == {'unit': lost.unit, 'issued': 2, 'confirmed': 1}
+    assert lost.volume.stat().st_mode & 0o777 == 0o700 and not lost.volume.with_suffix('.snapshot').exists()
+    assert_blocked(lost, 'never replaced')
+
+    later = Host(lost.root, Unit, idle=0, pump=Answers)
+    try:
+        settled(later, 'stored', 3)
+        assert later.store.receipt('heron', 3)['reply'] == 'ok' and later.pumps['heron'].error is None
+        with closing(sqlite3.connect(lost.volume / 'db/deerflow.db')) as connection:
+            assert [row[0] for row in connection.execute('SELECT epoch FROM boots ORDER BY epoch')] == [1, 2, 3]
+        assert dict(later.store.db.execute('SELECT issued,confirmed FROM generations').fetchone()) == {'issued': 3, 'confirmed': 3}
+    finally:
+        later.close()
+
+
+def test_a_recovered_unit_stays_stopped_until_its_owner_is_verified(lost):
+    class Refused(Answers):
+        def __init__(self, *arguments):
+            super().__init__(*arguments)
+            self.refusal = lambda: 'revoked'
+
+    lost.recover()
+    marker = (lost.volume / '.generation').read_text()
+    later = Host(lost.root, Unit, idle=0, pump=Refused)
+    try:
+        send(later, 3)
+        until(lambda: later.pumps['heron'].held == 'revoked')
+        assert later.pumps['heron'].runtime.boots == 0 and later.store.pending('heron')['seq'] == 3
+        assert later.store.db.execute('SELECT issued FROM generations').fetchone()[0] == 2
+        assert (lost.volume / '.generation').read_text() == marker
+    finally:
+        later.close()
+
+
+LEDGER_CHANGES = [
+    ('UPDATE generations SET issued=3', 'last boot is epoch 3, confirmed 2'),
+    ('UPDATE generations SET issued=3,confirmed=3', 'last boot is epoch 3, confirmed 3'),
+    ('UPDATE snapshots SET epoch=1', 'but the snapshot is epoch 1'),
+    ('DELETE FROM generations', 'another registration'),
+    (f"UPDATE generations SET unit='{'b' * 32}'", 'another registration'),
+    ('UPDATE bots SET tail=3,imported=3,ack=3', 'worked on messages after the snapshot'),
+    ('UPDATE bots SET tail=3,imported=3', 'worked on messages after the snapshot'),
+    ('UPDATE bots SET tail=3', 'queue is not intact'),
+    ('UPDATE bots SET deleting=1', 'being deleted'),
+    ("UPDATE bots SET boot='abc'", 'boot of the Bot did not end'),
+    ('UPDATE snapshots SET epoch=NULL,manifest=NULL', 'no snapshot is recorded'),
+    ('DELETE FROM snapshots', 'no snapshot is recorded'),
+    (f"INSERT INTO cloud_units(bot,target,unit) VALUES('heron','cluster','{'c' * 32}')", 'cloud host'),
+    ("INSERT INTO mail(bot,seq,source,event_id,text,admission_revision) VALUES('heron',3,'im','3','hi',0);UPDATE bots SET tail=3",
+     'queue is not intact'),
+]
+
+
+def test_recovery_needs_a_snapshot_of_the_exact_current_state(lost, bridge, tmp_path):
+    ledger, saved = lost.root / 'control.db', tmp_path / 'control.db'
+    assert lost.inspect()['ready']
+    shutil.copy(ledger, saved)
+    bridge.seen.clear()
+    for statements, message in LEDGER_CHANGES:
+        lost.edit(*statements.split(';'))
+        assert_blocked(lost, message)
+        for suffix in ('-wal', '-shm'):
+            Path(f'{ledger}{suffix}').unlink(missing_ok=True)
+        shutil.copy(saved, ledger)
+    assert bridge.seen == [] and lost.inspect()['ready']
+
+
+@pytest.mark.parametrize('present', ['copy', 'empty', 'file', 'link'])
+def test_recovery_never_replaces_anything_at_the_place_of_the_unit(lost, bridge, present):
+    if present == 'copy':
+        shutil.copytree(lost.aside, lost.volume)
+    elif present == 'empty':
+        lost.volume.mkdir()
+    elif present == 'file':
+        lost.volume.write_text('kept')
+    else:
+        lost.volume.symlink_to(lost.aside / 'nothing')
+    bridge.seen.clear()
+    assert_blocked(lost, 'never replaced')
+    assert bridge.seen == []
+
+
+def test_recovery_needs_a_usable_login(lost, tmp_path):
+    kept = tmp_path / 'login'
+    lost.login.rename(kept)
+    assert_blocked(lost, 'no usable login')
+    lost.login.symlink_to(kept)
+    assert_blocked(lost, 'no usable login')
+    lost.login.unlink()
+    for content in ('', '[]', '{"email": "unit@example.com"}', '{' + ' ' * 5000 + '}'):
+        lost.login.write_text(content)
+        assert_blocked(lost, 'no usable login')
+
+
+def test_a_running_host_a_publisher_or_a_wrong_operator_input_ends_a_recovery(lost, tmp_path):
+    before = lost.files()
+    for path, message in ((lost.root / '.control.lock', 'host is running'), (lost.volume.with_suffix('.lock'), 'holds the unit')):
+        with exclusive(path):
+            for attempt in (lost.inspect, lost.recover):
+                with pytest.raises(SnapshotRefused, match=message):
+                    attempt()
+    for arguments, message in (({'writer_stopped': False}, 'needs --writer-stopped'), ({'epoch': 1}, 'not the recorded ones'),
+                               ({'unit': 'b' * 32}, 'not the recorded ones')):
+        with pytest.raises(SnapshotRefused, match=message):
+            lost.recover(**arguments)
+    with pytest.raises(SnapshotRefused, match='unknown Bot'):
+        unit_recovery.inspect(lost.root, '../heron')
+    (tmp_path / 'empty').mkdir()
+    with pytest.raises(SnapshotRefused, match='no control ledger'):
+        unit_recovery.inspect(tmp_path / 'empty', 'heron')
+    assert lost.files() == before and not list((tmp_path / 'empty').iterdir())
+
+
+@pytest.mark.parametrize('change', ['no manifest', 'other manifest', 'later payload', 'foreign object', 'offline'])
+def test_recovery_needs_the_recorded_manifest_and_no_later_epoch(lost, bridge, change):
+    storage = Snapshots(BUCKET, f'bots/{lost.unit}/')
+    prefix = f'bots/{lost.unit}/epochs'
+    if change == 'no manifest':
+        storage.client.delete_object(Bucket=BUCKET, Key=f'{prefix}/2/MANIFEST')
+        message = 'missing or is not the recorded one'
+    elif change == 'other manifest':
+        manifest = json.dumps({**storage.published(2), 'payload': 'd' * 32}, sort_keys=True, separators=(',', ':'))
+        storage.client.put_object(Bucket=BUCKET, Key=f'{prefix}/2/MANIFEST', Body=manifest.encode())
+        message = 'missing or is not the recorded one'
+    elif change == 'later payload':
+        storage.client.put_object(Bucket=BUCKET, Key=f'{prefix}/10/payload-{"d" * 32}', Body=b'x')
+        message = 'later epochs, such as 10'
+    elif change == 'foreign object':
+        storage.client.put_object(Bucket=BUCKET, Key=f'bots/{lost.unit}/notes', Body=b'x')
+        message = 'unexpected object'
+    else:
+        bridge.gate = lambda method, path: 403
+        message = 'cannot read the snapshot manifest'
+    assert_blocked(lost, message)
+
+
+def test_a_damaged_payload_or_a_manifest_that_changes_after_the_check_leaves_nothing(lost, monkeypatch):
+    before = lost.files()
+    with monkeypatch.context() as patch:
+        patch.setattr(unit_recovery, 'storage_blockers', lambda snapshots, row: [])
+        lost.edit("UPDATE snapshots SET manifest=replace(manifest,'\"size\": ','\"size\": 1')")
+        with pytest.raises(SnapshotRefused, match='not the expected one'):
+            lost.recover()
+        lost.edit("UPDATE snapshots SET manifest=replace(manifest,'\"size\": 1','\"size\": ')")
+    storage = Snapshots(BUCKET, f'bots/{lost.unit}/')
+    storage.client.put_object(Bucket=BUCKET, Key=storage._payload_key(storage.published(2)), Body=b'damaged')
+    assert lost.inspect()['ready']
+    with pytest.raises(RuntimeError, match='does not match its size and SHA-256'):
+        lost.recover()
+    assert lost.files() == before
+
+
+def test_the_unit_appears_complete_or_not_at_all(lost, monkeypatch):
+    before, mark, rename = lost.files(), unit_recovery.mark_generation, Path.rename
+
+    def late(volume, unit, epoch):
+        assert not lost.volume.exists()
+        mark(volume, unit, epoch)
+        lost.volume.mkdir()
+        (lost.volume / 'kept').write_text('kept')
+
+    def race(source, target):
+        late(source, lost.unit, 2)
+        return rename(source, target)
+
+    def full(volume, unit, epoch):
+        raise OSError('No space left on device')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(unit_recovery, 'mark_generation', full)
+        with pytest.raises(OSError, match='No space left'):
+            lost.recover()
+    assert lost.files() == before
+    for target, name, replacement, error in ((unit_recovery, 'mark_generation', late, SnapshotRefused),
+                                             (Path, 'rename', race, OSError)):
+        with monkeypatch.context() as patch:
+            if name == 'rename':
+                patch.setattr(unit_recovery, 'mark_generation', lambda *arguments: None)
+            patch.setattr(target, name, replacement)
+            with pytest.raises(error):
+                lost.recover()
+        assert (lost.volume / 'kept').read_text() == 'kept' and not lost.volume.with_suffix('.snapshot').exists()
+        shutil.rmtree(lost.volume)
+        assert lost.files() == before
+
+
+@pytest.mark.parametrize('ending', [signal.SIGTERM, signal.SIGHUP, signal.SIGKILL])
+def test_an_interrupted_recovery_can_be_repeated(lost, bridge, ending):
+    before, scratch = lost.files(), lost.volume.with_suffix('.snapshot')
+    arrived, release = bridge.hold('GET', '/payload-')
+    command = lost.command('recover', 'heron', '--unit', lost.unit, '--epoch', '2', '--writer-stopped')
+    with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as running:
+        assert arrived.wait(15) and list(scratch.iterdir()) and not lost.volume.exists()
+        with pytest.raises(BlockingIOError):
+            Control(lost.root)
+        running.send_signal(ending)
+        assert running.wait(timeout=10) == (-ending if ending == signal.SIGKILL else 128 + ending)
+    release.set()
+    if ending != signal.SIGKILL:
+        assert lost.files() == before
+    lost.recover()
+    assert (lost.volume / '.generation').is_file() and scratch.exists() == (ending == signal.SIGKILL)
+    later = Host(lost.root, Unit, idle=0, pump=Answers)
+    try:
+        send(later, 3)
+        settled(later, 'stored', 3)
+        assert not scratch.exists()
+    finally:
+        later.close()
+
+
+def test_the_ledger_of_a_killed_host_is_read_with_its_write_ahead_log(lost, tmp_path):
+    copy = tmp_path / 'killed'
+    with closing(sqlite3.connect(lost.root / 'control.db', isolation_level=None)) as connection:
+        connection.execute('PRAGMA wal_autocheckpoint=0')
+        connection.execute('UPDATE generations SET issued=3')
+        copy.mkdir()
+        for name in ('control.db', 'control.db-wal'):
+            shutil.copy(lost.root / name, copy / name)
+    shutil.copytree(lost.root / 'units', copy / 'units')
+    assert 'last boot is epoch 3' in unit_recovery.inspect(copy, 'heron')['blockers'][0]
+
+
 # --- The native Gateway ------------------------------------------------------
 
 
@@ -971,3 +1266,36 @@ def test_a_real_unit_is_backed_up_without_host_credentials_and_wakes_again(tmp_p
         assert objects() == [] and not list(Path(service.root / 'units').iterdir())
     finally:
         service.close()
+
+
+@pytest.mark.skipif(not (SOURCE.parent / 'revision').is_file(), reason='needs the snapshot of setup.sh')
+def test_a_real_gateway_wakes_on_a_recovered_unit_with_its_memory_and_files(tmp_path, enabled):
+    def answered(service, seq, text):
+        send(service, seq, text)
+        until(lambda: service.store.receipt('heron', seq)['reply'] or service.pumps['heron'].error, timeout=90)
+        until(lambda: snapshot(service)['state'] in ('failed', 'skipped') or snapshot(service)['epoch'] == seq, timeout=60)
+        assert snapshot(service) == {'state': 'stored', 'epoch': seq}, service.execute('status')
+        return service.store.receipt('heron', seq)['reply']
+
+    service = Host(tmp_path / 'state', ProcessRuntime, idle=.2)
+    try:
+        service.execute('register', 'heron', 'chat')
+        assert 'write_file: OK' in answered(service, 1, 'remember cedar')
+        unit, root = identity(service), service.pumps['heron'].runtime.root
+    finally:
+        service.close()
+    root.rename(tmp_path / 'aside')
+    assert unit_recovery.inspect(service.root, 'heron')['ready']
+    unit_recovery.recover(service.root, 'heron', unit, 1, True)
+    assert not [name for name in ('.permit', 'unit.yaml', 'home/.jwt_secret', 'home/.credentials_key') if (root / name).exists()]
+    later = Host(service.root, ProcessRuntime, idle=.2)
+    try:
+        reply = answered(later, 2, 'recall')
+        assert 'Notebook preference: cedar' in reply and 'File entry: cedar' in reply, reply
+        assert dict(later.store.db.execute('SELECT unit,issued,confirmed FROM generations').fetchone()) == {
+            'unit': unit, 'issued': 2, 'confirmed': 2}
+        runs = later.store.receipt('heron', 1)['run_id'], later.store.receipt('heron', 2)['run_id']
+        with closing(sqlite3.connect(f'{(root / "db/deerflow.db").as_uri()}?mode=ro', uri=True)) as connection:
+            assert {row[0] for row in connection.execute('SELECT run_id FROM runs')} >= set(runs)
+    finally:
+        later.close()
