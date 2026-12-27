@@ -13,6 +13,7 @@ The host never starts a second writer because a Pod is missing or a node is sile
 - A stop is proven when a Pod that is being deleted was never scheduled, or when the kubelet reports every container, including init and ephemeral ones, as terminated with a container ID and an exit code. An unknown end such as `ContainerStatusUnknown` proves nothing, with or without a container ID. Neither does a status that is missing, incomplete, duplicated or malformed.
 - The kubelet can also report `ContainerStatusUnknown` for a container that never started, for example after a failed image pull. Such a boot needs the manual release too.
 - After the proof the host removes its own finalizer, the boot Secret and then the record.
+- The maintenance Pod of a [snapshot](SNAPSHOTS.md#snapshot-a-stopped-kubernetes-unit) counts as a boot. It has the same name, finalizer and record, and its boot ID starts with `maintenance-`.
 - An open record blocks the next boot **and** the delete of the Bot. Inbound messages stay in the host queue. There is no automatic failover and no timeout that releases the fence.
 
 A launch that the API server refuses, for example because of a quota, clears without an operator. A launch request without an answer stays fenced.
@@ -80,6 +81,8 @@ If the node does not answer:
 `--writer-stopped` is your statement that the node cannot write any more. **If it is wrong, two writers can corrupt the database.** The tool refuses another boot, another node, a Pod that is not being deleted, and a volume that is still attached. It never forces a delete, taints a node or touches a CSI finalizer. Use `--node unscheduled` when the record and the Pod name no node. That means only that the host never saw a node: it can be lost between the Pod request and the first answer. The release then rests on the empty `attached` list and on your own check that no Gateway of this unit runs.
 
 For a host in owner mode, add `--owner-mode` before the command.
+
+The same tool can [snapshot a stopped unit](SNAPSHOTS.md#snapshot-a-stopped-kubernetes-unit) to the bucket of its registration.
 
 Each read checks the types of the record, that its fields fit together, that its stop evidence has a known form for the same Pod and node, and that its volume is the registered one. A record that fails blocks boot, delete and the tool, `release` included. Prove that the writer stopped before you move that file away.
 
@@ -171,6 +174,7 @@ These need changes outside the cloud modules:
 
 ## Limits
 
+- Snapshots are manual and need a stopped host. No Bot returns to service from one; see [the limits](SNAPSHOTS.md#limits-of-the-cloud-snapshot).
 - Every abrupt node loss needs a manual release, including a reclaimed spot node and a deleted Node object. Use nodes that end gracefully.
 - While the host is down, a deleted Pod stays `Terminating` because of the finalizer. This also holds up `kubectl drain`. Start the host or run `stop`.
 - The proof trusts the kubelet, the Kubernetes API and its administrators. Someone who edits Pod status or finalizers can forge it.

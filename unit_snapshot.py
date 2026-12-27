@@ -250,14 +250,21 @@ def _build(root, unit, epoch, work):
     return archive
 
 
-def publish_unit(snapshots, root, unit, epoch, scratch):
-    """Archive a stopped unit in a private temporary directory and publish it, with its locks held throughout."""
-    _check_identity(snapshots, unit, epoch)
+@contextlib.contextmanager
+def archived_unit(root, unit, epoch, scratch):
+    """Archive a stopped unit in a private temporary directory. Its locks are held until the block ends."""
     root, scratch = Path(root).resolve(strict=True), Path(scratch).resolve(strict=True)
     if scratch.is_relative_to(root):
         raise SnapshotRefused('the scratch directory must be outside the unit')
     with _stopped_unit(root, unit, epoch) as directory, tempfile.TemporaryDirectory(prefix='.unit-snapshot-', dir=scratch) as work:
-        return snapshots.publish(epoch, _build(directory, unit, epoch, Path(work)))
+        yield _build(directory, unit, epoch, Path(work))
+
+
+def publish_unit(snapshots, root, unit, epoch, scratch):
+    """Archive a stopped unit and publish it, with its locks held throughout."""
+    _check_identity(snapshots, unit, epoch)
+    with archived_unit(root, unit, epoch, scratch) as archive:
+        return snapshots.publish(epoch, archive)
 
 
 def _read_index(source, unit, epoch):
@@ -323,8 +330,52 @@ def _sync(target):
     os.fsync(target.fileno())
 
 
+def _members(source, index):
+    """Yield every file entry with the source at its content, which the caller must consume.
+
+    Every tar header must be the one that its index entry produces.
+    """
+    for path, size, executable in index['files']:
+        header = _header(path, size, executable)
+        if source.read(len(header)) != header:
+            raise SnapshotRefused('invalid unit archive: a member does not match the index')
+        yield path, size, executable
+        if source.read(-size % BLOCK) != _padding(size):
+            raise SnapshotRefused('invalid unit archive: invalid padding')
+    if source.read() != bytes(2 * BLOCK):
+        raise SnapshotRefused('invalid unit archive: invalid end')
+
+
+def _check_archived_database(database):
+    try:
+        with contextlib.closing(sqlite3.connect(f'{database.as_uri()}?mode=ro', uri=True)) as connection:
+            if connection.execute('PRAGMA journal_mode').fetchone() != ('delete',):
+                raise SnapshotRefused('the restored database expects a write-ahead log')
+            _check_database(connection)
+    except sqlite3.Error as error:
+        raise SnapshotRefused(f'the restored database cannot be read: {error}') from error
+
+
+def check_archive(archive, unit, epoch, scratch):
+    """Verify an archive that another machine built, as a restore would. Only its database is written out.
+
+    The other files stay packed, because names that differ in case only cannot be unpacked on every host.
+    """
+    with tempfile.TemporaryDirectory(prefix='.unit-check-', dir=scratch) as work:
+        database = Path(work).resolve() / 'deerflow.db'
+        with archive.open('rb') as source:
+            index, _ = _read_index(source, unit, epoch)
+            for path, size, _ in _members(source, index):
+                if path == DATABASE:
+                    with _create(database) as target:
+                        _copy(source, target, size)
+                else:
+                    source.seek(size, os.SEEK_CUR)
+        _check_archived_database(database)
+
+
 def _unpack(archive, staging, unit, epoch):
-    """Write an archive below a new private directory. Every tar header must be the one that its index entry produces."""
+    """Write an archive below a new private directory."""
     with archive.open('rb') as source:
         index, raw = _read_index(source, unit, epoch)
         staging.mkdir(mode=0o700)
@@ -335,25 +386,12 @@ def _unpack(archive, staging, unit, epoch):
         volume.mkdir(mode=0o700)
         for path in index['directories']:
             _private_directory(volume, path)
-        for path, size, executable in index['files']:
-            header = _header(path, size, executable)
-            if source.read(len(header)) != header:
-                raise SnapshotRefused('invalid unit archive: a member does not match the index')
+        for path, size, executable in _members(source, index):
             _private_directory(volume, path.rpartition('/')[0])
             with _create(volume / path, executable) as target:
                 _copy(source, target, size)
                 _sync(target)
-            if source.read(-size % BLOCK) != _padding(size):
-                raise SnapshotRefused('invalid unit archive: invalid padding')
-        if source.read() != bytes(2 * BLOCK):
-            raise SnapshotRefused('invalid unit archive: invalid end')
-    try:
-        with contextlib.closing(sqlite3.connect(f'{(volume / DATABASE).as_uri()}?mode=ro', uri=True)) as connection:
-            if connection.execute('PRAGMA journal_mode').fetchone() != ('delete',):
-                raise SnapshotRefused('the restored database expects a write-ahead log')
-            _check_database(connection)
-    except sqlite3.Error as error:
-        raise SnapshotRefused(f'the restored database cannot be read: {error}') from error
+    _check_archived_database(volume / DATABASE)
     for directory, _, _ in os.walk(staging):
         sync_directory(directory)
 

@@ -1,8 +1,8 @@
 # Epoch snapshots in object storage
 
-`object_store.py` stores one archive file per epoch under the S3 prefix of one Bot registration. `unit_snapshot.py` makes that archive from a stopped unit and restores it into a new staging directory. `idle_snapshot.py` lets the host do the first part after an idle stop. `unit_recovery.py` puts a missing unit back from such a snapshot, by hand. Together they cover the storage part of the "verified epoch-scoped snapshot" and "`MANIFEST`-last" clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332).
+`object_store.py` stores one archive file per epoch under the S3 prefix of one Bot registration. `unit_snapshot.py` makes that archive from a stopped unit and restores it into a new staging directory. `idle_snapshot.py` lets the host do the first part after an idle stop. `unit_recovery.py` puts a missing unit back from such a snapshot, by hand. `cloud_recovery.py snapshot` archives the volume of a stopped Kubernetes unit through a maintenance Pod. Together they cover the storage part of the "verified epoch-scoped snapshot" and "`MANIFEST`-last" clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332).
 
-**Status:** a library, two manual operator commands and an opt-in for the `process` backend. **By default no Bot is backed up automatically**, and no unit is ever restored automatically. The code was tested offline against a simulated S3, never against a real bucket, and never on a mounted cloud volume.
+**Status:** a library, three manual operator commands and an opt-in for the `process` backend. **By default no Bot is backed up automatically**, and no unit is ever restored automatically. The code was tested offline against a simulated S3 and a simulated Kubernetes API, never against a real bucket or cluster, and never on a mounted cloud volume.
 
 ## Snapshot at every idle stop
 
@@ -74,7 +74,7 @@ bot forget-snapshots <unit>    # ends the sweeps and deletes nothing in S3
 
 ### Gaps
 
-- `docker`, `cells` and `kubernetes` are not supported. Their stop needs other evidence, and a free lock is not enough there.
+- `docker`, `cells` and `kubernetes` are not supported. Their stop needs other evidence, and a free lock is not enough there. For `kubernetes` there is a [manual command](#snapshot-a-stopped-kubernetes-unit).
 - Only an idle stop makes a snapshot. A host stop, a crash and a stop confirmed with `confirm-stop` do not. An epoch that was missed is not made up for, so a Bot that sleeps for long can have an older snapshot or none.
 - The limit of publishers counts Bots of one host process, not bytes, and nothing checks the free disk space. Another host on the same machine has its own limit. A child that even `SIGKILL` does not end no longer counts, so that it cannot stop the snapshots of all other Bots.
 - The line lives in memory and has no maximum length. A Bot that is woken while it waits joins again at the end after its next idle stop. With slow storage a snapshot can therefore come long after the idle stop.
@@ -91,9 +91,9 @@ bot forget-snapshots <unit>    # ends the sweeps and deletes nothing in S3
 
 ## Snapshot a stopped unit
 
-You need the unit root on this machine: `<state>/units/<bot>` of a local backend, or the mounted volume of a cloud unit. Cloud volumes are `ReadWriteOncePod`, and this repository has no maintenance Pod that mounts one, so that step is yours.
+You need the unit root on this machine: `<state>/units/<bot>` of a local backend. The volume of a cloud unit is `ReadWriteOncePod` and not on this machine; use the [next section](#snapshot-a-stopped-kubernetes-unit) for it.
 
-1. **Stop the writer.** Stop the host (`botctl stop`), and confirm that the unit has no Gateway process, container or Pod and no sandbox cell. For a cloud unit, use the evidence in [CLOUD.md](CLOUD.md#what-counts-as-a-stopped-writer).
+1. **Stop the writer.** Stop the host (`botctl stop`), and confirm that the unit has no Gateway process, container or Pod and no sandbox cell.
 2. **Keep the unit in maintenance until the command ends.** Do not start the host, and do not delete the Bot.
 3. **Read the identity and the epoch** from the host's `control.db`, not from the volume. The command compares them with the volume.
 
@@ -101,7 +101,7 @@ You need the unit root on this machine: `<state>/units/<bot>` of a local backend
    sqlite3 .state/control.db 'SELECT bot, unit, issued FROM generations'
    ```
 
-   `unit` is the `cloud_unit` of a cloud Bot. The epoch is `issued`, the number of the last boot. If a boot failed before its Gateway started, the volume is still at an earlier epoch and the command refuses. Find out why before you use the number in `.generation`.
+   The epoch is `issued`, the number of the last boot. If a boot failed before its Gateway started, the volume is still at an earlier epoch and the command refuses. Find out why before you use the number in `.generation`.
 4. **Publish.** `--scratch` is an existing directory outside the unit, with room for the archive and a second copy of the database.
 
    ```sh
@@ -131,6 +131,72 @@ The command prints the manifest. Record it with the epoch. If the command fails,
 Symbolic links, hard links, sockets, pipes and devices are refused anywhere outside the parts that are left out. A hard link in a workspace could otherwise bring in a secret under another name. A `.memory.journal.json` means that a memory write was interrupted. It is refused too. DeerFlow finishes such a write when it next reads or changes that memory; a start alone may not be enough, and this path was not tested. Files left in `.recovery` without a journal are also refused, and nothing removes them automatically.
 
 **The archive is private data.** It holds conversations, files and memory in plain text, and the database holds the password hash of the unit's account and any tokens that DeerFlow stored encrypted. The scratch copies are only open to your account and are removed at the end, also after an error, Ctrl-C, SIGTERM or a closed terminal. A `kill -9` or a power loss leaves a `.unit-snapshot-*` directory, which you must delete.
+
+## Snapshot a stopped Kubernetes unit
+
+This is manual, for one Bot at a time, and nothing runs it by itself. The host stays stopped for the whole time.
+
+Before the first use, **build and push the image again** (`Dockerfile.cloud`, see the [README](README.md#kubernetes-sandbox)) and point `BOT_KUBE_IMAGE` to it. An earlier image does not have the program of the maintenance Pod in `/maintenance`. The Bot must have been registered with `BOT_SNAPSHOT_BUCKET` set.
+
+1. **Let the Bot go idle, then stop the host.** `status` must show the phase `stopped`, and `cloud_boot` must be `null`.
+2. **Read the identity**, with the same `BOT_KUBE_*` and `BOT_SNAPSHOT_*` settings as the host. `record` and `pod` must be `null` and `attached` empty.
+
+   ```sh
+   .venv/bin/python cloud_recovery.py --root .state/cloud inspect heron
+   ```
+3. **Snapshot**, with `generation.unit` and `generation.issued` from there:
+
+   ```sh
+   .venv/bin/python cloud_recovery.py --root .state/cloud snapshot heron --unit <unit> --epoch <issued>
+   ```
+4. **Start the host.**
+
+With a release, use `botctl call recover snapshot heron --unit <unit> --epoch <issued>`. For a host in owner mode, add `--owner-mode` before the command; `botctl` does that itself.
+
+The command prints the manifest. `recorded` says whether `control.db` now names this epoch as the last snapshot. It is `false` if an alarm came due meanwhile; the snapshot is then stored, verified and restorable all the same.
+
+### Steps
+
+1. The command takes the lock of the ledger and keeps it until the end, so no host can start.
+2. It checks the conditions below. A refusal here has requested no Pod.
+3. It records a boot in `units/<bot>.boot`, with a name that starts with `maintenance-`, and creates a Secret and a Pod. The Pod has **the name, the finalizer and the record of a Gateway Pod**, so the two can never exist together.
+4. The Pod checks `.generation` against the unit and epoch, takes the writer lock and builds [the archive](#what-the-archive-holds). It offers the archive on Pod loopback only.
+5. The host fetches the archive over `kubectl port-forward`, up to three times if the transfer breaks, and compares size and SHA-256.
+6. The host deletes the Pod and waits for the [proof of a stopped writer](CLOUD.md#what-counts-as-a-stopped-writer). Without the proof nothing is uploaded.
+7. The host checks the archive as a restore would, and publishes it under `bots/<unit>/` in the bucket of the registration. There is no option for another bucket or prefix.
+
+| Condition | Checked where |
+| --- | --- |
+| The namespace has the recorded UID; bucket, endpoint and storage class are those of the registration | host |
+| `--unit` and `--epoch` are the recorded unit and the last epoch issued, and that epoch was confirmed | host |
+| No Pod or Secret of the unit exists, and no recorded boot may still run | host |
+| The claim is bound to the recorded volume, both are exclusive, and no `VolumeAttachment` is left | host |
+| Every message is answered, no alarm is due, and the Bot is not being deleted | host |
+| The bucket answers a read | host |
+| `.generation` names the same unit and epoch, and `.writer` is free | Pod |
+
+### What the Pod gets
+
+One Secret with the unit, the epoch and a random token for this one archive. It gets no AWS or cluster credential, no bucket name, no service account token and none of the keys of a Gateway. The token is not printed or logged. The Pod needs no right beyond the [table in CLOUD.md](CLOUD.md#permissions).
+
+### If it fails
+
+After an error, Ctrl-C, SIGTERM or a closed terminal, the command ends the Pod in the same way, removes its copies and exits with an error. Run it again when the cause is fixed: with the same image, an unchanged volume gives the same archive.
+
+**If the Pod is not proven stopped, the Bot can neither wake nor be deleted.** This is the case when the node does not answer, and after a `kill -9` or a crash of this machine. The record is still there then, and `status` shows it as `cloud_boot`. A new snapshot is refused too. Use `cloud_recovery.py stop`, or `release` if the node is lost, as for a [Gateway](CLOUD.md#recover-after-host-loss). A `delete` ends an abandoned Pod itself if its node answers. Nothing forces a delete or takes a finalizer of someone else off.
+
+An abandoned Pod ends its program after one hour and stays as evidence. After a `kill -9`, its `kubectl port-forward` can run until then, and `<bot>.snapshot` keeps a copy of the archive until the next start of the host, snapshot or delete.
+
+### Limits of the cloud snapshot
+
+- **It was never run against a real cluster.** The tests run the real program of the Pod as a local process behind a simulated API, without `kubectl`, a container, a CSI driver or a kubelet.
+- **There is no way back into service.** `unit_recovery.py` refuses a cloud Bot. You can only [restore into a staging directory](#restore-into-a-staging-directory) for inspection.
+- The host cannot tell how the last Gateway ended, only that it did. A Gateway that was killed can leave memory work unfinished, although every message is answered.
+- The archive must be ready within 30 minutes, building and transfer together may take one hour, and the command gives up when the port-forward does not answer for two minutes. None of this is configurable.
+- The node needs up to 12 GiB of ephemeral storage for the copies in the Pod, and the host needs room for the archive and a second copy of the database. Neither is checked first. The copies are plain text, and the one on the node goes with the Pod.
+- A Pod that never starts, for example because its image cannot be pulled, may leave no proof of its end and then needs the manual release.
+- Another image can bring another SQLite version and so other bytes. A repeat for a published epoch then raises `SnapshotConflict`, and the first snapshot stays.
+- The other limits of [`unit_snapshot.py`](#limits-of-unit_snapshotpy) apply too, such as 5 GiB and unsupported files.
 
 ## Restore into a staging directory
 
@@ -186,7 +252,7 @@ Both commands need `boto3`, the AWS credentials and a region, like the host. The
 
 ### Limits of the recovery
 
-- It is manual, one Bot at a time, and for idle snapshots only. An epoch published by hand is not in `control.db`.
+- It is manual, one Bot at a time, and for idle snapshots of the `process` backend only. An epoch published with `unit_snapshot.py` is not in `control.db`.
 - After a crash or a host stop during a turn, it refuses. It also refuses after a wake without the unit under an older release, which used up an epoch.
 - The host checks the unit at the start of a wake. A directory that disappears or changes later, while the Gateway starts, can still cost the epoch.
 - The host checks only that `db/deerflow.db` is a file with content. It does not notice a damaged database, or an older one under a current marker.
@@ -280,7 +346,7 @@ Beyond the rights for [cleanup](README.md#kubernetes-sandbox), the credentials n
 ## Test
 
 ```sh
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -I -m pytest -q test_object_store.py test_idle_snapshot.py
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -I -m pytest -q test_object_store.py test_idle_snapshot.py test_cloud.py
 ```
 
 `test_idle_snapshot.py` starts the real publisher process, which reaches the simulated S3 over loopback. With the snapshot of `setup.sh` it also backs up one native Gateway, and wakes another one on a recovered unit.
