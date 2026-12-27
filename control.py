@@ -272,6 +272,12 @@ class Control:
             row = db.execute('SELECT unit,issued,confirmed FROM generations WHERE bot=?', (bot,)).fetchone()
             return dict(row)
 
+    def confirmed_generation(self, bot):
+        """The last epoch that a Gateway confirmed, or 0."""
+        with self.lock:
+            row = self.db.execute('SELECT confirmed FROM generations WHERE bot=?', (bot,)).fetchone()
+            return row['confirmed'] if row else 0
+
     def confirm_generation(self, bot, generation):
         with self.transaction() as db:
             if db.execute('''UPDATE generations SET confirmed=issued WHERE bot=? AND unit=? AND issued=?

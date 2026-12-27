@@ -149,7 +149,7 @@ The unit and epoch in the archive, every path, all sizes and every tar header ar
 
 For one case only: a `process` host is stopped, the directory `<state>/units/<bot>` is gone, and the last idle snapshot holds everything that the Bot ever did. `control.db` and `<bot>.login` beside the unit must still be there.
 
-1. **Stop the host before the Bot gets a message.** A wake without the unit uses up the next epoch and creates an empty directory. After that the recovery refuses.
+1. **Stop the host.** If a message or an alarm already tried to wake the Bot, `bot status` shows it as `blocked` with `the unit is lost`. That wake changed nothing: there is no new directory, boot or epoch, and the message waits with its first attempt. The Bot stays blocked after every restart until the unit is back, or until you delete it, which works as usual.
 2. **Confirm that the old writer is stopped.** No Gateway may run on the lost directory, also not where someone moved it. The locks cannot show this, because they went with the directory. Such a Gateway knows its files by path and would write into the recovered unit.
 3. **Ask what stands against it.** `inspect` changes no data; it can create an empty lock file, and SQLite can leave its `-wal` and `-shm` files beside `control.db`. Exit code 0 means ready.
 
@@ -178,14 +178,18 @@ Both commands need `boto3`, the AWS credentials and a region, like the host. The
 | `MANIFEST` in the bucket is exactly the recorded one | It was replaced or removed |
 | The bucket has no object of a later epoch, and nothing foreign under the prefix | `control.db` is older than the Bot |
 
-`inspect` does not download the archive, so a damaged payload shows up only in `recover`. That command verifies the archive as for a [staging restore](#restore-into-a-staging-directory), in `<bot>.snapshot` beside the unit. It then moves the finished directory into place with one rename. Before the rename nothing is at the place of the unit, also after an error, Ctrl-C or SIGTERM, and you can repeat the command. If only the last sync after the rename fails, the command reports an error although the unit is in place. `inspect` then says that it exists.
+`inspect` does not download the archive, so a damaged payload shows up only in `recover`. That command verifies the archive as for a [staging restore](#restore-into-a-staging-directory), in `<bot>.snapshot` beside the unit. It then claims the place with a new empty directory, which fails if anything is there, and renames the finished directory over this claim. So the unit appears complete or not at all, and an error, Ctrl-C or SIGTERM before the rename leaves nothing; you can repeat the command. If only the last sync after the rename fails, the command reports an error although the unit is in place. `inspect` then says that it exists.
 
-**The command writes the `.generation` marker itself**, which the archive leaves out. This is why the boot guard accepts the unit, and why the conditions are strict. The marker names the unit and epoch that `control.db` confirmed. Its third field, `confirmed`, was never recorded; it is set to the epoch minus one, and the boot guard does not read it. No permit, key or login is copied.
+**The command writes the `.generation` marker itself**, which the archive leaves out. This is why the boot guard accepts the unit, and why the conditions are strict. The marker names the unit and epoch that `control.db` confirmed. A marker of a normal boot has a third field, `confirmed`. Its value for that boot was never recorded, so it is left out here; the boot guard compares the unit and the epoch only. No permit, key or login is copied.
 
 ### Limits of the recovery
 
 - It is manual, one Bot at a time, and for idle snapshots only. An epoch published by hand is not in `control.db`.
-- After a crash, a host stop during a turn, or a wake without the unit, it refuses. There is no override. Only the [backup](DEPLOY.md#back-up-upgrade-and-roll-back) helps then.
+- After a crash or a host stop during a turn, it refuses. It also refuses after a wake without the unit under an older release, which used up an epoch.
+- The host checks for the unit at the start of a wake. A directory that disappears later, while the Gateway starts, still costs the epoch.
+- Nothing else may use the place of the unit meanwhile. The locks keep hosts and publishers out, but not other programs. Files that such a program puts there are never replaced; the recovery then fails. Only the empty claim itself can be replaced, also if another program started to use it.
+- A `kill -9` or a power loss between the claim and the rename leaves an empty directory. So can a SIGTERM at the very moment of the claim. The host does not boot on it, and `inspect` says that it exists. Remove it with `rmdir` and repeat.
+- There is no override of a refusal. Only the [backup](DEPLOY.md#back-up-upgrade-and-roll-back) helps then.
 - **Never use it on a restored backup of the state.** Objects of later epochs reveal an old `control.db`, but later boots that published nothing do not.
 - If all of `<state>/units` is lost, the login is lost too, and it refuses.
 - What the archive leaves out is new or gone, as for a staging restore. Files of the unit that were changed by hand after the stop are not in it.
