@@ -50,6 +50,23 @@ No outcome in this table blocks the Bot or loses its volume. A child that even `
 
 The host uses the stored bucket and endpoint, also after `BOT_SNAPSHOT_ON_IDLE` is switched off. It then still needs `boto3` and the credentials. While a Bot has a stored target, the host refuses to start with another bucket or endpoint. To move, delete these Bots first.
 
+### After a delete
+
+S3 can finish an upload after both sweeps, and it names no time after which that is impossible. So the transaction that forgets the Bot leaves a record in `control.db`: the random `unit`, the bucket, the endpoint, and the times of the delete and of the last clean sweep. It holds no Bot name, route, content or credentials. A new Bot with the same name gets another `unit`, so a sweep never touches its objects.
+
+One background thread of the host purges these prefixes, one at a time: right after the delete, after one minute, and then at doubling intervals up to once a day. A failure is retried after one minute, then also at doubling intervals. Every start of the host schedules each record for a sweep. Bots and commands do not wait for storage requests. On shutdown the host waits up to one second for the thread.
+
+The sweeps go on with `BOT_SNAPSHOT_ON_IDLE` switched off and on every backend, and need `boto3` and the credentials. They always use the recorded bucket and endpoint, never the current settings. After a move, the credentials must therefore still reach the old bucket.
+
+**A record never expires by itself.** Only you can decide that no late upload is possible any more, or that the bucket is gone:
+
+```sh
+bot retired-snapshots          # unit, bucket, endpoint, retired, clean, error
+bot forget-snapshots <unit>    # ends the sweeps and deletes nothing in S3
+```
+
+`retired` and `clean` are Unix times, and `error` is that of the last sweep in this host process. A sweep that already runs is finished. Before you forget a prefix, check that `clean` is well after `retired` and that `error` is `null`. An upload that lands later stays in the bucket.
+
 ### Gaps
 
 - `docker`, `cells` and `kubernetes` are not supported. Their stop needs other evidence, and a free lock is not enough there.
@@ -61,7 +78,9 @@ The host uses the stored bucket and endpoint, also after `BOT_SNAPSHOT_ON_IDLE` 
 - A `process` unit runs as your account and can read the AWS credentials of the host. The host does not pass them to the unit and they are not in the archive, but nothing isolates them.
 - A bucket is known by its name and endpoint. The same name in another account is not detected.
 - After a restore of a [local backup](DEPLOY.md#back-up-upgrade-and-roll-back), epochs repeat. The snapshots fail with a conflict until the epoch passes the highest published one. A Bot whose first snapshot is newer than the backup has no stored target after it. Its prefix is purged only if it makes a snapshot again before its delete. An older release does not know the target either, so delete such Bots before a downgrade.
-- An upload that lands later than the second sweep would remain. S3 cannot rule that out.
+- An upload that lands after the delete stays until the next successful [sweep](#after-a-delete). The scheduling interval is at most a day, but a backlog, host downtime or storage failures can delay cleanup further.
+- Every deleted Bot that had a stored target costs one small record and at least three S3 list requests per sweep until you forget it. Nothing limits the number of records.
+- Records are lost with `control.db`, and a restored backup lacks those of later deletes. Bots deleted by a release without these records have none. An older release keeps the records but does not sweep. In these cases check `bots/<unit>/` yourself.
 - A `kill -9` of the child or a power loss can leave private copies in `<state>/units/<bot>.snapshot`. The next start of the host removes them, and so does a delete.
 
 ## Snapshot a stopped unit
