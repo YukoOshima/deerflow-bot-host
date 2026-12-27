@@ -111,6 +111,8 @@ class Control:
             CREATE TABLE IF NOT EXISTS snapshots(
                 bot TEXT PRIMARY KEY, unit TEXT NOT NULL UNIQUE, bucket TEXT NOT NULL, endpoint TEXT,
                 epoch INTEGER, manifest TEXT, tail INTEGER, alarm_rev INTEGER);
+            CREATE TABLE IF NOT EXISTS retired_snapshots(
+                unit TEXT PRIMARY KEY, bucket TEXT NOT NULL, endpoint TEXT, retired REAL NOT NULL, clean REAL NOT NULL);
         ''')
         if not any(row['name'] == 'attempt' for row in self.db.execute('PRAGMA table_info(mail)')):
             self.db.execute('ALTER TABLE mail ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0')
@@ -157,7 +159,8 @@ class Control:
         return not self.db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]
 
     def close(self):
-        self.db.close()
+        with self.lock:
+            self.db.close()
         self.owner.close()
 
     @contextmanager
@@ -357,10 +360,28 @@ class Control:
                 raise RuntimeError('another reader keeps deleted rows in the control.db WAL')
         with self.transaction() as db:
             db.execute('DELETE FROM cloud_units WHERE bot=? AND EXISTS(SELECT 1 FROM bots WHERE bot=? AND deleting)', (bot, bot))
+            now = time.time()
+            db.execute('''INSERT INTO retired_snapshots(unit,bucket,endpoint,retired,clean)
+                          SELECT unit,bucket,endpoint,?,? FROM snapshots JOIN bots USING(bot) WHERE bot=? AND deleting''', (now, now, bot))
             db.execute('DELETE FROM snapshots WHERE bot=? AND EXISTS(SELECT 1 FROM bots WHERE bot=? AND deleting)', (bot, bot))
             db.execute('DELETE FROM bots WHERE bot=? AND deleting', (bot,))
         with self.lock:
             self._truncate_wal()  # best effort: only the name and route remain, until the next start at the latest
+
+    def retired_snapshots(self):
+        """The snapshot prefixes of deleted Bots. A record holds no Bot name, and its random unit belongs to no later Bot."""
+        with self.lock:
+            return [dict(row) for row in self.db.execute('SELECT * FROM retired_snapshots ORDER BY retired,unit')]
+
+    def record_sweep(self, unit):
+        with self.transaction() as db:
+            db.execute('UPDATE retired_snapshots SET clean=? WHERE unit=?', (time.time(), unit))
+
+    def forget_retired(self, unit):
+        """The operator takes over a prefix. No sweep starts for it after this commit."""
+        with self.transaction() as db:
+            if not db.execute('DELETE FROM retired_snapshots WHERE unit=?', (unit,)).rowcount:
+                raise ValueError('unknown retired snapshot prefix')
 
     def catalog(self):
         with self.lock:

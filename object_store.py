@@ -100,7 +100,7 @@ class Snapshots:
             from botocore.config import Config
             config = Config(connect_timeout=5, read_timeout=30, ignore_configured_endpoint_urls=True,
                             retries={'mode': 'standard', 'total_max_attempts': 4})
-            return boto3.client('s3', endpoint_url=self.endpoint, config=config)
+            return boto3.session.Session().client('s3', endpoint_url=self.endpoint, config=config)
         except Exception as exc:
             raise RuntimeError('cannot start S3 client; check boto3 and AWS configuration') from exc
 

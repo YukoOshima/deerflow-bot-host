@@ -437,8 +437,10 @@ class Host:
         self.sentinel = sentinel.Sentinel(self.store)
         self.owners = owner.Owners(gateway, self.store) if gateway else None
         self.snapshots = idle_snapshot.IdleSnapshots(self.store, target) if target else None
+        self.sweeper = idle_snapshot.RetiredSweeper(self.store)
         self.pumps = {}
         self.tick()
+        self.sweeper.start()
 
     def worker(self, bot, unit):
         worker = self.pump(self.store, bot, unit, self.idle)
@@ -472,6 +474,7 @@ class Host:
 
     def close(self):
         deadline = time.monotonic() + self.shutdown_grace
+        self.sweeper.shutdown.set()
         for worker in self.pumps.values():
             worker.shutdown.set()
         for worker in self.pumps.values():
@@ -481,6 +484,7 @@ class Host:
                 worker.interrupt_turn()
         for worker in self.pumps.values():
             worker.join()
+        self.sweeper.join(1)
         self.sentinel.close()
         if self.catalog:
             self.catalog.close()
@@ -670,6 +674,11 @@ class Host:
             case 'intent', (bot, intent, 'accepted' | 'rejected' as decision):
                 self.store.settle(bot, intent, decision, 'settled by the operator', held='unknown')
                 return {'bot': bot, 'intent': intent, 'state': decision}
+            case 'retired-snapshots', ():
+                return self.sweeper.report()
+            case 'forget-snapshots', (str() as unit,):
+                self.store.forget_retired(unit)
+                return {'forgotten': unit}
             case 'status', ():
                 return [dict(row, phase=pump.phase, error=pump.error, drained=pump.drained, held=pump.held, sqlite=getattr(pump.runtime, 'sqlite', None),
                              fenced=[item['resource'] for item in self.store.intents(row['bot']) if item['state'] == 'unknown'],
@@ -684,7 +693,7 @@ class Host:
                         for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
             case _:
                 raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, alarm, history, '
-                                 'receipt, im-binding, im-send, im-receipt, grant, intents, intent, status or delete; see README and OWNER')
+                                 'receipt, im-binding, im-send, im-receipt, grant, intents, intent, retired-snapshots, forget-snapshots, status or delete; see README, OWNER and SNAPSHOTS')
 
 
 class Handler(socketserver.StreamRequestHandler):

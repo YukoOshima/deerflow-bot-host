@@ -156,6 +156,8 @@ def quick(monkeypatch):
     monkeypatch.setattr(model_proxy, '_shared', None)
     monkeypatch.setattr(cells, '_shared', None)
     monkeypatch.setattr(idle_snapshot, 'SETTLE', .1)
+    for name, value in {'SWEEP_POLL': .02, 'SWEEP_FIRST': .1, 'SWEEP_LAST': .4}.items():
+        monkeypatch.setattr(idle_snapshot, name, value)
 
 
 @pytest.fixture
@@ -601,6 +603,135 @@ def test_delete_sweeps_an_upload_that_lands_after_its_publisher_ended(service, b
     service.execute('delete', 'heron')
     until(lambda: not service.store.catalog())
     assert first == [[]] and objects() == [] and not list((service.root / 'units').iterdir())
+
+
+def deleted_with_a_held_upload(service, bridge):
+    """Delete a Bot whose payload request is still on its way to S3. Returns the old unit and the release of the request."""
+    arrived, release = bridge.hold()
+    send(service, 1)
+    assert arrived.wait(15)
+    unit = identity(service)
+    service.execute('delete', 'heron')
+    until(lambda: not service.store.catalog())
+    assert objects() == []
+    return unit, release
+
+
+def test_an_upload_after_both_sweeps_is_removed_despite_failures_and_a_reused_name(service, bridge):
+    unit, release = deleted_with_a_held_upload(service, bridge)
+    service.execute('register', 'heron', 'chat')
+    until(lambda: service.tick() or service.pumps['heron'].phase == 'stopped')
+    send(service, 1)
+    settled(service, 'stored', 1)
+    successor = identity(service)
+    kept = objects(successor)
+    assert successor != unit and kept
+    bridge.gate = lambda method, path: 403 if unit in path else None
+    until(lambda: service.execute('retired-snapshots')[0]['error'])
+    release.set()
+    until(lambda: objects(unit))
+    failed, = service.execute('retired-snapshots')
+    assert failed.keys() == {'unit', 'bucket', 'endpoint', 'retired', 'clean', 'error'}
+    assert (failed['unit'], failed['bucket'], failed['endpoint']) == (unit, BUCKET, bridge.url)
+    assert 'heron' not in json.dumps(failed)
+    send(service, 2)
+    settled(service, 'stored', 2)
+    kept = objects(successor)
+    assert objects(unit)
+    bridge.gate = lambda method, path: None
+    until(lambda: not objects(unit))
+    recovered = until(lambda: next((row for row in service.execute('retired-snapshots') if not row['error']), None))
+    assert recovered['clean'] > failed['clean'] and objects(successor) == kept
+
+
+@pytest.mark.parametrize('settings', [{}, {'BOT_SNAPSHOT_ON_IDLE': '1', 'BOT_SNAPSHOT_BUCKET': 'another'}])
+def test_the_next_host_sweeps_the_recorded_destination_only(service, bridge, monkeypatch, settings):
+    unit, release = deleted_with_a_held_upload(service, bridge)
+    service.close()
+    release.set()
+    until(lambda: objects(unit))
+    another = Snapshots('another', f'bots/{unit}/')
+    another.client.create_bucket(Bucket='another')
+    another.client.put_object(Bucket='another', Key=f'bots/{unit}/kept', Body=b'x')
+    for name in ('BOT_SNAPSHOT_ON_IDLE', 'BOT_SNAPSHOT_BUCKET'):
+        monkeypatch.delenv(name)
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    later = Host(service.root, Unit, idle=0, pump=Answers)
+    try:
+        until(lambda: not objects(unit))
+        assert another.residue() == [f'object:bots/{unit}/kept']
+        assert [row['unit'] for row in later.execute('retired-snapshots')] == [unit]
+    finally:
+        later.close()
+
+
+def test_a_sweep_that_hangs_holds_up_neither_the_bots_nor_the_host_stop(service, bridge):
+    send(service, 1)
+    settled(service, 'stored', 1)
+    unit = identity(service)
+    service.execute('delete', 'heron')
+    until(lambda: not service.store.catalog())
+    arrived, release = bridge.hold('GET', unit)
+    assert arrived.wait(15)
+    started = time.monotonic()
+    service.execute('register', 'crane', 'other')
+    service.execute('send', 'other', '1', 'hi')
+    settled(service, 'stored', 1, 'crane')
+    assert not release.is_set() and service.sweeper.is_alive()
+    service.close()
+    assert time.monotonic() - started < 10
+    release.set()
+    service.sweeper.join(15)
+    assert not service.sweeper.is_alive()
+
+
+def test_only_the_operator_ends_the_sweeps_of_a_prefix(service, bridge):
+    send(service, 1)
+    settled(service, 'stored', 1)
+    unit = identity(service)
+    assert service.execute('retired-snapshots') == []
+    service.execute('delete', 'heron')
+    until(lambda: not service.store.catalog())
+    until(lambda: service.execute('retired-snapshots')[0]['clean'] > service.execute('retired-snapshots')[0]['retired'])
+    for command in (['retired-snapshots'], ['forget-snapshots', unit]):
+        with pytest.raises(ValueError, match='not a desk command'):
+            service.as_desk(None, command)
+    with pytest.raises(ValueError, match='unknown retired'):
+        service.execute('forget-snapshots', 'heron')
+    assert service.execute('forget-snapshots', unit) == {'forgotten': unit}
+    assert service.execute('retired-snapshots') == []
+    time.sleep(1)
+    bridge.seen.clear()
+    time.sleep(.5)
+    assert bridge.seen == []
+
+
+def test_sweeps_become_rarer_and_a_failure_is_retried_soon(tmp_path, monkeypatch):
+    store = Control(tmp_path)
+    outcomes = iter([None, None, None, None, RuntimeError('offline'), RuntimeError('offline'), None])
+    delays = []
+
+    def purge(self):
+        if error := next(outcomes):
+            raise error
+
+    monkeypatch.setattr(Snapshots, 'purge', purge)
+    try:
+        store.register('heron', 'chat')
+        store.confirm_generation('heron', store.issue_generation('heron'))
+        unit = store.plan_snapshot('heron', BUCKET, None)['unit']
+        store.begin_delete('heron')
+        assert store.retired_snapshots() == []
+        store.finish_delete('heron')
+        sweeper = idle_snapshot.RetiredSweeper(store)
+        for attempt in range(7):
+            assert sweeper.step() and not sweeper.step()
+            delays.append(sweeper.schedule[unit]['delay'])
+            sweeper.schedule[unit]['due'] = 0
+        assert delays == [.1, .2, .4, .4, .1, .2, .1]
+    finally:
+        store.close()
 
 
 def test_a_delete_that_cannot_reach_the_bucket_stays_listed_until_a_retry(service, bridge):
