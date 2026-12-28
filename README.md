@@ -178,6 +178,8 @@ Set `BOT_DEERFLOW_ROOT` to the absolute path of the classic checkout containing 
 
 The optional catalog extends the local desk with model names, installed skill descriptions and explicitly approved MCP tools. No provider keys, server headers or skill bodies are returned by options. Leave the root unset for the original host-only choices. Kubernetes has no connection to these loopback services.
 
+Catalog lookups run outside the host command lock so other Bots can receive messages and alarms while a lookup waits. The host checks the Bot and draft again before saving. If the model broker times out or exits, the next model request starts a fresh broker. It does not inherit grants: Bots using that broker need a new boot to regain model access.
+
 - `deerflow:<name>` selects a configured or enabled managed model. A separate host process uses the pinned harness's native model factory and the checkout's configuration. Install any provider dependencies there. The Bot receives only a per-boot model grant. The broker supports incremental output when the provider streams; legacy host proxy behavior is unchanged.
 - `skill:<name>` loads enabled public, integration or default-user installed SKILL.md instructions, not assets, scripts, secret-dependent or evolution-managed skills. Names must be unique and the combined instructions must fit 60 KiB. Refresh the editor after installation. Review instructions before enabling them: the model can still use separately granted tools.
 - `mcp` is an optional array of opaque tool IDs. Set `BOT_MCP_SERVERS` to approved names in `extensions_config.json`, then restart. Only use trusted, read-only endpoints (HTTPS or loopback HTTP, Streamable HTTP or SSE). The tool must explicitly advertise readOnlyHint. This is not independent verification. No stdio, OAuth, task or user identity forwarding. For secret headers use a host environment reference such as `$BOT_MCP_HEADER_DOCS`. The broker rechecks server configuration and tool metadata before each invocation. A changed or unavailable selection is not silently replaced.
@@ -252,7 +254,7 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 | `evidence/shutdown.jsonl`, `evidence/shutdown.patch` | Per-trial events and outcomes; proof-of-fix diff, not applied to the live snapshot. |
 | `browser.py`, `browser.mjs`, `hosted.html`, `hosted.js` | Production UI on two loopback origins, HTTP ingress, Playwright and a local SDK receipt viewer. |
 | `cells.py`, `test_cells.py` | Cell broker: DeerFlow's provisioner API over one AIO sandbox container per sandbox ID, at most four per unit, with isolation and lifecycle tests. |
-| `test_host.py` | Offline tests for hostile or broken units: planted links, slow requests, interrupted deletes. |
+| `test_host.py` | Offline tests for hostile or broken units: planted links, slow requests, interrupted deletes. A slow catalog holds up only the command that needs it, and that command is checked again before it commits. |
 | `model_proxy.py`, `test_model_proxy.py` | Host-side proxy that holds the model provider key. |
 | `model.py`, `fake_provider.py` | A full turn through that proxy against a local OpenAI-compatible provider. |
 | `delete.py` | Delete a running, stopped and orphaned Bot. Check that a second Bot survives and an independent Classic Gateway retains exactly the same Run, messages and events for the same thread ID. |

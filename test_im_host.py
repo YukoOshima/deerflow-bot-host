@@ -2,13 +2,14 @@
 import json
 import threading
 import time
+from unittest.mock import Mock
 
 import pytest
 
 import im_bridge
 from fixtures import until
 from host import Handler, Host, Server
-from im_core import Courier, HostError, ask
+from im_core import Courier, HostError, Ledger, ask, retire_deleted
 from test_im_core import Recorder, ledger, state
 
 SHARED = ledger, state
@@ -58,11 +59,20 @@ def answer(host, seq, reply):
     assert host.store.send_once('heron', seq, 'chat', reply, run_id=f'run-{seq}', status='success').status == 'accepted'
 
 
-def test_one_turn_through_the_real_host_and_a_registration_that_changes(service, state, ledger, tmp_path):
+@pytest.fixture
+def config(tmp_path):
     token = tmp_path / 'token'
     token.write_text('10001:' + 'k' * 35)
     token.chmod(0o600)
-    config = {'telegram': {'token_file': str(token)}}
+    return {'telegram': {'token_file': str(token)}}
+
+
+def delete_bot(host):
+    host.execute('delete', 'heron')
+    until(lambda: not host.store.catalog() and 'heron' not in host.pumps)
+
+
+def test_one_turn_through_the_real_host_and_a_registration_that_changes(service, state, ledger, config):
     control = state / 'control.sock'
     bound = im_bridge.bind(ledger, control, config, 'telegram', '42', 'heron', 'chat')
     channel = Recorder(ledger)
@@ -76,15 +86,22 @@ def test_one_turn_through_the_real_host_and_a_registration_that_changes(service,
     assert [sent[:2] for sent in channel.sent] == [('42', 'hi there')]
 
     channel.receive('42', 'telegram:10001:42:2', 'for the old Bot', time.time() + 1)
-    service.execute('delete', 'heron')
-    until(lambda: not service.store.catalog())
-    assert courier.turn() == 2
-    until(lambda: 'heron' not in service.pumps)
+    delete_bot(service)
     service.execute('register', 'heron', 'chat')
     assert courier.turn() is None
-    assert ledger.status()['bindings'][0]['state'] == 'stale' and service.store.catalog()[0]['tail'] == 0
+    assert not ledger.status()['bindings'] and ledger.status()['ended'][0]['dropped'] == 1
     with pytest.raises(HostError):
         ask(control, ['im-send', 'heron', 'chat', bound['registration_id'], 'late', 'late'])
+
+    again = im_bridge.bind(ledger, control, config, 'telegram', '42', 'heron', 'chat')
+    assert again['registration_id'] != bound['registration_id']
+    replacement = Courier(ledger, channel, ledger.active()[0], control, threading.Event())
+    assert channel.receive('42', 'telegram:10001:42:2', 'for the old Bot', time.time() + 1) == 'duplicate'
+    replacement.turn()
+    assert service.store.catalog()[0]['tail'] == 0 and len(channel.sent) == 1
+    channel.receive('42', 'telegram:10001:42:3', 'for the new Bot', time.time() + 1)
+    replacement.turn()
+    assert service.store.receipt('heron', 1)['text'] == 'for the new Bot'
 
 
 def test_a_bot_that_is_deleted_between_two_parts_sends_no_more(service, state, ledger, monkeypatch):
@@ -103,9 +120,97 @@ def test_a_bot_that_is_deleted_between_two_parts_sends_no_more(service, state, l
         return send(*request)
 
     monkeypatch.setattr(channel, 'send', send_and_delete)
-    assert courier.turn() == 2
-    assert len(channel.sent) == 1 and ledger.rows('SELECT state,started FROM events') == [{'state': 'accepted', 'started': None}]
-    assert 'unknown binding' in ledger.status()['bindings'][0]['problem']
+    assert courier.turn() is None
+    assert len(channel.sent) == 1 and ledger.rows('SELECT state,started FROM events') == [{'state': 'dropped', 'started': None}]
+
+
+class Interrupted(Idle):
+    """A pump whose host stops before the delete is complete."""
+
+    def run(self):
+        self.shutdown.wait()
+
+
+def test_a_deletion_is_visible_from_its_fence_on_and_survives_an_interrupted_delete_and_restarts(state):
+    first = Host(state, pump=Interrupted)
+    first.execute('register', 'heron', 'chat')
+    pinned = first.store.binding('heron', 'chat')['registration_id']
+    question = ['im-registrations', pinned, 'never-issued']
+    assert first.ingress(question) == {'registrations': {pinned: 'live', 'never-issued': 'unknown'}}
+    first.execute('delete', 'heron')
+    assert first.ingress(question) == {'registrations': {pinned: 'deleted', 'never-issued': 'unknown'}}
+    first.close()
+
+    second = Host(state, pump=Idle)
+    assert second.store.deleting('heron') and second.ingress(question)['registrations'][pinned] == 'deleted'
+    second.pumps['heron'].abort()
+    until(lambda: second.pumps['heron'].phase == 'deleted')
+    second.execute('register', 'heron', 'chat')
+    current = second.store.binding('heron', 'chat')['registration_id']
+    second.close()
+
+    third = Host(state, pump=Idle)
+    assert third.ingress(['im-registrations', pinned, current])['registrations'] == {pinned: 'deleted', current: 'live'}
+    records = [dict(row) for row in third.store.db.execute('SELECT * FROM retired_registrations')]
+    assert [record['registration_id'] for record in records] == [pinned] and records[0].keys() == {'registration_id', 'retired'}
+    third.close()
+
+
+@pytest.mark.parametrize('command', [['im-registrations'], ['im-registrations', None], ['im-registrations', *['id'] * 101]])
+def test_a_malformed_review_is_refused(service, state, command):
+    with pytest.raises(HostError, match='bad ingress command'):
+        ask(state / 'control.sock', command)
+
+
+def test_an_offline_bridge_ends_the_binding_at_its_next_start(service, state, config):
+    control = state / 'control.sock'
+    first = Ledger(state / 'im')
+    im_bridge.bind(first, control, config, 'telegram', '42', 'heron', 'chat')
+    Recorder(first).receive('42', 'telegram:10001:42:1', 'for the old Bot', time.time() + 1)
+    first.close()
+    delete_bot(service)
+    service.execute('register', 'heron', 'chat')
+    second = Ledger(state / 'im')
+    channel = Recorder(second)
+    channel.listen = lambda stop: stop.wait()
+    bridge = im_bridge.Bridge(second, control, {'telegram': channel})
+    bridge.start()
+    assert not bridge.couriers and not second.kept() and second.rows('SELECT state,text FROM events') == [{'state': 'dropped', 'text': None}]
+    bridge.close()
+    second.close()
+    assert service.store.catalog()[0]['tail'] == 0 and not channel.sent
+
+
+def test_binding_without_a_running_bridge_frees_the_sender_and_the_name_first(service, state, ledger, config):
+    control = state / 'control.sock'
+    service.execute('register', 'crane', 'other')
+    im_bridge.bind(ledger, control, config, 'telegram', '42', 'heron', 'chat')
+    with pytest.raises(ValueError, match='already has a binding'):
+        im_bridge.bind(ledger, control, config, 'telegram', '42', 'crane', 'other')
+    service.execute('delete', 'heron')
+    im_bridge.bind(ledger, control, config, 'telegram', '42', 'crane', 'other')
+    until(lambda: 'heron' not in service.pumps)
+    service.execute('register', 'heron', 'chat')
+    im_bridge.bind(ledger, control, config, 'telegram', '43', 'heron', 'chat')
+    assert [(row['sender'], row['bot']) for row in ledger.kept()] == [('42', 'crane'), ('43', 'heron')]
+
+
+def test_an_owner_who_cannot_be_verified_keeps_the_messages_and_hides_no_deletion(service, state, ledger, config):
+    control = state / 'control.sock'
+    im_bridge.bind(ledger, control, config, 'telegram', '42', 'heron', 'chat')
+    channel = Recorder(ledger)
+    courier = Courier(ledger, channel, ledger.active()[0], control, threading.Event())
+    channel.receive('42', 'telegram:10001:42:1', 'hello', time.time() + 1)
+    service.owners = Mock(check=lambda account: 'the Gateway check failed: ConnectError')
+    assert courier.turn() == 2 and not retire_deleted(ledger, control)
+    assert ledger.rows('SELECT state,text FROM events') == [{'state': 'received', 'text': 'hello'}]
+    service.owners = None
+    courier.turn()
+    assert service.store.receipt('heron', 1)['text'] == 'hello'
+    service.owners = Mock(check=lambda account: 'the Gateway check failed: ConnectError')
+    service.execute('delete', 'heron')
+    assert courier.turn() is None and not ledger.kept()
+    service.owners = None
 
 
 def test_the_largest_message_fits_a_host_command(service, state, ledger):

@@ -143,6 +143,7 @@ class Control:
                 epoch INTEGER, manifest TEXT, tail INTEGER, alarm_rev INTEGER);
             CREATE TABLE IF NOT EXISTS retired_snapshots(
                 unit TEXT PRIMARY KEY, bucket TEXT NOT NULL, endpoint TEXT, retired REAL NOT NULL, clean REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS retired_registrations(registration_id TEXT PRIMARY KEY, retired REAL NOT NULL);
         ''')
         self.db.execute(RESTORES)
         add_volume_identity(self.db)
@@ -222,17 +223,17 @@ class Control:
                    (bot, *identity, json.dumps(policy) if policy is not None else None, secrets.token_hex(16)))
 
     @staticmethod
-    def _config_versions(db):
-        """An opaque version per Bot. It names one registration and one write of its whole profile, so none returns.
+    def _config_version(row):
+        """An opaque version of one Bot. It names one registration and one write of its whole profile, so none returns.
 
         It is a digest, because the registration ID itself is the secret of an IM binding.
         """
-        return {row['bot']: hashlib.sha256(f'{row["registration_id"]}:{row["version"] or ""}'.encode()).hexdigest()
-                for row in db.execute('SELECT bot,registration_id,version FROM bots LEFT JOIN profiles USING(bot) WHERE NOT deleting')}
+        return hashlib.sha256(f'{row["registration_id"]}:{row["version"] or ""}'.encode()).hexdigest()
 
     def config_versions(self):
         with self.lock:
-            return self._config_versions(self.db)
+            return {row['bot']: self._config_version(row) for row in self.db.execute(
+                'SELECT bot,registration_id,version FROM bots LEFT JOIN profiles USING(bot) WHERE NOT deleting')}
 
     def personas(self, bot):
         with self.lock:
@@ -253,6 +254,12 @@ class Control:
         with self.lock:
             row = self.db.execute('SELECT account FROM bots WHERE bot=?', (bot,)).fetchone()
             return row['account'] if row else None
+
+    def registration_id(self, bot):
+        """The registration that has the name now, also while it is being deleted."""
+        with self.lock:
+            row = self.db.execute('SELECT registration_id FROM bots WHERE bot=?', (bot,)).fetchone()
+            return row['registration_id'] if row else None
 
     @staticmethod
     def _bound(db, bot, route, registration_id):
@@ -295,8 +302,11 @@ class Control:
         if not isinstance(route, str) or policy is None:
             raise ValueError('missing route or policy')
         with self.transaction() as db:
-            if version is not None and self._config_versions(db).get(bot) != version:
-                raise StaleProfile('the profile changed since this version')
+            if version is not None:
+                current = db.execute('''SELECT registration_id,version FROM bots LEFT JOIN profiles USING(bot)
+                                        WHERE bot=? AND NOT deleting''', (bot,)).fetchone()
+                if not current or self._config_version(current) != version:
+                    raise StaleProfile('the profile changed since this version')
             if not db.execute('''SELECT 1 FROM bots WHERE bot=? AND route=? AND NOT deleting
                                  AND boot IS NULL AND (tail=ack OR ?)''', (bot, route, blocked)).fetchone():
                 raise ValueError('unknown route or bot not stopped with empty queue')
@@ -461,9 +471,27 @@ class Control:
             db.execute('''INSERT INTO retired_snapshots(unit,bucket,endpoint,retired,clean)
                           SELECT unit,bucket,endpoint,?,? FROM snapshots JOIN bots USING(bot) WHERE bot=? AND deleting''', (now, now, bot))
             db.execute('DELETE FROM snapshots WHERE bot=? AND EXISTS(SELECT 1 FROM bots WHERE bot=? AND deleting)', (bot, bot))
+            db.execute('''INSERT OR IGNORE INTO retired_registrations
+                          SELECT registration_id,? FROM bots WHERE bot=? AND deleting''', (now, bot))
             db.execute('DELETE FROM bots WHERE bot=? AND deleting', (bot,))
         with self.lock:
             self._truncate_wal()  # best effort: only the name and route remain, until the next start at the latest
+
+    def registration_states(self, registration_ids):
+        """Tell an IM adapter whether each registration is `live`, `deleted` or `unknown`.
+
+        A delete cannot be taken back, so a registration counts as deleted from its fence on. The row of the Bot proves
+        that until the transaction that removes it leaves a permanent record in its place. The record holds no Bot name,
+        and its ID belongs to no later Bot. `unknown` proves nothing: an earlier release deleted Bots without a record.
+        """
+        with self.lock:
+            return {row['registration_id']: row['state'] for row in self.db.execute(
+                '''SELECT asked.value AS registration_id,
+                          CASE WHEN bots.deleting OR gone.registration_id IS NOT NULL THEN 'deleted'
+                               WHEN bots.bot IS NOT NULL THEN 'live' ELSE 'unknown' END AS state
+                   FROM json_each(?) AS asked LEFT JOIN bots ON bots.registration_id=asked.value
+                   LEFT JOIN retired_registrations AS gone ON gone.registration_id=asked.value''',
+                (json.dumps(registration_ids),))}
 
     def retired_snapshots(self):
         """The snapshot prefixes of deleted Bots. A record holds no Bot name, and its random unit belongs to no later Bot."""
@@ -492,9 +520,48 @@ class Control:
     def catalog(self):
         return self._catalog()
 
+    def roster(self):
+        """The name, registration and next alarm of every Bot, also while it is being deleted. It reads no profile."""
+        with self.lock:
+            return [dict(row) for row in self.db.execute('''SELECT bot,registration_id,
+                (SELECT min(due) FROM alarms WHERE alarms.bot=bots.bot) AS alarm FROM bots''')]
+
     def registration(self, registration_id):
         """The catalog row of one registration, also while it is being deleted. None after that, even if the name is in use again."""
         return next(iter(self._catalog(registration_id)), None)
+
+    @staticmethod
+    def _status_query(condition):
+        """Each Bot with its profile and the version of that same profile. A Bot that is being deleted shows no profile."""
+        return f'''SELECT bots.*, profiles.policy, profiles.version,
+            coalesce(profiles.display_name,'') AS display_name, coalesce(profiles.instructions,'') AS instructions,
+            (SELECT min(due) FROM alarms WHERE alarms.bot=bots.bot) AS alarm
+            FROM bots LEFT JOIN profiles ON profiles.bot=bots.bot AND NOT bots.deleting WHERE {condition}'''
+
+    def _status_row(self, row):
+        return {**{key: value for key, value in dict(row).items() if key not in ('alarm_rev', 'version')},
+                'policy': json.loads(row['policy']) if row['policy'] is not None else None,
+                'config_version': None if row['deleting'] else self._config_version(row)}
+
+    def status(self):
+        """Every Bot for the operator, with its unsettled writes, and the last snapshot epoch of each Bot that has a target.
+
+        The number of queries does not depend on the number of Bots, and one lock covers them all.
+        """
+        with self.lock:
+            rows = self.db.execute(self._status_query('1')).fetchall()
+            unsettled = self.db.execute("SELECT bot,resource FROM intents WHERE state='unknown' ORDER BY bot,seq,rowid").fetchall()
+            epochs = {row['bot']: row['epoch'] for row in self.db.execute('SELECT bot,epoch FROM snapshots')}
+        fenced = {}
+        for write in unsettled:
+            fenced.setdefault(write['bot'], []).append(write['resource'])
+        return [{**self._status_row(row), 'fenced': fenced.get(row['bot'], [])} for row in rows], epochs
+
+    def desk_status(self, account):
+        """The Bots of one account, or those of local mode for None, in one query. The secret of an IM binding stays here."""
+        with self.lock:
+            rows = self.db.execute(self._status_query('bots.account IS ?'), (account,)).fetchall()
+        return [{key: value for key, value in self._status_row(row).items() if key != 'registration_id'} for row in rows]
 
     @staticmethod
     def _accept(db, bot, source, event_id, text):

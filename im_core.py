@@ -19,6 +19,9 @@ MAX_WAITING = 100
 MAX_COMMAND = 60_000
 REMEMBER_SECONDS = 30 * 86400
 OPEN_STATES = ('received', 'accepted')
+REVIEW_BATCH = 100
+DELETED = 'the Bot was deleted'
+UNLISTED = 'the Host has no record of this registration'
 
 
 class HostError(Exception):
@@ -122,6 +125,29 @@ def registration(path, bot, route):
     return value
 
 
+def retire_deleted(ledger, control, binding=None):
+    """End every binding, or the given one, whose exact registration the Host reports as deleted. Returns their IDs.
+
+    Only this answer ends a binding. An error, a missing or malformed answer and an unknown registration end nothing.
+    """
+    bindings, ended = ledger.kept(binding), []
+    for start in range(0, len(bindings), REVIEW_BATCH):
+        batch = bindings[start:start + REVIEW_BATCH]
+        states = ask(control, ['im-registrations', *(row['registration_id'] for row in batch)], timeout=5)['registrations']
+        if not isinstance(states, dict) or any(states.get(row['registration_id']) not in ('live', 'deleted', 'unknown') for row in batch):
+            raise ValueError('unexpected registration state')
+        for row in batch:
+            state = states[row['registration_id']]
+            if state != 'deleted':
+                ledger.note_listing(row, state == 'live')
+                continue
+            dropped = ledger.retire(row['id'], row['registration_id'])
+            if dropped is not None:
+                ended.append(row['id'])
+                say(f'binding {row["id"]} ended: Bot {row["bot"]} was deleted; dropped {dropped} open messages or replies')
+    return ended
+
+
 class Ledger:
     """im.db. A rollback journal with secure_delete leaves no cleared message text in a WAL or in free pages."""
 
@@ -175,10 +201,12 @@ class Ledger:
             return cursor.lastrowid
 
     def unbind(self, binding):
+        """Repeating it for a binding that ended with its Bot is no error, because the bridge can be faster than the operator."""
         with self.transaction() as db:
-            if not db.execute("UPDATE bindings SET state='retired' WHERE id=? AND state!='retired'", (binding,)).rowcount:
+            if db.execute("UPDATE bindings SET state='retired' WHERE id=? AND state!='retired'", (binding,)).rowcount:
+                self._abandon(db, binding, 'the binding was removed')
+            elif not db.execute('SELECT 1 FROM bindings WHERE id=? AND problem=?', (binding, DELETED)).fetchone():
                 raise ValueError('unknown binding')
-            self._abandon(db, binding, 'the binding was removed')
 
     def mark_stale(self, binding):
         with self.transaction() as db:
@@ -186,10 +214,29 @@ class Ledger:
                              WHERE id=? AND state='active' ''', (binding,)).rowcount:
                 self._abandon(db, binding, 'the binding is stale')
 
+    def retire(self, binding, registration_id):
+        """End the binding of a deleted registration for good and drop its open work, in one transaction.
+
+        Returns the number of dropped messages and replies, or None when the binding had ended already. The event IDs
+        stay, so a message that the provider offers again is no new one for a later binding.
+        """
+        with self.transaction() as db:
+            if not db.execute('''UPDATE bindings SET state='retired',problem=? WHERE id=? AND registration_id=?
+                                 AND state!='retired' ''', (DELETED, binding, registration_id)).rowcount:
+                return None
+            return self._abandon(db, binding, DELETED)
+
+    def note_listing(self, row, listed):
+        """Show an active binding whose registration the Host does not know. A courier's own problem has precedence."""
+        old, new = (UNLISTED, None) if listed else (None, UNLISTED)
+        if row['state'] == 'active' and row['problem'] == old:
+            with self.transaction() as db:
+                db.execute("UPDATE bindings SET problem=? WHERE id=? AND state='active' AND problem IS ?", (new, row['id'], old))
+
     @staticmethod
     def _abandon(db, binding, reason):
-        db.execute('''UPDATE events SET state='dropped',text=NULL,detail=? WHERE binding=?
-                      AND state NOT IN ('delivered','dropped')''', (reason, binding))
+        return db.execute('''UPDATE events SET state='dropped',text=NULL,detail=? WHERE binding=?
+                             AND state NOT IN ('delivered','dropped')''', (reason, binding)).rowcount
 
     def report(self, binding, problem):
         with self.transaction() as db:
@@ -204,6 +251,10 @@ class Ledger:
 
     def active(self, binding=None):
         return self.rows("SELECT * FROM bindings WHERE state='active' AND (? IS NULL OR id=?) ORDER BY id", binding, binding)
+
+    def kept(self, binding=None):
+        """Bindings that hold their sender and their Bot name: the active and the stale ones, of every account."""
+        return self.rows("SELECT * FROM bindings WHERE state!='retired' AND (? IS NULL OR id=?) ORDER BY id", binding, binding)
 
     def journal(self, provider, account, sender, event_id, text, sent_at):
         """Store a message of a bound sender. The caller may ACK the provider when this returns, whatever it returns.
@@ -297,6 +348,9 @@ class Ledger:
             'attention': self.rows('''SELECT events.id,bot,seq,events.state,detail FROM events
                                       JOIN bindings ON bindings.id=events.binding
                                       WHERE events.state IN ('unknown','rejected') ORDER BY events.id'''),
+            'ended': self.rows('''SELECT id,provider,account,sender,bot,route,problem,(SELECT count(*) FROM events
+                                  WHERE binding=bindings.id AND detail=problem) AS dropped
+                                  FROM bindings WHERE state='retired' AND problem=? ORDER BY id DESC LIMIT 20''', DELETED),
         }
 
 
@@ -357,7 +411,7 @@ class Courier(threading.Thread):
         self.ledger, self.channel, self.binding, self.control = ledger, channel, binding, control
         self.stop, self.clock = stop, clock
         self.failures = self.attempts = self.polls = 0
-        self.problem = binding['problem']
+        self.problem = None if binding['problem'] == UNLISTED else binding['problem']
         self.crashed = True
 
     def run(self):
@@ -376,8 +430,7 @@ class Courier(threading.Thread):
             delay = self.step()
         except HostError as error:
             delay, problem = 0, f'the Host refused: {error}'
-            if self.stale():
-                say(f'binding {self.binding["id"]} is stale: Bot {self.binding["bot"]} was registered again')
+            if self.deleted() or self.stale():
                 return None
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
             delay, problem = 0, f'no usable answer: {type(error).__name__}'
@@ -391,8 +444,18 @@ class Courier(threading.Thread):
         self.failures = min(self.failures + 1, 6) if problem else 0
         return min(2 ** self.failures, 60) if problem else delay
 
+    def deleted(self):
+        """Whether the Host confirms that the refusal is final. Any other refusal can pass, so it keeps the messages."""
+        try:
+            return bool(retire_deleted(self.ledger, self.control, self.binding['id']))
+        except (OSError, ValueError, KeyError, TypeError, HostError, sqlite3.Error):
+            return False
+
     def stale(self):
-        """Compare the registration only. A binding is never moved to another one."""
+        """Compare the registration only. A binding is never moved to another one.
+
+        This finds a Bot that was registered again after a delete that left no record, by an earlier release of the Host.
+        """
         binding = self.binding
         try:
             if registration(self.control, binding['bot'], binding['route']) == binding['registration_id']:
@@ -400,6 +463,7 @@ class Courier(threading.Thread):
             self.ledger.mark_stale(binding['id'])
         except (OSError, ValueError, TypeError, HostError, sqlite3.Error):
             return False
+        say(f'binding {binding["id"]} is stale: Bot {binding["bot"]} was registered again')
         return True
 
     def reply(self, event):

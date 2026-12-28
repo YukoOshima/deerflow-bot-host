@@ -36,10 +36,40 @@ The sender is the numeric user ID on Telegram and the `open_id` (`ou_…`) of th
 A binding pins the provider, the app or bot account, the sender, the Bot, the route and the Host's `registration_id`. `bind` reads the registration once. Nothing changes a binding later, and a restart does not renew it.
 
 - A sender has at most one Bot, and a Bot has at most one IM sender. So one person cannot use the same Bot from Telegram and Feishu. The bridge cannot prove that two accounts are one person, and a mistake would expose the Bot's memory.
-- If the Bot was deleted and registered again, the binding becomes `stale`. Its waiting messages are dropped and nothing is sent. Run `unbind`, check the new Bot, then `bind` again.
-- If the Host refuses for another reason, for example `owner not verified` or a deleted Bot that was not registered again, the messages stay in the ledger and the bridge tries again. `status` shows the reason as `problem`.
+- If the Bot was deleted, the binding ends and its waiting messages are dropped, also when a Bot was registered again under the same names. The new Bot gets nothing of it. See [Deleted Bots](#deleted-bots).
+- If the Host refuses for another reason, for example `owner not verified`, or does not answer, the messages stay in the ledger and the bridge tries again. `status` shows the reason as `problem`.
 - A new binding inherits nothing. A message that was sent before the binding is refused by its provider timestamp and confirmed to the provider, so keep the clock of this machine correct. Feishu timestamps are compared in milliseconds. Telegram gives whole seconds only, so every message of the second in which you bind is refused, even one sent just after it: it may have been meant for the previous Bot. Let the user wait a moment after `bind`.
 - A token of another bot or app leaves the bindings of the old account idle.
+
+### Deleted Bots
+
+A delete on the Host is final from its first commit on, before the cleanup of the Bot ends. From then on the Host reports the `registration_id` as `deleted`, and it keeps a permanent record of it in `control.db`. The record holds the ID and a time, without a Bot name. The bridge asks for exactly the IDs that it has pinned, so a new Bot under the same names is never mistaken for the old one.
+
+When the Host reports a deletion, the bridge does this in one commit to `im.db`:
+
+- The binding ends for good. Its sender and its Bot name are free for a new `bind`.
+- Every message and reply that is still open is dropped, also those under `attention`, and waiting texts are removed.
+- The event IDs stay for 30 days. If the provider offers a message again, a later binding refuses it as a duplicate.
+
+New messages of the sender are then confirmed to the provider and ignored, like those of any sender without a binding. The user gets no notice. `serve` prints one line with the number of dropped entries, and `status` lists the last 20 such bindings under `ended`.
+
+| Situation | When the binding ends |
+| --- | --- |
+| Host and bridge run | Within about five seconds, or as soon as the Host refuses a message or a reply. This includes idle and `stale` bindings and those of another account. A message that arrives before that is stored, confirmed and then dropped. |
+| The bridge was stopped during the delete | At the next `serve`, before it reads new messages, or at the next `bind` |
+| The Host is down when the bridge starts | About five seconds after the Host answers again. Until then messages are stored. |
+| The Host stopped during the delete | The Host reports the deletion as soon as it runs again, even while its cleanup is blocked. |
+
+Only the explicit answer `deleted` for the pinned ID ends a binding. An unverified owner, a stopped or unreachable Host, an error and an unreadable answer end nothing: the messages wait, and duplicates are recognised as before. The question needs no owner check, so a deletion is found while the classic Gateway is down. `serve` prints `deleted Bots are not detected` once while it gets no usable answer.
+
+A part of a reply that already passed its check can still arrive in the chat after the delete. No further part follows.
+
+**Rollout.** Update the Host and the bridge in any order. The Host adds its table at the first start, and `im.db` keeps its format.
+
+- A new bridge with an older Host prints `deleted Bots are not detected` and ends nothing. An older bridge with a new Host works as before. Automatic cleanup needs both.
+- The Host has no record of a Bot that an older release deleted completely. Such a binding shows the problem `the Host has no record of this registration`. It is held, because a wrong or restored `control.db` looks the same. If you know that the Bot was deleted, run `unbind`. If a Bot was registered again under the same names, the binding becomes `stale` at its next message; run `unbind` then too.
+- After a rollback the older Host ignores the table and records none of its deletes. Run `unbind` for those Bots.
+- Back up and restore `control.db` and `im.db` together, as [`botctl backup`](DEPLOY.md#back-up-upgrade-and-roll-back) does. If only `control.db` goes back to a time before a delete, the Bot returns but its binding does not. Run `bind` again.
 
 ## Delivery
 
@@ -65,7 +95,7 @@ bridge settle 17 retry     # it is not there; send it again
 bridge settle 17 drop      # give up on this reply
 ```
 
-If the owner is revoked or the Bot is deleted during a long reply, the next check stops it. Parts that were sent stay in the chat, and a request that already passed its check can still arrive. The rest was never requested, so it is held and not `unknown`. It continues when the Host accepts the same registration again. It is dropped when the Bot was registered again or you run `unbind`. An earlier part without a known outcome keeps the rules of the table.
+If the owner is revoked or the Bot is deleted during a long reply, the next check stops it. Parts that were sent stay in the chat, and a request that already passed its check can still arrive. The rest was never requested. After a revocation it is held and not `unknown`, and it continues when the Host accepts the same registration again. After a delete, or when you run `unbind`, it is dropped. An earlier part without a known outcome keeps the rules of the table while the binding lasts.
 
 ### Full queue
 
@@ -74,14 +104,14 @@ At most 100 messages of a binding can wait for the Host or for their reply. A fu
 - **Telegram** has one queue for the whole bot. The first message without a place holds back every later update, **also those of other senders and bindings**. The listener shows `updates are held back` and asks again every five seconds. Telegram drops an update after 24 hours, so a longer blockage loses messages of all senders.
 - **Feishu** offers each event on its own, so other senders are not held back. Feishu decides when and how often it repeats an event, and a message is lost if the queue is still full at the last attempt. A repeated message can be stored after newer ones, and then the Bot gets it after them.
 
-A queue stays full while the Bot does not answer, for example during a Host outage, after its owner was revoked or after the Bot was deleted. Repair the Host first. If one binding blocks the others and cannot be repaired, `unbind` frees the queue, but its waiting messages and replies are dropped.
+A queue stays full while the Bot does not answer, for example during a Host outage or after its owner was revoked. Repair the Host first. If one binding blocks the others and cannot be repaired, `unbind` frees the queue, but its waiting messages and replies are dropped. The end of a [deleted Bot](#deleted-bots) frees the queue in the same way.
 
 ## Operation
 
 - `serve` ends with an error when a worker thread dies. Run it under a supervisor that restarts it. One `serve` per state directory; a second one is refused.
 - `status` reads the ledger. After a `SIGKILL` the listener rows still show the last state, so check the process as well.
 - `unbind <binding>` stops delivery and removes waiting texts. A request that is already on its way can still arrive.
-- Deleting a Bot on the Host does not remove its binding. Run `unbind` too.
+- Deleting a Bot on the Host also ends its binding, see [Deleted Bots](#deleted-bots). A script that runs `unbind` after the delete still succeeds.
 - `im.db` keeps sender IDs, event IDs and outcomes, and the text of messages that the Host has not accepted. It never stores a reply. Finished event IDs are removed at a start after 30 days.
 - Logs name sender IDs. They contain no message text, user name or credential. Library logs are off, because the Telegram token is part of each request URL.
 
@@ -98,16 +128,18 @@ A queue stays full while the Bot does not answer, for example during a Host outa
 
 ## What the Host must provide
 
-The bridge uses three commands on `control.sock`, one JSON line each. Anything that changes them needs a run of `test_im_host.py`.
+The bridge uses four commands on `control.sock`, one JSON line each. Anything that changes them needs a run of `test_im_host.py`.
 
 | Command | Answer |
 | --- | --- |
 | `["im-binding", bot, route]` | `{"registration_id": str}` |
+| `["im-registrations", registration_id, …]`, 1 to 100 IDs | `{"registrations": {registration_id: "live" \| "deleted" \| "unknown"}}` |
 | `["im-send", bot, route, registration_id, event_id, text]` | `{"bot": str, "seq": int}`, and the same answer for a repeat |
 | `["im-receipt", bot, route, registration_id, seq]` | the receipt with `bot`, `seq`, `event_id` and `reply` (`null` until the turn ended) |
 
 - A registration ID never changes and is never used again. `im-send` and `im-receipt` check it in the same transaction or lock as their work.
-- An error is `{"error": str}`. The bridge does not interpret the text. It treats a binding as stale only when `im-binding` returns a different ID.
+- An error is `{"error": str}`. The bridge does not interpret the text. It ends a binding only when `im-registrations` answers `deleted`, and treats it as stale only when `im-binding` returns a different ID.
+- `deleted` is final and must never be answered for a Bot that can still run. `im-registrations` is called every five seconds, needs no owner check and does not ask the classic Gateway.
 - `im-receipt` is called every one to five seconds while a turn runs, and again before each further part of a long reply. It must refuse once the owner is revoked or the Bot is deleted. In owner mode each call asks the classic Gateway twice, so a short cache in the Host would lower that load.
 
 ## Tests
@@ -129,4 +161,4 @@ Use a disposable Bot, test accounts and synthetic text, once per provider:
 3. Stop the Host, write, start the Host. Expect the reply.
 4. Stop the bridge, write, start the bridge. Expect the reply.
 5. Ask for a reply above 4096 characters. Expect all parts in order.
-6. Delete and register the Bot, then write. Expect no reply and a `stale` binding.
+6. Delete and register the Bot, then write. Expect no reply, no entry in the new Bot, and the old binding under `ended`.
