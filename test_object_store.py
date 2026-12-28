@@ -14,10 +14,13 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from deerflow.persistence.sqlite_durability import apply_sqlite_synchronous
+from sqlalchemy import create_engine
 
 import object_store
 import unit_snapshot
 from object_store import SnapshotConflict, Snapshots
+from unit import items
 from unit_snapshot import SnapshotRefused, publish_unit, restore_unit
 
 
@@ -549,6 +552,26 @@ def test_unit_roundtrip_keeps_durable_data_and_drops_secrets(cell, heron, scratc
     assert not [value for value in SECRETS.values() if value.encode() in raw]
     with tarfile.open(tmp_path / 'plain.tar') as bundle:
         assert set(bundle.getnames()) == expected | {'db/deerflow.db', 'snapshot.json'}
+
+
+def test_items_survive_a_snapshot_with_their_request_keys(cell, heron, scratch, tmp_path):
+    asked = {'key': 'ask-1', 'action': 'move', 'revision': 1, 'state': 'needs_you', 'prompt': 'Ship now?'}
+
+    def connected(root, use, *arguments):
+        engine = create_engine(f'sqlite:///{root / "db/deerflow.db"}')
+        with engine.begin() as connection:
+            apply_sqlite_synchronous(connection.connection.dbapi_connection, 'full')
+            result = use(connection, *arguments)
+        engine.dispose()
+        return result
+
+    asked['id'] = connected(heron, items.apply, {'key': 'create-1', 'action': 'create', 'title': 'Release'})['id']
+    current = connected(heron, items.apply, asked)
+    publish_unit(cell, heron, UNIT, EPOCH, scratch)
+    restore_unit(cell, UNIT, EPOCH, tmp_path / 'staging')
+    volume = tmp_path / 'staging/unit'
+    assert connected(volume, items.listing) == [current]
+    assert connected(volume, items.apply, asked) == current and connected(volume, items.listing) == [current]
 
 
 def test_locks_are_held_until_publication_ends(cell, heron, scratch, monkeypatch):
