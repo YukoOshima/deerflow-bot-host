@@ -26,6 +26,7 @@ sh setup-browser.sh                  # S4 only: Node >=22, pnpm 10.26.2, Chromiu
 docker pull enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:1.11.0  # S5, 12 GB
 CELL_TESTS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_cells.py  # S5
 .venv/bin/python -u demo.py cells     # A-D with the S5 backend
+.venv/bin/python -u delete.py process # also docker, cells: delete a running, stopped and orphaned Bot
 git -C "$DEERFLOW_SRC" status --porcelain=v1
 ```
 
@@ -71,6 +72,7 @@ bot receipt heron 2
 bot alarm heron reminder-1 30 recall  # seconds from now; wakes a stopped unit
 bot status
 bot receipt heron 3
+bot delete heron          # irreversible; repeat until status no longer lists it
 ```
 
 `--root .state-other` selects a different instance; put it before every command including `serve`. Use a short path for Unix sockets. Register only once per root; restart with the same backend. `remember` is a first-write demo command: on existing notes the native read-before-write guard can reject replacement. Other plain text is echoed. There is no real chat integration. Stop before removing a disposable state directory, which also contains local access credentials and logs.
@@ -89,6 +91,7 @@ bot receipt heron 3
 | `evidence/shutdown.jsonl`, `evidence/shutdown.patch` | Per-trial events and outcomes; proof-of-fix diff, not applied to the live snapshot. |
 | `browser.py`, `browser.mjs`, `hosted.html`, `hosted.js` | Production UI on two loopback origins, HTTP ingress, Playwright and a local SDK receipt viewer. |
 | `cells.py`, `test_cells.py` | Cell broker: DeerFlow's provisioner API over one AIO sandbox container per (unit, thread), with isolation and lifecycle tests. |
+| `delete.py` | Deletion of a running, stopped and orphaned Bot next to one that must survive. |
 | `drain.py` | The S3 drain API in the idle path, against a DeerFlow revision that has it. |
 
 ```text
@@ -105,4 +108,4 @@ The only dispatch candidate is `ack+1`. `imported` means at least one Run ID was
 
 One consumer SIGKILL or transport failure with confirmed Gateway exit gets one replay of the **same** attempt. Only `error/orphan_recovered` permits a fresh attempt: `control.db` archives the old ID in `orphans`, increments `mail.attempt` and clears its current ID atomically. Three attempts total. Exhaustion, ambiguous failures and other terminal errors hold the queue in `blocked`; restarting does not reset the budget. Inspect `status`, `receipt` and `gateway.log` before operator reconciliation and service restart. Never infer failure from a timeout alone.
 
-Idle means no more managed work. The host closes its own dispatch path, calls the DeerFlow drain API when the revision has one, stops the unit gracefully, waits for exit, then rechecks the durable queue. Arrivals during drain are never sent to the closing Gateway. Without the drain API the host cannot assert global quiescence; `status` then shows `drained: null`. The CLI does not expose the browser or cell probes. No snapshots, HA, external credentials or autonomous host-loss recovery. Mail and replies are retained locally in plaintext. `destroy` is a runtime volume operation, not a catalog or backup erasure protocol. Do not manually replace an unreachable writer.
+Idle means no more managed work. The host closes its own dispatch path, calls the DeerFlow drain API when the revision has one, stops the unit gracefully, waits for exit, then rechecks the durable queue. Arrivals during drain are never sent to the closing Gateway. Without the drain API the host cannot assert global quiescence; `status` then shows `drained: null`. The CLI does not expose the browser or cell probes. No snapshots, HA, external credentials or autonomous host-loss recovery. Mail and replies are retained locally in plaintext. `delete` first fences the Bot in one `control.db` transaction: no ingress, alarm, dispatch or reply follows. It then ends the Gateway, removes the volume and login, checks for leftovers, and removes the catalog row last. An interrupted delete resumes at the next start. There are no backups or external providers yet, so it covers neither. Do not manually replace an unreachable writer.
