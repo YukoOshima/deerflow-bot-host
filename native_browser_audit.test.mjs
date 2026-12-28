@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {audit} from './native_browser_audit.mjs';
+import {audit, compareItemCalls} from './native_browser_audit.mjs';
 
 const context = {
   origin: 'http://localhost:3000',
@@ -75,6 +75,46 @@ test('only the sidebar activity feed may name a Classic Thread from a Bot view',
     recording.requests.push({view: 'Alder', method, url});
     assert.equal(rules(recording).length, 1, url);
   }
+});
+
+const itemCall = (view, path, body) => ({view, method: 'POST', url: context.desk + path, body: JSON.stringify(body)});
+const alder = {bot: 'bot-aa', route: 'desk-aa'};
+
+test('Item requests that follow a click pass, with the copy of the network list', () => {
+  const recording = clean();
+  const calls = [itemCall('Alder', '/items', alder), itemCall('Alder', '/item', {...alder, action: 'create', title: 'alder-text'})];
+  recording.requests.push(...calls, ...calls.map(({view, ...entry}) => entry));
+  recording.clicks = [{view: 'Alder', action: 'items'}, {view: 'Alder', action: 'create'}];
+  assert.deepEqual(rules(recording), []);
+});
+
+test('an Item request without a click is reported, because it can wake the Bot', () => {
+  const recording = clean();
+  recording.requests.push(itemCall('Alder', '/items', alder));
+  assert.deepEqual(rules(recording), ['item-call-without-click']);
+  recording.requests.at(-1).unsent = true;
+  assert.deepEqual(rules(recording), []);
+});
+
+test('an Item request for the other Bot is reported even after a click', () => {
+  const recording = clean();
+  recording.requests.push(itemCall('Birch', '/items', alder));
+  recording.clicks = [{view: 'Birch', action: 'items'}];
+  assert.deepEqual(rules(recording), ['bot-call-from-other-view']);
+});
+
+test('an Item of the other Bot on screen is reported', () => {
+  const recording = clean();
+  recording.screens.push({view: 'Birch', text: 'Items alder-text Planned'});
+  assert.deepEqual(rules(recording), ['foreign-text-on-screen']);
+});
+
+test('Item requests are compared in order, and a click without a request is reported', () => {
+  const load = {view: 'Alder', action: 'items'};
+  const move = {view: 'Alder', action: 'move'};
+  assert.deepEqual(compareItemCalls([load, move], [load, move]), []);
+  assert.deepEqual(compareItemCalls([load, load, move], [load, move]), [{rule: 'item-call-without-click', ...load}]);
+  assert.deepEqual(compareItemCalls([load], [load, move]), [{rule: 'click-without-item-call', ...move}]);
 });
 
 test('one key for two Bots', () => {
