@@ -1,4 +1,4 @@
-"""Host-side cell broker: DeerFlow's provisioner API over one Docker container per (unit, thread).
+"""Host-side cell broker: DeerFlow's provisioner API over one Docker container per sandbox ID.
 
 A unit gets a URL and a per-boot key, never a Docker socket. The key selects the unit. The broker
 derives every mount from that unit's own root and ignores the host paths in the request.
@@ -10,22 +10,23 @@ import re
 import secrets
 import subprocess
 import threading
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from runtime import remove_containers
+from runtime import docker, remove_containers, remove_networks
 
 IMAGE = os.environ.get('CELL_IMAGE', 'enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:1.11.0')
 NAME = re.compile('[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
 SHARED = ('workspace', 'uploads', 'outputs')
+MAX_CELLS = 4  # per unit; each may use 2 GB
+MAX_BODY = 65536
 CAPACITY = {'max_bash_sessions': 'AIO_BASH_MAX_SESSIONS', 'max_shell_sessions': 'MAX_SHELL_SESSIONS'}
 
 
-def docker(*args, check=True):
-    done = subprocess.run(['docker', *args], text=True, capture_output=True, timeout=60, check=False)
-    if check and done.returncode:
-        raise RuntimeError(f'docker {args[0]}: {done.stderr.strip()[:300]}')
-    return done.stdout.strip()
+class Full(Exception):
+    pass
 
 
 def scope(root):
@@ -74,8 +75,8 @@ def create(root, request):
         raise ValueError('unsafe sandbox id')
     mounts = thread_mounts(root, request.get('user_id'), request.get('thread_id'))
     capacity = []
-    for field, name in CAPACITY.items():
-        if (value := request.get(field)) is not None:
+    for option, name in CAPACITY.items():
+        if (value := request.get(option)) is not None:
             if type(value) is not int or not 0 < value <= 200:
                 raise ValueError('unsupported capacity')
             capacity += ['-e', f'{name}={value}']
@@ -83,12 +84,18 @@ def create(root, request):
         if info['State']['Running']:
             return describe(info)
         docker('rm', '-f', info['Id'])
+    if len(docker('ps', '-aq', '--filter', 'label=bot.unit=' + scope(root)).split()) >= MAX_CELLS:
+        raise Full
     # The capability set and seccomp option are the ones DeerFlow uses for this image.
-    docker('run', '-d', '--name', container(root, sandbox_id), '--label', 'bot.unit=' + scope(root),
-           '--label', 'bot.sandbox=' + sandbox_id, '--network', network(root), '--cap-drop=ALL',
-           *(f'--cap-add={cap}' for cap in ('CHOWN', 'FOWNER', 'SETUID', 'SETGID', 'DAC_OVERRIDE')),
-           '--security-opt=no-new-privileges', '--security-opt=seccomp=unconfined',
-           '--pids-limit=512', '--memory=2g', '--cpus=2', *capacity, *mounts, IMAGE)
+    try:
+        docker('run', '-d', '--name', container(root, sandbox_id), '--label', 'bot.unit=' + scope(root),
+               '--label', 'bot.sandbox=' + sandbox_id, '--network', network(root), '--cap-drop=ALL',
+               *(f'--cap-add={cap}' for cap in ('CHOWN', 'FOWNER', 'SETUID', 'SETGID', 'DAC_OVERRIDE')),
+               '--security-opt=no-new-privileges', '--security-opt=seccomp=unconfined',
+               '--pids-limit=512', '--memory=2g', '--cpus=2', *capacity, *mounts, IMAGE)
+    except RuntimeError:
+        docker('rm', '-f', container(root, sandbox_id), check=False)  # a failed start leaves a created container
+        raise
     return describe(inspect(root, sandbox_id))
 
 
@@ -113,18 +120,21 @@ def open_unit(root):
 
 
 def close_unit(root):
-    label = 'label=bot.unit=' + scope(root)
-    remove_containers('bot.unit=' + scope(root))
-    # A unit that outlives its key keeps running, but loses the path to its cells.
-    attached = docker('network', 'inspect', '-f', '{{range $id, $_ := .Containers}}{{$id}} {{end}}', network(root), check=False)
-    for endpoint in attached.split():
-        docker('network', 'disconnect', '-f', network(root), endpoint)
-    docker('network', 'rm', network(root), check=False)
-    if docker('ps', '-aq', '--filter', label) or docker('network', 'ls', '-q', '--filter', label):
-        raise RuntimeError('cell cleanup incomplete')
+    label = 'bot.unit=' + scope(root)
+    remove_containers(label)
+    remove_networks(label)  # a unit that outlives its key keeps running, but loses the path to its cells
+
+
+@dataclass(eq=False)
+class Unit:
+    root: Path
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    live: bool = True
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 10
+
     def log_message(self, *args):
         pass
 
@@ -138,47 +148,59 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_api(self):
         if (self.command, self.path) == ('GET', '/health'):
-            return self.reply(200, {'status': 'ok'})
-        root = self.server.broker.unit(self.headers.get('X-API-Key', ''))
-        if root is None:
-            return self.reply(401, {'detail': 'unknown unit key'})
+            return 200, {'status': 'ok'}
+        unit = self.server.broker.unit(self.headers.get('X-API-Key', ''))
+        if unit is None:
+            return 401, {'detail': 'unknown unit key'}
         url = urlsplit(self.path)
         parts = url.path.strip('/').split('/')
         if parts[:2] != ['api', 'sandboxes'] or len(parts) > 4 or not all(NAME.fullmatch(part) for part in parts[2:]):
-            return self.reply(404, {'detail': 'not found'})
+            return 404, {'detail': 'not found'}
         length = int(self.headers.get('Content-Length') or 0)
-        if length > 65536:
-            return self.reply(413, {'detail': 'request too large'})
-        with self.server.broker.lock:
-            match self.command, parts[2:]:
-                case 'POST', []:
-                    return self.reply(200, create(root, json.loads(self.rfile.read(length))))
-                case 'GET', []:
-                    cells = listing(root)
-                    return self.reply(200, {'sandboxes': cells, 'count': len(cells)})
-                case 'GET', [sandbox_id]:
-                    info = inspect(root, sandbox_id)
-                    return self.reply(200, describe(info)) if info else self.reply(404, {'detail': 'absent'})
-                case 'GET', [sandbox_id, 'presence']:
-                    info = inspect(root, sandbox_id)
-                    return self.reply(200, {'sandbox_id': sandbox_id, 'exists': bool(info), 'container_id': info and info['Id']})
-                case 'DELETE', [sandbox_id]:
-                    remove(root, sandbox_id)
-                    return self.reply(200, {'sandbox_id': sandbox_id})
-                case 'DELETE', [sandbox_id, 'recovery']:
-                    generation = parse_qs(url.query).get('pod_uid', [''])[0]
-                    done = remove(root, sandbox_id, generation)
-                    return self.reply(200 if done else 409, {'sandbox_id': sandbox_id})
-        self.reply(404, {'detail': 'not found'})
+        if not 0 <= length <= MAX_BODY:
+            return 413, {'detail': 'unsupported request size'}
+        body = self.rfile.read(length)  # before the lock: only this connection waits for a slow sender
+        with unit.lock:
+            if not unit.live:  # revoked while this request waited
+                return 401, {'detail': 'unknown unit key'}
+            return self.operate(unit.root, parts[2:], body, parse_qs(url.query))
+
+    def operate(self, root, parts, body, query):
+        match self.command, parts:
+            case 'POST', []:
+                return 200, create(root, json.loads(body))
+            case 'GET', []:
+                cells = listing(root)
+                return 200, {'sandboxes': cells, 'count': len(cells)}
+            case 'GET', [sandbox_id]:
+                info = inspect(root, sandbox_id)
+                return (200, describe(info)) if info else (404, {'detail': 'absent'})
+            case 'GET', [sandbox_id, 'presence']:
+                info = inspect(root, sandbox_id)
+                return 200, {'sandbox_id': sandbox_id, 'exists': bool(info), 'container_id': info and info['Id']}
+            case 'DELETE', [sandbox_id]:
+                remove(root, sandbox_id)
+                return 200, {'sandbox_id': sandbox_id}
+            case 'DELETE', [sandbox_id, 'recovery']:
+                done = remove(root, sandbox_id, query.get('pod_uid', [''])[0])
+                return 200 if done else 409, {'sandbox_id': sandbox_id}
+        return 404, {'detail': 'not found'}
 
     def do_GET(self):
+        self.close_connection = True
         try:
-            self.handle_api()
+            status, body = self.handle_api()
+        except Full:
+            status, body = 429, {'detail': f'at most {MAX_CELLS} cells per unit'}
         except (KeyError, TypeError, ValueError) as error:
-            self.reply(422, {'detail': str(error)[:200]})
+            status, body = 422, {'detail': str(error)[:200]}
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             print('cell broker:', error, flush=True)
-            self.reply(500, {'detail': 'cell operation failed'})
+            status, body = 500, {'detail': 'cell operation failed'}
+        try:
+            self.reply(status, body)
+        except OSError:
+            pass  # the unit went away
 
     do_POST = do_DELETE = do_GET
 
@@ -196,21 +218,39 @@ class Broker:
         threading.Thread(target=self.server.serve_forever, name='cell-broker', daemon=True).start()
 
     def unit(self, key):
-        return next((root for known, root in self.units.items() if secrets.compare_digest(known.encode(), key.encode())), None)
+        with self.lock:
+            return next((unit for known, unit in self.units.items() if secrets.compare_digest(known.encode(), key.encode())), None)
 
     def admit(self, root):
-        close_unit(root)  # cells of an earlier boot
+        self.revoke(root)  # cells of an earlier boot
         open_unit(root)
         key = secrets.token_hex(32)
-        self.units[key] = root
+        with self.lock:
+            self.units[key] = Unit(root)
         return key
 
     def revoke(self, root):
         """End the key first, so that a late request cannot start a cell after the cleanup."""
         with self.lock:
-            self.units = {key: unit for key, unit in self.units.items() if unit != root}
-            close_unit(root)
+            ended = [unit for unit in self.units.values() if unit.root == root]
+            self.units = {key: unit for key, unit in self.units.items() if unit.root != root}
+        for unit in ended:
+            with unit.lock:
+                unit.live = False
+        close_unit(root)
 
     def close(self):
         self.server.shutdown()
         self.server.server_close()
+
+
+_shared = None
+_shared_lock = threading.Lock()
+
+
+def shared():
+    """The broker of this host process. All units use the same one."""
+    global _shared
+    with _shared_lock:
+        _shared = _shared or Broker()
+        return _shared
