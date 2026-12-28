@@ -486,6 +486,10 @@ def heron(tmp_path):
         'home/.retrieval/memory-fts5.sqlite3': 'derived index',
         'home/skills_view/.projection-manifest.json': '{}',
         f'{OWNER}/.memory.lock': '',
+        f'{OWNER}/agents/external/config.yaml': 'name: external',
+        f'{OWNER}/agents/external/SOUL.md': '',
+        f'{OWNER}/agents/external/tmpk2x_9a.tmp': 'name: ext',
+        f'{OWNER}/threads/ext-1/.skills_view.projection.lock': '',
         f'{OWNER}/memory.json': '{"revision": 1}',
         f'{OWNER}/agents/__default__/facts/7b/fact_1.md': 'prefers cedar',
         f'{FILES}/workspace/note.txt': NOTE,
@@ -678,6 +682,7 @@ def test_links_and_special_files_are_refused(heron, scratch, kind):
 @pytest.mark.parametrize('name', [
     'notes.txt', 'db/other.db', 'db/deerflow.db-journal', 'home/users/owner-1/integrations/mcp.json', 'home/config.yaml',
     f'{OWNER}/.memory.journal.json', f'{OWNER}/.recovery/7f/memory.json', f'{OWNER}/agents/custom/config.yaml',
+    f'{OWNER}/agents/external/notes.md', f'{OWNER}/agents/custom/tmpk2x_9a.tmp',
 ])
 def test_unsupported_files_are_named_not_dropped(heron, scratch, name):
     write(heron, {name: 'data'})

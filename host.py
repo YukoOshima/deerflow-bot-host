@@ -28,6 +28,7 @@ import webhook
 from catalog import Catalog, needs_catalog
 from consumer import turn_timeout
 from control import (
+    OWNER,
     TOOLS,
     Control,
     EventConflict,
@@ -357,7 +358,7 @@ class Pump(threading.Thread):
                 return
             for probe in range(2):
                 try:
-                    response = self.runtime.client.get(f'/api/threads/bot-{self.bot}/runs/{run_id}',
+                    response = self.runtime.client.get(f'/api/threads/{event["thread"]}/runs/{run_id}',
                                                        headers=self.runtime.headers, timeout=1)
                     break
                 except httpx.TransportError:
@@ -378,7 +379,9 @@ class Pump(threading.Thread):
         if not event['run_id']:
             self.store.prepare_admission(self.bot, event['seq'], event['attempt'])
         job = {'url': unit.url, 'headers': unit.headers, 'cookies': dict(unit.client.cookies),
-               'event': {'thread': 'bot-' + self.bot, **{key: event[key] for key in ('bot', 'seq', 'source', 'text', 'run_id', 'attempt')}}}
+               'event': {key: event[key] for key in ('thread', 'bot', 'seq', 'source', 'text', 'run_id', 'attempt')}}
+        if event['audience'] != OWNER:
+            job['event']['external'] = True
         if event['run_id'] and event['run_id'] == self.timed_run:
             job['deadline'] = self.deadline
         with subprocess.Popen([sys.executable, ROOT / 'consumer.py'], stdin=subprocess.PIPE,
@@ -426,10 +429,14 @@ class Pump(threading.Thread):
             if code or not first or not reply:
                 raise RuntimeError(f'consumer failed ({code}); holding sequence {event["seq"]}')
             outcome = json.loads(reply)
-            if outcome['status'] != 'success':
+            if failure := outcome.get('failure'):
+                print(f'{self.bot}: external message {event["seq"]} got no answer; its receipt has the reason', flush=True)
+                result = self.store.fail_external(self.bot, event['seq'], event['route'], run_id=run_id, failure=failure)
+            elif outcome['status'] != 'success':
                 self.store.retry_orphan(self.bot, event['seq'], event['attempt'], run_id, **outcome)
                 return True
-            result = self.store.send_once(self.bot, event['seq'], event['route'], run_id=run_id, **outcome)
+            else:
+                result = self.store.send_once(self.bot, event['seq'], event['route'], run_id=run_id, **outcome)
             if result.status != 'accepted':
                 raise RuntimeError(f'reply needs reconciliation: {result.status}')
             return True
@@ -803,8 +810,9 @@ class Host:
         return worker, client, dict(unit.headers), dict(client.cookies)
 
     def current_turn(self, bot, route, seq, run_id):
+        """Whether the owner's own turn is this one. A desk never follows an external conversation."""
         event = self.store.pending(bot)
-        return event and (event['route'], event['seq'], event['run_id']) == (route, seq, run_id)
+        return event and (event['audience'], event['route'], event['seq'], event['run_id']) == (OWNER, route, seq, run_id)
 
     def register(self, account, bot, route, *profile):
         if len(profile) not in (0, 2, 3) or not all(isinstance(field, str) for field in profile[:2]):
@@ -1030,6 +1038,10 @@ class Host:
                 return self.store.accept(route, event_id, text, source='web', expected_bot=bot)
             case 'web', (route, event_id, text):
                 return self.store.accept(route, event_id, text, source='web')
+            case 'external', (str() as bot, str() as route):
+                return self.store.add_external(bot, route)
+            case 'externals', (str() as bot,):
+                return self.store.externals(bot)
             case 'alarm', (bot, event_id, seconds, text):
                 self.store.schedule(bot, event_id, time.time()+int(seconds), text)
                 return {'scheduled': event_id}
@@ -1095,7 +1107,7 @@ class Host:
                                 if self.cloud and not row['deleting'] and pump.provision_token and not pump.is_alive() else {}))
                         for row in rows if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, alarm, cron, crons, cancel-cron, wait, waits, cancel-wait, items, item, history, '
+                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, external, externals, alarm, cron, crons, cancel-cron, wait, waits, cancel-wait, items, item, history, '
                                  'receipt, im-binding, im-registrations, im-send, im-receipt, grant, intents, intent, retired-snapshots, forget-snapshots, status or delete; see README, OWNER and SNAPSHOTS')
 
 

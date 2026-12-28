@@ -7,7 +7,7 @@ import time
 import httpx
 
 from runtime import checked
-from stream_events import hidden, visible_text
+from unit.answers import answer_text
 
 
 def turn_timeout():
@@ -17,17 +17,30 @@ def turn_timeout():
     return seconds
 
 
+class NoAnswer(RuntimeError):
+    """A Run that ended, and whose messages are readable, without text for the chat."""
+
+
 def reply_text(messages):
+    answered = False
     for row in reversed(messages):
         message = row['content']
-        if message['type'] != 'ai' or any(hidden(fields) for fields in (
-                message, message.get('additional_kwargs', {}), message.get('response_metadata', {}))):
+        if message['type'] != 'ai':
             continue
-        content = visible_text(message.get('content'))
-        if not content.strip():
-            raise RuntimeError('missing visible text in Run-scoped response')
-        return content
-    raise RuntimeError('missing Run-scoped response')
+        text = answer_text(message)
+        answered = True
+        if text is None:
+            continue
+        if not text.strip():
+            raise NoAnswer('missing visible text in Run-scoped response')
+        return text
+    raise (NoAnswer if answered else RuntimeError)('missing Run-scoped response')
+
+
+def failed(run, reason):
+    """The outcome that lets the host settle an external message. Only for a Run that has certainly ended by itself."""
+    text = f'{run["status"]}/{run.get("stop_reason")}: {reason}'
+    return {'status': run['status'], 'failure': text.encode(errors='replace').decode()[:500]}
 
 
 def read_run(client, path, deadline):
@@ -63,7 +76,9 @@ def deliver(job, *, watchdog=False):
         run_id = event['run_id']
         interrupted = False
         if not run_id:
-            admission = checked(client.post('/api/bot-unit/admit', json=event))
+            # A route of its own: a unit from before external conversations answers 404 instead of running it as the owner's.
+            path = '/api/bot-unit/admit' + ('-external' if event.get('external') else '')
+            admission = checked(client.post(path, json=event))
             run_id = admission['run_id']
             interrupted = admission.get('status') == 'interrupted' and admission.get('stop_reason') is None
         print(json.dumps({'run_id': run_id, 'interrupted': interrupted}), flush=True)
@@ -79,8 +94,17 @@ def deliver(job, *, watchdog=False):
             if run['run_id'] != run_id:
                 raise RuntimeError('unexpected Run')
             status = run['status']
+            external = event.get('external')
             if status == 'success':
-                return {'status': status, 'reply': reply_text(read_messages(client, path + '/messages'))}
+                messages = read_messages(client, path + '/messages')
+                try:
+                    return {'status': status, 'reply': reply_text(messages)}
+                except NoAnswer as error:
+                    if not external:
+                        raise
+                    return failed(run, error)
+            if external and status in ('error', 'timeout') and run.get('stop_reason') != 'orphan_recovered':
+                return failed(run, run.get('error'))
             if status not in ('pending', 'running'):
                 return {'status': status, 'stop_reason': run.get('stop_reason')}
             if expired:

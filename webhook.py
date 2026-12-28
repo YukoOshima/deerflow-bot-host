@@ -15,7 +15,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from im_core import MAX_COMMAND, HostError, ask, read_secret, registration
+from im_core import MAX_COMMAND, HostError, ask, read_secret, registration_of
 
 FRESH_SECONDS = 300
 REQUEST_SECONDS = 10
@@ -78,8 +78,10 @@ def bind(root, bot, route, secret_file, item=None):
     if Path(secret_file).resolve().is_relative_to(root.resolve()):
         raise ValueError('keep the secret file outside the state directory, which holds the units and is backed up')
     signing_secret(secret_file)
-    values = {'bot': bot, 'route': route, 'secret_file': secret_file,
-              'registration_id': registration(root / 'control.sock', bot, route), **({'item': item} if item else {})}
+    binding = ask(root / 'control.sock', ['im-binding', bot, route])
+    if binding.get('external'):
+        raise ValueError('an external conversation takes no webhook: bind the route of the owner')
+    values = {'bot': bot, 'route': route, 'secret_file': secret_file, 'registration_id': registration_of(binding), **({'item': item} if item else {})}
     folder, rule = root / 'webhook', secrets.token_hex(16)
     folder.mkdir(exist_ok=True, mode=0o700)
     partial = folder / f'{rule}.partial'

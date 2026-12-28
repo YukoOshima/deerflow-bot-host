@@ -168,6 +168,7 @@ The command prints the manifest. Record it with the epoch. If the command fails,
 | `home/.user-thread-directories-v1` | Included; it marks a finished directory migration |
 | `.permit`, `unit.yaml`, `.jwt_secret`, `.credentials_key`, `.generation`, `.writer` | Left out: permits, credentials, settings and boot state |
 | `.retrieval`, `skills_view`, lock files, `-shm`, interrupted temporary files, `lost+found` | Left out: derived or temporary |
+| `agents/external/` with `config.yaml` and `SOUL.md` | Left out: the unit writes this definition again before each Run of an [external conversation](README.md#owner-and-external-conversations) |
 | Any other file | The command refuses and names it, so that nothing is lost silently |
 
 Symbolic links, hard links, sockets, pipes and devices are refused anywhere outside the parts that are left out. A hard link in a workspace could otherwise bring in a secret under another name. A `.memory.journal.json` means that a memory write was interrupted. It is refused too. DeerFlow finishes such a write when it next reads or changes that memory; a start alone may not be enough, and this path was not tested. Files left in `.recovery` without a journal are also refused, and nothing removes them automatically.
@@ -534,7 +535,7 @@ Both commands need `boto3`, the AWS credentials and a region, like the host. The
 - Without `.credentials_key`, tokens that DeerFlow encrypted with it cannot be read after a restore. A new `.jwt_secret` ends old sessions.
 - DeerFlow treats `.retrieval` as a derived index. A real Gateway found a memory fact by search after a [recovery](#put-a-missing-unit-back); larger or damaged indexes were not tested.
 - Modification times, owners, extended attributes and exact modes are not kept. Workspaces that sandbox containers share need their modes set again.
-- Custom agents, custom skills, integrations and project files are not supported, and their files are refused.
+- Custom agents other than the unit's own `external`, custom skills, integrations and project files are not supported, and their files are refused.
 - The limits are 100,000 files and directories, 64 levels, and 5 GiB of data.
 - The integrity check proves that the database is well formed, not that every commit is there. SQLite drops the frames after a damaged one in the write-ahead log without an error.
 - One epoch takes one snapshot. If the volume changed without a new boot, or the instance was restored from an older backup and its epochs repeat, `publish` raises `SnapshotConflict`.

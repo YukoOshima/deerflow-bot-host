@@ -8,22 +8,22 @@ import consumer
 from control import Control
 
 
-def run_job(monkeypatch, statuses, times, content, **options):
+def run_job(monkeypatch, statuses, times, content, run=None, page=None, event=None, **options):
     replies = iter(statuses)
     clock = iter(times)
     alarm = Mock()
 
     def request(req):
         if req.url.path.endswith('/messages'):
-            return httpx.Response(200, json={'data': [{'content': {'type': 'ai', 'content': content}}]})
-        return httpx.Response(200, json={'run_id': 'run-1', 'status': next(replies)})
+            return httpx.Response(200, json=page or {'data': [{'content': {'type': 'ai', 'content': content}}]})
+        return httpx.Response(200, json={'run_id': 'run-1', 'status': next(replies), **(run or {})})
 
     client = httpx.Client(base_url='http://unit', transport=httpx.MockTransport(request))
-    monkeypatch.setattr(consumer, 'httpx', SimpleNamespace(Client=lambda **kwargs: client))
+    monkeypatch.setattr(consumer, 'httpx', SimpleNamespace(Client=lambda **kwargs: client, TransportError=httpx.TransportError))
     monkeypatch.setattr(consumer, 'time', SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda delay: None))
     monkeypatch.setattr(consumer, 'signal', SimpleNamespace(alarm=alarm))
     monkeypatch.setattr('builtins.input', lambda: 'imported')
-    job = {'url': 'http://unit', 'headers': {}, 'cookies': {}, 'event': {'thread': 'bot-heron', 'run_id': 'run-1'}}
+    job = {'url': 'http://unit', 'headers': {}, 'cookies': {}, 'event': {'thread': 'bot-heron', 'run_id': 'run-1', **(event or {})}}
     return consumer.deliver({**job, **options}, watchdog=True), alarm
 
 
@@ -52,10 +52,36 @@ def test_long_running_block_reply_reaches_receipt(tmp_path, monkeypatch):
         store.close()
 
 
-@pytest.mark.parametrize('content', [None, {'text': 'secret'}, [{'type': 'thinking', 'text': 'private'}]])
-def test_invalid_reply_never_falls_back_to_earlier_text(content):
-    with pytest.raises(RuntimeError, match='missing visible text'):
-        consumer.reply_text([{'content': {'type': 'ai', 'content': value}} for value in ('earlier', content)])
+@pytest.mark.parametrize(('event', 'route'), [({}, 'admit'), ({'external': True}, 'admit-external')])
+def test_an_external_message_never_uses_the_admission_of_the_owner(monkeypatch, event, route):
+    asked = []
+
+    def request(req):
+        asked.append(req.url.path)
+        return httpx.Response(404, json={'detail': 'Not Found'})
+
+    client = httpx.Client(base_url='http://unit', transport=httpx.MockTransport(request))
+    monkeypatch.setattr(consumer, 'httpx', SimpleNamespace(Client=lambda **kwargs: client))
+    with pytest.raises(RuntimeError, match='404'):  # what a unit from before external conversations answers
+        consumer.deliver({'url': 'http://unit', 'headers': {}, 'cookies': {}, 'event': {'thread': 'x', 'run_id': None, **event}})
+    assert asked == ['/api/bot-unit/' + route]
+
+
+@pytest.mark.parametrize(('message', 'reason'), [
+    ({'content': [{'type': 'thinking', 'text': 'private'}]}, 'missing visible text'), ({'content': ' '}, 'missing visible text'),
+    ({}, 'malformed'), ({'content': None}, 'malformed'), ({'content': {'text': 'secret'}}, 'malformed'), ({'content': [5]}, 'malformed'),
+    ({'content': [{'type': 'text', 'text': None}]}, 'malformed'), ({'content': 'late', 'response_metadata': 'broken'}, 'malformed'),
+    ({'content': 'late', 'additional_kwargs': None}, 'malformed'), ({'content': 'late', 'tags': 'nostream'}, 'malformed'),
+    ({'content': 'late', 'tags': {}}, 'malformed'), ({'content': 'late', 'tags': [1]}, 'malformed'), ({'content': 'late', 'hidden': 'no'}, 'malformed'),
+    ({'content': 'late', 'hidden': 1}, 'malformed'), ({'content': 'late', 'hidden': 0}, 'malformed'),
+    ({'content': [{'type': 'text', 'text': 'late', 'hidden': 1.0}]}, 'malformed'),
+    ({'content': 'late', 'response_metadata': {'tags': False}}, 'malformed'), ({'content': 'late', 'tool_calls': 'broken'}, 'malformed'),
+    ({'content': [{'type': 'text', 'text': 'late', 'tags': 'broken'}]}, 'malformed'),
+])
+def test_an_invalid_reply_neither_falls_back_to_earlier_text_nor_counts_as_no_answer_if_malformed(message, reason):
+    with pytest.raises(RuntimeError, match=reason) as error:
+        consumer.reply_text([{'content': {'type': 'ai', **fields}} for fields in ({'content': 'earlier'}, message)])
+    assert isinstance(error.value, consumer.NoAnswer) == (reason != 'malformed')
 
 
 def test_reconnect_uses_remaining_budget(monkeypatch):
@@ -153,3 +179,50 @@ def test_turn_budget_must_outlast_model_timeout(monkeypatch, seconds):
     monkeypatch.setenv('BOT_TURN_TIMEOUT', seconds)
     with pytest.raises(ValueError):
         consumer.turn_timeout()
+
+
+HIDDEN = {'type': 'ai', 'content': 'x', 'additional_kwargs': {'tool_calls': [{'name': 'ask_clarification'}]}}
+
+
+@pytest.mark.parametrize(('status', 'details', 'reason'), [
+    ('error', {'run': {'error': 'Run failed.'}}, 'error/None: Run failed.'),
+    ('error', {'run': {'stop_reason': 'recursion_capped'}}, 'error/recursion_capped: None'),
+    ('timeout', {}, 'timeout/None: None'),
+    ('success', {'content': ''}, 'success/None: missing visible text in Run-scoped response'),
+    ('success', {'page': {'data': [{'content': HIDDEN}]}}, 'success/None: missing Run-scoped response'),
+])
+def test_only_an_external_run_that_ended_without_an_answer_is_reported_as_a_failure(monkeypatch, status, details, reason):
+    details = {'content': 'ok', **details}
+    outcome, _ = run_job(monkeypatch, [status], [0, 0], event={'external': True}, **details)
+    assert outcome == {'status': status, 'failure': reason}
+    if status == 'success':
+        with pytest.raises(RuntimeError, match='missing'):
+            run_job(monkeypatch, [status], [0, 0], **details)
+    else:
+        outcome, _ = run_job(monkeypatch, [status], [0, 0], **details)
+        assert outcome == {'status': status, 'stop_reason': details.get('run', {}).get('stop_reason')}
+
+
+def test_the_recorded_reason_is_bounded_and_storable():
+    failure = consumer.failed({'status': 'error'}, 'odd \ud800' + 'x' * 600)['failure']
+    assert failure == 'error/None: odd ?' + 'x' * 483 and len(failure) == 500
+
+
+@pytest.mark.parametrize(('status', 'details'), [
+    ('error', {'run': {'stop_reason': 'orphan_recovered'}}), ('interrupted', {}), ('interrupted', {'run': {'stop_reason': 'x'}}),
+    ('waiting_for_input', {}), ('new-status', {}),
+])
+def test_an_external_run_that_was_interrupted_or_recovered_is_no_failure_of_its_message(monkeypatch, status, details):
+    outcome, _ = run_job(monkeypatch, [status], [0, 0], 'ok', event={'external': True}, **details)
+    assert outcome == {'status': status, 'stop_reason': details.get('run', {}).get('stop_reason')}
+
+
+@pytest.mark.parametrize('details', [
+    {'run': {'run_id': 'other'}}, {'page': {'data': []}}, {'page': {'data': [{'content': {'type': 'human', 'content': 'hi'}}]}},
+    {'page': {'data': [{}]}}, {'page': {'detail': 'x'}}, {'page': ['x']}, {'page': {'data': [{'content': {'type': 'ai'}}]}},
+    {'page': {'data': [{'content': {'type': 'ai', 'content': 'real answer', 'response_metadata': 'broken'}}]}},
+])
+def test_an_unusable_answer_about_an_external_run_holds_its_message(monkeypatch, details):
+    with pytest.raises((RuntimeError, KeyError, TypeError)) as error:
+        run_job(monkeypatch, ['success'], [0, 0], 'ok', event={'external': True}, **details)
+    assert not isinstance(error.value, consumer.NoAnswer)

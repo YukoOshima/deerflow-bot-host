@@ -25,6 +25,17 @@ RESTORES = '''CREATE TABLE IF NOT EXISTS restores(
     bot TEXT PRIMARY KEY, operation TEXT NOT NULL UNIQUE, unit TEXT NOT NULL UNIQUE, epoch INTEGER NOT NULL,
     lost_volume TEXT NOT NULL, claim TEXT, volume TEXT, volume_uid TEXT)'''
 VOLUME_IDENTITY = ('claim_uid', 'volume_uid', 'csi_driver', 'csi_handle')
+OWNER = 'owner'
+EXTERNAL_THREAD = re.compile('ext-[0-9a-f]{32}')
+EXTERNAL_FAILURE = 'Sorry, I could not answer this message.'
+# Every start of an earlier release prepares an INSERT into `personas` before it changes anything. It lacks this SQL function,
+# so it ends there, and the function name is its error message. Checkouts from before 5d2ed5e do not and are not stopped.
+# A later format that this Host must not open needs a new name.
+NEWER_HOST = 'ledger_needs_a_newer_bot_host'
+# Every route that reaches a live Bot, with its audience: `owner`, or the thread of one external conversation.
+ROUTES = '''(SELECT bot, route, registration_id, 'owner' AS audience FROM bots WHERE NOT deleting
+    UNION ALL SELECT externals.bot, externals.route, externals.registration_id, externals.thread FROM externals
+        JOIN bots USING(bot, registration_id) WHERE NOT deleting) AS routes'''
 
 
 def volume_identity_columns(db):
@@ -132,7 +143,8 @@ class Control:
         if self.db.execute('PRAGMA journal_mode').fetchone()[0] != 'wal' or self.db.execute('PRAGMA synchronous').fetchone()[0] != 2:
             raise RuntimeError('control.db requires WAL and FULL')
         self.db.execute('PRAGMA secure_delete=ON')  # deleted mail must not stay in free pages
-        self.db.executescript('''
+        self.db.create_function(NEWER_HOST, 0, lambda: 0)
+        self.db.executescript(f'''
             CREATE TABLE IF NOT EXISTS cloud_units(
                 bot TEXT PRIMARY KEY, target TEXT NOT NULL, unit TEXT NOT NULL UNIQUE, volume TEXT);
             CREATE TABLE IF NOT EXISTS generations(
@@ -150,8 +162,10 @@ class Control:
                 CHECK(ack <= imported AND imported <= tail AND imported <= ack+1));
             CREATE TABLE IF NOT EXISTS mail(
                 bot TEXT, seq INTEGER, source TEXT, event_id TEXT, text TEXT, run_id TEXT UNIQUE,
-                reply TEXT, attempt INTEGER NOT NULL DEFAULT 1, admission_revision INTEGER, shutdown_run TEXT,
+                reply TEXT, attempt INTEGER NOT NULL DEFAULT 1, admission_revision INTEGER, shutdown_run TEXT, audience TEXT, failure TEXT,
                 PRIMARY KEY(bot, seq), UNIQUE(bot, source, event_id));
+            CREATE TABLE IF NOT EXISTS externals(
+                route TEXT PRIMARY KEY, bot TEXT NOT NULL, registration_id TEXT NOT NULL, thread TEXT NOT NULL UNIQUE);
             CREATE TABLE IF NOT EXISTS run_personas(
                 bot TEXT, seq INTEGER, attempt INTEGER, run_id TEXT NOT NULL, revision INTEGER NOT NULL,
                 PRIMARY KEY(bot, seq, attempt));
@@ -178,6 +192,7 @@ class Control:
             CREATE TABLE IF NOT EXISTS retired_snapshots(
                 unit TEXT PRIMARY KEY, bucket TEXT NOT NULL, endpoint TEXT, retired REAL NOT NULL, clean REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS retired_registrations(registration_id TEXT PRIMARY KEY, retired REAL NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS newer_host BEFORE INSERT ON personas WHEN {NEWER_HOST}() BEGIN SELECT 1; END;
         ''')
         self.db.execute(RESTORES)
         add_volume_identity(self.db)
@@ -187,6 +202,12 @@ class Control:
             self.db.execute('ALTER TABLE mail ADD COLUMN admission_revision INTEGER')
         if not any(row['name'] == 'shutdown_run' for row in self.db.execute('PRAGMA table_info(mail)')):
             self.db.execute('ALTER TABLE mail ADD COLUMN shutdown_run TEXT')
+        if not any(row['name'] == 'audience' for row in self.db.execute('PRAGMA table_info(mail)')):
+            with self.transaction() as db:  # both or neither: a row without an audience is never the owner's
+                db.execute('ALTER TABLE mail ADD COLUMN audience TEXT')
+                db.execute('UPDATE mail SET audience=?', (OWNER,))  # until now a Bot had the route of its owner only
+        if not any(row['name'] == 'failure' for row in self.db.execute('PRAGMA table_info(mail)')):
+            self.db.execute('ALTER TABLE mail ADD COLUMN failure TEXT')
         if not any(row['name'] == 'deleting' for row in self.db.execute('PRAGMA table_info(bots)')):
             self.db.execute('ALTER TABLE bots ADD COLUMN deleting INTEGER NOT NULL DEFAULT 0')
             self.db.execute('VACUUM')  # rows deleted before secure_delete was on are still in free pages
@@ -223,6 +244,7 @@ class Control:
             # and so does every unit that it had admitted.
             self.db.execute("UPDATE intents SET state='unknown', detail='the host stopped during the request' WHERE state='sending'")
             self.db.execute('UPDATE bots SET boot=NULL')
+            self.db.execute('DELETE FROM externals WHERE registration_id NOT IN (SELECT registration_id FROM bots)')
         self._truncate_wal()
 
     def _truncate_wal(self):
@@ -304,10 +326,17 @@ class Control:
 
     @staticmethod
     def _bound(db, bot, route, registration_id):
-        """The one registration that an adapter bound to. A Bot registered again under the same names is another one."""
-        if not all(isinstance(field, str) and field for field in (bot, route, registration_id)) or not db.execute(
-                'SELECT 1 FROM bots WHERE bot=? AND route=? AND registration_id=? AND NOT deleting',
-                (bot, route, registration_id)).fetchone():
+        """The audience of the one registration that an adapter bound to. A Bot registered again under the same names is another one."""
+        row = all(isinstance(field, str) and field for field in (bot, route, registration_id)) and db.execute(
+            f'SELECT audience FROM {ROUTES} WHERE bot=? AND route=? AND registration_id=?', (bot, route, registration_id)).fetchone()
+        if not row:
+            raise ValueError('unknown binding')
+        return row['audience']
+
+    @classmethod
+    def _bound_owner(cls, db, bot, route, registration_id):
+        """The same for what only the owner's side may do. An external conversation has no Worker and no wait."""
+        if cls._bound(db, bot, route, registration_id) != OWNER:
             raise ValueError('unknown binding')
 
     def check_binding(self, bot, route, registration_id):
@@ -315,11 +344,12 @@ class Control:
             self._bound(self.db, bot, route, registration_id)
 
     def binding(self, bot, route):
+        """The registration that an adapter pins. `external` marks the route of an external conversation."""
         with self.lock:
-            row = self.db.execute('SELECT registration_id FROM bots WHERE bot=? AND route=? AND NOT deleting', (bot, route)).fetchone()
+            row = self.db.execute(f'SELECT registration_id,audience FROM {ROUTES} WHERE bot=? AND route=?', (bot, route)).fetchone()
             if not row:
                 raise ValueError('unknown binding')
-            return dict(row)
+            return {'registration_id': row['registration_id'], **({'external': True} if row['audience'] != OWNER else {})}
 
     def register(self, bot, route, display_name=None, instructions='', policy=None, *, account=None):
         if not re.fullmatch('[a-z][a-z0-9-]{0,39}', bot) or not isinstance(route, str) or not route:
@@ -331,12 +361,39 @@ class Control:
         with self.transaction() as db:
             if account is not None and not db.execute('SELECT 1 FROM owners WHERE account=?', (account,)).fetchone():
                 raise PermissionError('the owner is not enrolled')
+            if db.execute(f'SELECT 1 FROM {ROUTES} WHERE route=? AND audience!=?', (route, OWNER)).fetchone():
+                raise ValueError('route in use')
             db.execute('INSERT INTO bots(bot,route,account,registration_id) VALUES(?,?,?,?)',
                        (bot, route, account, secrets.token_hex(32)))
             if display_name is not None:
                 self._profile(db, bot, display_name, instructions, policy)
             if self.cloud is not None:
                 db.execute('INSERT INTO cloud_units(bot,target,unit) VALUES(?,?,?)', (bot, self.cloud, secrets.token_hex(16)))
+
+    def add_external(self, bot, route):
+        """Give one external conversation, a group or a person other than the owner, a route of its own to the Bot.
+
+        The route decides the audience of its messages, and nothing in a message can. The thread is random, so no
+        participant can choose it, and it stays the same for this registration. Repeating the command changes nothing.
+        """
+        if not isinstance(route, str) or not route:
+            raise ValueError('bad route')
+        with self.transaction() as db:
+            row = db.execute('SELECT registration_id FROM bots WHERE bot=? AND NOT deleting', (bot,)).fetchone()
+            if not row:
+                raise ValueError('unknown bot')
+            taken = db.execute(f'SELECT bot,audience FROM {ROUTES} WHERE route=?', (route,)).fetchone()
+            if taken and (taken['bot'] != bot or taken['audience'] == OWNER):
+                raise ValueError('route in use')
+            thread = taken['audience'] if taken else 'ext-' + secrets.token_hex(16)
+            # REPLACE: a host from before this table can have deleted the Bot of an earlier row.
+            db.execute('INSERT OR REPLACE INTO externals VALUES(?,?,?,?)', (route, bot, row['registration_id'], thread))
+        return {'bot': bot, 'route': route, 'thread': thread}
+
+    def externals(self, bot):
+        with self.lock:
+            return [dict(row) for row in self.db.execute(
+                f'SELECT route,audience AS thread FROM {ROUTES} WHERE bot=? AND audience!=? ORDER BY route', (bot, OWNER))]
 
     def update(self, bot, route, display_name, instructions, policy, *, blocked=False, version=None):
         """Replace the whole profile. With a version, only if nobody wrote it or registered the Bot again since that version."""
@@ -487,6 +544,7 @@ class Control:
             db.execute('DELETE FROM crons WHERE bot=?', (bot,))
             db.execute('DELETE FROM waits WHERE bot=?', (bot,))
             db.execute('DELETE FROM grants WHERE bot=?', (bot,))
+            db.execute('DELETE FROM externals WHERE bot=?', (bot,))
             db.execute('DELETE FROM profiles WHERE bot=?', (bot,))
             db.execute('DELETE FROM personas WHERE bot=?', (bot,))
             db.execute('DELETE FROM run_personas WHERE bot=?', (bot,))
@@ -502,7 +560,7 @@ class Control:
             if not db.execute('SELECT 1 FROM bots WHERE bot=? AND deleting', (bot,)).fetchone():
                 raise ValueError('not deleting')
             self._refuse_restoration(db, bot)
-            for table in ('mail', 'orphans', 'alarms', 'crons', 'waits', 'intents', 'grants', 'generations'):
+            for table in ('mail', 'orphans', 'alarms', 'crons', 'waits', 'intents', 'grants', 'generations', 'externals'):
                 db.execute(f'DELETE FROM {table} WHERE bot=?', (bot,))
         with self.lock:
             if not self._truncate_wal():
@@ -606,9 +664,12 @@ class Control:
         return [{key: value for key, value in self._status_row(row).items() if key != 'registration_id'} for row in rows]
 
     @staticmethod
-    def _accept(db, bot, source, event_id, text):
+    def _accept(db, bot, source, event_id, text, audience):
+        """Queue one message with its audience, which nothing changes afterwards."""
         if not event_id or not text.strip():
             raise ValueError('empty event')
+        if audience != OWNER:  # two conversations can use the same event ID, and neither may get the message of the other
+            source, event_id = 'external', f'{audience}/{event_id}'
         existing = db.execute('SELECT seq,text FROM mail WHERE bot=? AND source=? AND event_id=?',
                               (bot, source, event_id)).fetchone()
         if existing:
@@ -616,24 +677,30 @@ class Control:
                 raise EventConflict('event id reused with different content')
             return existing['seq']
         seq = db.execute('UPDATE bots SET tail=tail+1 WHERE bot=? RETURNING tail', (bot,)).fetchone()[0]
-        db.execute('INSERT INTO mail(bot,seq,source,event_id,text,attempt) VALUES(?,?,?,?,?,1)',
-                   (bot, seq, source, event_id, text))
+        db.execute('INSERT INTO mail(bot,seq,source,event_id,text,attempt,audience) VALUES(?,?,?,?,?,1,?)',
+                   (bot, seq, source, event_id, text, audience))
         return seq
 
     def accept(self, route, event_id, text, *, source='im', target=None, expected_bot=None, registration_id=None):
-        """Queue an event once. A new webhook event ends the waits for its rule in the same transaction; a repeat ends none."""
+        """Queue an event once. A new webhook event ends the waits for its rule in the same transaction; a repeat ends none.
+
+        The registered route decides the audience, in this transaction. An external conversation takes IM messages only.
+        """
         if source not in ('im', 'web', 'webhook'):
             raise ValueError('unknown ingress source')
         with self.transaction() as db:
             if registration_id is not None:
                 self._bound(db, expected_bot, route, registration_id)
-            row = db.execute('''SELECT bot,tail,coalesce(display_name,'') AS display_name FROM bots
-                                LEFT JOIN profiles USING(bot) WHERE route=? AND NOT deleting''', (route,)).fetchone()
-            if (not row or (expected_bot is not None and row['bot'] != expected_bot)
+            rows = db.execute(f'''SELECT bot,tail,audience,coalesce(display_name,'') AS display_name FROM {ROUTES}
+                                JOIN bots USING(bot) LEFT JOIN profiles USING(bot) WHERE routes.route=?''', (route,)).fetchall()
+            if len(rows) > 1:
+                raise ValueError('ambiguous route: two conversations have it')
+            row = rows[0] if rows else None
+            if (not row or (expected_bot is not None and row['bot'] != expected_bot) or (source != 'im' and row['audience'] != OWNER)
                     or (target is not None and (row['bot'], row['display_name']) != target)):
                 raise ValueError('unknown route')
             bot = row['bot']
-            seq = self._accept(db, bot, source, event_id, text)
+            seq = self._accept(db, bot, source, event_id, text, row['audience'])
             if source == 'webhook' and seq > row['tail']:
                 self._match_waits(db, bot, event_id.partition(':')[0], seq)
         return {'bot': bot, 'seq': seq}
@@ -645,8 +712,8 @@ class Control:
         """
         message = worker_message(item, outcome, text)
         with self.transaction() as db:
-            self._bound(db, bot, route, registration_id)
-            return {'bot': bot, 'seq': self._accept(db, bot, 'worker', item, message)}
+            self._bound_owner(db, bot, route, registration_id)
+            return {'bot': bot, 'seq': self._accept(db, bot, 'worker', item, message, OWNER)}
 
     def schedule(self, bot, event_id, due, text):
         with self.transaction() as db:
@@ -730,7 +797,7 @@ class Control:
         outcome = {'wait': name, 'match_confirmed': event_seq is not None}
         if event_seq is not None:
             outcome['event_seq'] = event_seq
-        self._accept(db, bot, 'wait', name, json.dumps(outcome) + '\n' + text)
+        self._accept(db, bot, 'wait', name, json.dumps(outcome) + '\n' + text, OWNER)
         self._drop_wait(db, bot, rule)
 
     def _match_waits(self, db, bot, hook, event_seq):
@@ -756,7 +823,7 @@ class Control:
         if type(seconds) is not int or not 0 < seconds <= MAX_WAIT_SECONDS:
             raise ValueError(f'a wait takes 1 to {MAX_WAIT_SECONDS} seconds')
         with self.transaction() as db:
-            self._bound(db, bot, route, registration_id)
+            self._bound_owner(db, bot, route, registration_id)
             rows = {row['name']: row for row in self._waits(db, bot)}
             if known := rows.get(name):
                 if (known['hook'], known['text'], known['seconds']) != (hook, text, seconds):
@@ -801,27 +868,42 @@ class Control:
                     self._end_wait(db, bot, alarm['wait'], event_id, alarm['text'])
                     continue
                 if alarm['expression'] is None:
-                    self._accept(db, bot, 'alarm', event_id, alarm['text'])
+                    self._accept(db, bot, 'alarm', event_id, alarm['text'], OWNER)
                     db.execute('DELETE FROM alarms WHERE bot=? AND event_id=?', (bot, event_id))
                 else:
                     if not db.execute('''SELECT 1 FROM bots JOIN mail USING(bot) WHERE bot=? AND seq>ack
                                          AND source='cron' AND event_id GLOB ?''', (bot, event_id + ':*')).fetchone():
-                        self._accept(db, bot, 'cron', f'{event_id}:{int(alarm["due"])}', alarm['text'])
+                        self._accept(db, bot, 'cron', f'{event_id}:{int(alarm["due"])}', alarm['text'], OWNER)
                     db.execute('UPDATE alarms SET due=? WHERE bot=? AND event_id=?',
                                (cron.parse(alarm['expression']).following(now), bot, event_id))
                 db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
 
+    @staticmethod
+    def _thread(row):
+        """The thread of a message. Only the exact audience `owner` leads to that of the owner.
+
+        A row without a known audience, for example one that an older host queued, gets a thread of its own.
+        """
+        if row['audience'] == OWNER:
+            return 'bot-' + row['bot']
+        if row['audience'] and EXTERNAL_THREAD.fullmatch(row['audience']):
+            return row['audience']
+        return 'ext-' + hashlib.sha256(f'{row["registration_id"]}/{row["seq"]}'.encode()).hexdigest()[:32]
+
     def pending(self, bot):
+        """The next message with its thread, and the route that asked, or None if no conversation may get the reply."""
         with self.lock:
-            row = self.db.execute('''SELECT mail.*,route FROM bots JOIN mail USING(bot)
-                WHERE bot=? AND seq=ack+1 AND NOT deleting''', (bot,)).fetchone()
-            return dict(row) if row else None
+            row = self.db.execute(f'''SELECT mail.*,routes.route,bots.registration_id FROM bots JOIN mail USING(bot)
+                LEFT JOIN {ROUTES} ON routes.bot=mail.bot AND routes.audience=mail.audience
+                WHERE mail.bot=? AND seq=ack+1 AND NOT deleting''', (bot,)).fetchone()
+            return {**dict(row), 'thread': self._thread(row)} if row else None
 
     def history(self, route, expected_bot=None):
+        """The last messages of the owner's route. Those of external conversations are not among them."""
         with self.lock:
             rows = self.db.execute('''SELECT seq,source,text,reply,run_id FROM mail JOIN bots USING(bot)
-                                      WHERE route=? AND NOT deleting AND (? IS NULL OR bot=?)
-                                      ORDER BY seq DESC LIMIT 50''', (route, expected_bot, expected_bot)).fetchall()
+                                      WHERE route=? AND NOT deleting AND (? IS NULL OR bot=?) AND audience=?
+                                      ORDER BY seq DESC LIMIT 50''', (route, expected_bot, expected_bot, OWNER)).fetchall()
             turns = [dict(row) for row in reversed(rows)]
             for turn in turns:
                 if not turn['run_id'] or turn['reply'] is not None:
@@ -829,13 +911,17 @@ class Control:
             return turns
 
     def receipt(self, bot, seq, *, route=None, registration_id=None):
+        """One message with its reply. With a route, only a message of that conversation."""
         with self.lock:
+            asked = None
             if route is not None or registration_id is not None:
-                self._bound(self.db, bot, route, registration_id)
+                asked = self._bound(self.db, bot, route, registration_id)
             row = self.db.execute('SELECT * FROM mail WHERE bot=? AND seq=?', (bot, seq)).fetchone()
-            if not row:
+            if not row or asked not in (None, row['audience']):
                 raise ValueError('unknown receipt')
             receipt = dict(row)
+            if row['source'] == 'external':
+                receipt['event_id'] = row['event_id'].partition('/')[2]
             receipt['run_personas'] = [dict(link) for link in self.db.execute(
                 'SELECT attempt,run_id,revision FROM run_personas WHERE bot=? AND seq=? ORDER BY attempt', (bot, seq))]
             return receipt
@@ -866,10 +952,12 @@ class Control:
                 raise ValueError('out-of-order import or changed Run')
 
     def operator_retry(self, bot, route):
+        """Give the blocked queue head a new attempt. The route is that of the owner or of the conversation that waits."""
         with self.transaction() as db:
-            event = db.execute('''SELECT seq,attempt,run_id FROM bots JOIN mail USING(bot)
-                                  WHERE bot=? AND route=? AND boot IS NULL AND NOT deleting
-                                  AND seq=ack+1 AND reply IS NULL''', (bot, route)).fetchone()
+            event = db.execute(f'''SELECT seq,attempt,run_id FROM bots JOIN mail USING(bot)
+                                   WHERE bot=? AND boot IS NULL AND NOT deleting AND seq=ack+1 AND reply IS NULL
+                                   AND EXISTS(SELECT 1 FROM {ROUTES} WHERE routes.bot=mail.bot AND routes.route=?
+                                              AND routes.audience IN (?,mail.audience))''', (bot, route, OWNER)).fetchone()
             if not event:
                 raise ValueError('no matching blocked turn')
             if event['run_id']:
@@ -907,16 +995,33 @@ class Control:
         """The local outbound provider is the receipt row itself; no network retries."""
         if status != 'success' or not isinstance(reply, str) or not reply.strip():
             return Delivery('rejected_before_send')
+        return self._settle(bot, seq, route, run_id, reply)
+
+    def fail_external(self, bot, seq, route, *, run_id, failure):
+        """Answer an external message whose Run ended without a usable answer, and record why, so that the queue goes on.
+
+        An external Run has no tool and so no outside effect. That is why nobody has to look at it first, unlike a Run
+        of the owner, which this refuses.
+        """
+        if not isinstance(failure, str) or not failure.strip():  # without a reason it would pass for an ordinary answer
+            return Delivery('rejected_before_send')
+        return self._settle(bot, seq, route, run_id, EXTERNAL_FAILURE, failure)
+
+    def _settle(self, bot, seq, route, run_id, reply, failure=None):
+        """Store the one reply of the queue head and its ACK together. A repeat of the same settlement changes nothing."""
         try:
             with self.transaction() as db:
-                row = db.execute('''SELECT reply,ack FROM bots JOIN mail USING(bot)
-                    WHERE bot=? AND seq=? AND route=? AND run_id=? AND NOT deleting''', (bot, seq, route, run_id)).fetchone()
-                if not row or row['reply'] not in (None, reply):
+                row = db.execute(f'''SELECT reply,failure,ack,mail.audience FROM bots JOIN mail USING(bot)
+                    LEFT JOIN {ROUTES} ON routes.bot=mail.bot AND routes.audience=mail.audience
+                    WHERE mail.bot=? AND seq=? AND routes.route IS ? AND run_id=? AND NOT deleting''',
+                                 (bot, seq, route, run_id)).fetchone()
+                if (not row or failure is not None and row['audience'] == OWNER
+                        or row['reply'] is not None and (row['reply'], row['failure']) != (reply, failure)):
                     return Delivery('rejected_before_send')
                 if row['reply'] is None:
                     if row['ack'] != seq-1:
                         return Delivery('rejected_before_send')
-                    db.execute('UPDATE mail SET reply=?,shutdown_run=NULL WHERE bot=? AND seq=?', (reply, bot, seq))
+                    db.execute('UPDATE mail SET reply=?,failure=?,shutdown_run=NULL WHERE bot=? AND seq=?', (reply, failure, bot, seq))
                     db.execute('UPDATE bots SET ack=? WHERE bot=?', (seq, bot))
             return Delivery('accepted', f'local:{bot}:{seq}')
         except sqlite3.Error:
@@ -936,7 +1041,7 @@ class Control:
 
         The request comes from the unit that is admitted now, the Bot is live and in a turn, a grant covers the
         resource, and no earlier write to the resource is unsettled. `send` means that the intent is now `sending`
-        and holds the resource.
+        and holds the resource. The grants are the owner's, so a turn of anyone else has none.
 
         The ID of a write names the registration, because a Bot registered again under the same name repeats the
         sequence numbers. An answer for the earlier Bot then finds no write to settle, and the target sees a new key.
@@ -948,9 +1053,12 @@ class Control:
             admitted = db.execute('SELECT registration_id FROM bots WHERE bot=? AND boot=?', (bot, boot)).fetchone()
             if not admitted:
                 return 'rejected', {'detail': 'not the current boot'}
-            turn = db.execute('SELECT imported FROM bots WHERE bot=? AND NOT deleting AND imported=ack+1', (bot,)).fetchone()
+            turn = db.execute('''SELECT imported,audience FROM bots JOIN mail ON mail.bot=bots.bot AND seq=imported
+                                 WHERE bots.bot=? AND NOT deleting AND imported=ack+1''', (bot,)).fetchone()
             if not turn:
                 return 'rejected', {'detail': 'no turn in progress'}
+            if turn['audience'] != OWNER:
+                return 'rejected', {'detail': 'an external conversation has no grant'}
             grant = db.execute('SELECT url,token_file FROM grants WHERE bot=? AND name=?',
                                (bot, resource.partition('/')[0])).fetchone()
             if not grant:

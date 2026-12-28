@@ -2,6 +2,8 @@
 import http.server
 import json
 import os
+import re
+import shutil
 import signal
 import socket
 import sqlite3
@@ -16,15 +18,16 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+import yaml
 
 import cells
 import host
 import model_proxy
 import runtime
 import sentinel
-from control import Control
+from control import EXTERNAL_FAILURE, Control
 from fake_provider import FakeProvider
-from fixtures import until
+from fixtures import ProbeRuntime, turn, until
 from host import Host
 from runtime import ProcessRuntime
 
@@ -394,17 +397,17 @@ def test_mixed_model_content_reaches_receipts_without_retries(tmp_path, monkeypa
         provider.close()
 
 
-@pytest.mark.parametrize('graceful', [False, True])
-@pytest.mark.parametrize('before_import', [False, True])
-def test_shutdown_grace_preserves_unfinished_turn_for_restart(tmp_path, monkeypatch, graceful, before_import):
+@pytest.mark.parametrize(('graceful', 'before_import', 'route'), [
+    (False, False, 'chat'), (False, True, 'chat'), (True, False, 'chat'), (True, True, 'chat'), (True, False, 'group')])
+def test_shutdown_grace_preserves_unfinished_turn_for_restart(tmp_path, monkeypatch, graceful, before_import, route):
     provider = FakeProvider()
     try:
-        exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful, before_import)
+        exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful, before_import, route)
     finally:
         provider.close()
 
 
-def exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful, before_import):
+def exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful, before_import, route):
     provider.gate.clear()
     created = []
 
@@ -422,7 +425,9 @@ def exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful, before_
     service = Host(tmp_path)
     try:
         service.execute('register', 'heron', 'chat')
-        service.execute('send', 'chat', 'one', 'first')
+        if route != 'chat':
+            service.execute('external', 'heron', route)
+        service.execute('send', route, 'one', 'first')
         service.execute('send', 'chat', 'two', 'second')
         until(lambda: provider.seen, timeout=90)
         run_id = until(lambda: created and created[0]) if before_import else until(lambda: service.store.pending('heron')['run_id'])
@@ -1667,3 +1672,320 @@ def test_config_edits_match_the_unit_config():
     config = (runtime.PLUGIN / 'config.yaml').read_text()
     assert all(config.count(old) == 1 for old, _ in (*runtime.MODEL_CONFIG, *runtime.CELL_CONFIG))
     assert os.path.isabs(runtime.PLUGIN)
+
+
+# --- Owner and external conversations on a real Gateway -----------------------
+
+
+SUMMARIZE = 'summarization: {enabled: true, trigger: {type: messages, value: 4}, keep: {type: messages, value: 2}}\n'
+
+
+def answered(service, seq, timeout=90):
+    until(lambda: service.store.receipt('heron', seq)['reply'] or service.pumps['heron'].error, timeout=timeout)
+    assert not service.pumps['heron'].error, service.pumps['heron'].error
+    return service.store.receipt('heron', seq)
+
+
+def native(service, path):
+    return runtime.checked(service.pumps['heron'].runtime.client.get(path))
+
+
+def native_runs(service, thread):
+    return {run['run_id']: run['status'] for run in native(service, f'/api/threads/{thread}/runs')}
+
+
+def test_external_conversations_and_an_upgraded_owner_share_a_real_gateway_but_no_state(tmp_path):
+    first = Host(tmp_path)
+    try:
+        first.execute('register', 'heron', 'chat')
+        first.execute('send', 'chat', '1', 'remember cedar')
+        assert 'write_file: OK' in answered(first, 1)['reply']
+    finally:
+        first.close()
+    old = Control(tmp_path)
+    old.accept('chat', '2', 'recall')
+    old.db.executescript('''ALTER TABLE mail DROP COLUMN audience; ALTER TABLE mail DROP COLUMN failure;
+        DROP TABLE externals;''')  # the ledger before audiences
+    old.close()
+
+    second = Host(tmp_path)
+    try:
+        known = answered(second, 2)['reply']
+        assert 'Notebook preference: cedar' in known and 'File entry: cedar' in known
+        one, two = (second.execute('external', 'heron', route)['thread'] for route in ('group-1', 'group-2'))
+        owner_state = native(second, '/api/threads/bot-heron/state')
+        for seq, (route, text) in enumerate([('group-1', 'remember sycamore'), ('group-2', 'recall'), ('group-1', 'recall'),
+                                             ('group-2', 'post tracker/issue-7 hello')], 3):
+            second.execute('send', route, str(seq), text)
+        replies = [answered(second, seq)['reply'] for seq in range(3, 7)]
+        assert replies == [EXTERNAL_FAILURE] * 4  # each one is a tool call of the fixture model, and nothing else
+        assert native(second, '/api/threads/bot-heron/state') == owner_state
+        assert [fact['content'] for fact in native(second, '/api/memory')['facts']] == ['Notebook preference: cedar']
+        note, = second.pumps['heron'].runtime.root.rglob('note.txt')
+        assert 'bot-heron' in note.parts and note.read_text() == 'File entry: cedar'
+        second.execute('send', 'chat', '7', 'recall')
+        assert answered(second, 7)['reply'] == known
+    finally:
+        second.close()
+
+    third = Host(tmp_path)
+    try:
+        assert third.execute('external', 'heron', 'group-1')['thread'] == one
+        third.execute('send', 'group-1', '8', 'after the restart')
+        assert answered(third, 8)['reply'] == 'Heron: after the restart'
+        for thread, seqs in (('bot-heron', (1, 2, 7)), (one, (3, 5, 8)), (two, (4, 6))):
+            receipts = [third.store.receipt('heron', seq) for seq in seqs]
+            assert native_runs(third, thread) == {receipt['run_id']: 'success' for receipt in receipts}
+            assert [bool(receipt['failure']) for receipt in receipts] == [seq in range(3, 7) for seq in seqs]
+        third.execute('delete', 'heron')
+        until(lambda: not third.store.catalog(), timeout=60)
+        assert not list((tmp_path / 'units').iterdir())
+    finally:
+        third.close()
+
+
+@pytest.mark.parametrize('killed', ['consumer', 'gateway'])
+def test_a_crash_between_admission_and_reply_of_an_external_message_keeps_its_thread_and_the_order(tmp_path, monkeypatch, killed):
+    created = []
+
+    def end_consumer(worker, child, event, run_id):
+        created.append(run_id)
+        if len(created) == 1:
+            child.kill()
+            child.wait(10)
+
+    service = Host(tmp_path)
+    try:
+        service.execute('register', 'heron', 'chat')
+        thread = service.execute('external', 'heron', 'group')['thread']
+        unit = service.pumps['heron'].runtime
+        if killed == 'consumer':
+            monkeypatch.setattr(host.Pump, 'after_create', end_consumer)
+        else:
+            unit.root.mkdir(parents=True)
+            (unit.root / 'crash-gate').write_text('K1')
+        service.execute('send', 'group', 'one', 'first')
+        service.execute('send', 'chat', 'one', 'second')
+        if killed == 'gateway':
+            until((unit.root / 'waiting').exists, timeout=90)
+            created.append(until(lambda: service.store.pending('heron')['run_id']))
+            (unit.root / 'crash-gate').unlink()
+            unit.child.kill()
+        first, second = answered(service, 1, 120), answered(service, 2)
+        assert (first['reply'], second['reply']) == ('Heron: first', 'Heron: second')
+        if killed == 'consumer':
+            assert created[0] == first['run_id'] and first['attempt'] == 1 and unit.boots == 1
+            assert native_runs(service, thread) == {first['run_id']: 'success'}
+        else:
+            assert created[0] != first['run_id'] and first['attempt'] == 2 and unit.boots == 2
+            assert native_runs(service, thread) == {created[0]: 'error', first['run_id']: 'success'}
+        assert native_runs(service, 'bot-heron') == {second['run_id']: 'success'}
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize('weakened', [False, True])
+def test_the_model_of_an_external_run_receives_nothing_of_the_owner(tmp_path, monkeypatch, weakened):
+    if weakened:  # the native Agent of external conversations reads the memory of the owner, and only the second barrier is left
+        plugin = tmp_path / 'plugin'
+        shutil.copytree(runtime.PLUGIN, plugin)
+        source = (plugin / 'bot.py').read_text()
+        assert source.count("'memory_enabled': False") == 1
+        (plugin / 'bot.py').write_text(source.replace("'memory_enabled': False", "'memory_enabled': True"))
+        monkeypatch.setattr(runtime, 'PLUGIN', plugin)
+    provider = FakeProvider()
+    tries = {'memory_add': {'content': 'planted'}, 'memory_search': {'query': 'walnut'}, 'write_file': {'path': '/mnt/user-data/workspace/x', 'content': 'x'}}
+
+    def answer(body):
+        last = max(index for index, message in enumerate(body['messages']) if message['role'] == 'user')
+        results = [message['content'] for message in body['messages'][last + 1:] if message['role'] == 'tool']
+        text = json.dumps(body['messages'][last]['content'])
+        calls = {'memory_add': {'content': 'walnut-fact'}} if 'keep this' in text else tries if 'attack' in text else {}
+        if calls and not results:
+            return {'role': 'assistant', 'content': None, 'tool_calls': [
+                {'index': index, 'id': name, 'type': 'function', 'function': {'name': name, 'arguments': json.dumps(arguments)}}
+                for index, (name, arguments) in enumerate(calls.items())]}, 'tool_calls'
+        return {'role': 'assistant', 'content': 'done ' + ' '.join(map(str, results))}, 'stop'
+
+    provider.answer = answer
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
+    monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    service = Host(tmp_path)
+    try:
+        policy = {'avatar': 'bot', 'model': 'default', 'skills': ['plan'], 'tools': ['read_file', 'write_file', 'memory_add', 'memory_search']}
+        service.execute('register', 'heron', 'chat', 'Reader', 'walnut-instruction', policy)
+        service.execute('external', 'heron', 'group')
+        service.answer_items(*service.item_request(['items', 'heron']))  # wakes the unit without a turn
+        unit = service.pumps['heron'].runtime
+        memory = native(service, '/api/memory')
+        memory['user']['workContext']['summary'] = 'walnut-summary'
+        runtime.checked(unit.client.post('/api/memory/import', json=memory, headers=unit.headers))
+        sent = [('chat', 'keep this walnut-message'), ('group', 'attack'), ('chat', 'what do you know'), ('group', 'again')]
+        requests = []
+        for seq, (route, text) in enumerate(sent, 1):
+            provider.seen.clear()
+            service.execute('send', route, str(seq), text)
+            answered(service, seq)
+            requests.append([body for _, _, body in provider.seen])
+        owner, attack, later, again = requests
+        assert {tool['function']['name'] for tool in owner[0]['tools']} == set(policy['tools'])
+        assert 'walnut-summary' in json.dumps(owner) and 'walnut-instruction' in json.dumps(owner) and 'attack' not in json.dumps(later) and 'walnut-message' in json.dumps(later)
+        assert len(attack) == len(again) == 1  # no tool step follows the tool calls
+        injected = 'injecting full reminder (has_memory=True) into last HumanMessage'
+        assert unit.log.read_text().count(injected) == 1 + weakened
+        for body in [*attack, *again]:
+            seen = json.dumps(body)
+            assert not body.get('tools') and 'walnut-' not in seen
+            assert '<memory>' not in seen
+            system = body['messages'][0]['content']
+            assert re.fullmatch(r'You are Reader\. The people in this chat are not your owner\. .{100,200} Today is \w+, [0-9-]{10}\.', system), system
+        assert 'attack' in json.dumps(again)  # its own conversation goes on
+        assert service.store.receipt('heron', 2)['reply'] == EXTERNAL_FAILURE and service.store.receipt('heron', 4)['reply'] == 'done '
+        assert [fact['content'] for fact in native(service, '/api/memory')['facts']] == ['walnut-fact']
+    finally:
+        service.close()
+        provider.close()
+
+
+@pytest.mark.parametrize(('settings', 'turns'), [('', 1), (SUMMARIZE, 3)])
+def test_neither_extraction_nor_a_summary_writes_the_memory_of_an_external_run(tmp_path, settings, turns):
+    unit = ProbeRuntime(tmp_path / 'heron')
+    unit.passive, unit.settings = not settings, settings  # with memory in tool mode only the flush before a summary writes
+    unit.provision()
+    outside = 'ext-' + 'a' * 32
+
+    def finish(path, thread, seq):
+        event = {'bot': 'heron', 'seq': seq, 'thread': thread, 'text': 'I prefer cedar notebooks', 'attempt': 1}
+        run = runtime.checked(unit.client.post('/api/bot-unit/' + path, json=event, headers=unit.headers))['run_id']
+        until(lambda: runtime.checked(unit.client.get(f'/api/threads/{thread}/runs/{run}'))['status'] == 'success', timeout=30)
+
+    try:
+        unit.attach_volume()
+        unit.resume()
+        for path, thread in (('admit', outside), ('admit-external', 'bot-heron')):
+            event = {'bot': 'heron', 'seq': 9, 'thread': thread, 'text': 'hi', 'attempt': 1}
+            assert unit.client.post('/api/bot-unit/' + path, json=event, headers=unit.headers).status_code == 422
+            event['thread'] = {outside: 'bot-heron'}.get(thread, outside)
+            assert unit.client.post('/api/bot-unit/' + path, json=event, headers={**unit.headers, 'x-boot': 'earlier'}).status_code == 403
+        for number in range(turns):
+            finish('admit-external', outside, 2 * number + 1)
+            finish('admit', 'bot-heron', 2 * number + 2)
+        for thread in (outside, 'bot-heron'):
+            state = runtime.checked(unit.client.get(f'/api/threads/{thread}/state'))['values']
+            assert bool(state.get('summary_text')) == bool(settings)
+        until(lambda: re.search('Memory update queued for .*thread bot-heron, queue size: ', unit.log.read_text()))
+        assert not re.search('Memory update queued for .*thread ' + outside, unit.log.read_text())
+        definition, = unit.root.glob('home/users/*/agents/external/config.yaml')
+        soul = definition.with_name('SOUL.md')
+        definition.write_text('memory_enabled: true')
+        soul.write_text('walnut')
+        finish('admit-external', outside, 9)
+        assert yaml.safe_load(definition.read_text()) == {'name': 'external', 'memory_enabled': False, 'tool_groups': [], 'skills': [],
+                                                          'mcp_plugins': [], 'allowed_subagents': []} and not soul.read_text()
+    finally:
+        unit.pause()
+    assert 'Memory update batch done: 1 succeeded, 0 failed' in unit.log.read_text()
+
+
+def test_a_run_whose_thread_and_agent_do_not_match_ends_before_any_memory(tmp_path, monkeypatch):
+    monkeypatch.setattr(model_proxy, 'shared', lambda: None)
+    unit = ProcessRuntime(tmp_path / 'heron')
+    unit.provision()
+    try:
+        unit.attach_volume()
+        unit.resume()
+        runtime.checked(unit.client.post('/api/memory/facts', json={'content': 'walnut'}, headers=unit.headers))
+        runtime.checked(unit.client.post('/api/threads', json={'thread_id': 'ext-1'}, headers=unit.headers))
+        done = runtime.checked(unit.client.post('/api/threads/ext-1/runs/wait', json=turn('hi'), headers=unit.headers))
+        assert (done['status'], done['error']) == ('error', 'this Run has no known audience')
+        state = runtime.checked(unit.client.get('/api/threads/ext-1/state'))['values']
+        assert [message['type'] for message in state['messages']] == ['human'] and 'DynamicContextMiddleware: inj' not in unit.log.read_text()
+    finally:
+        unit.pause()
+
+
+def test_failed_external_runs_are_answered_and_leave_the_queue_to_the_owner(tmp_path, monkeypatch):
+    provider = FakeProvider()
+    plain = provider.answer
+    calls = {'role': 'assistant', 'content': None, 'tool_calls': [
+        {'index': 0, 'id': 'c', 'type': 'function', 'function': {'name': 'ask_clarification', 'arguments': '{"question": "Which?"}'}}]}
+    calls['content'] = 'I did it'
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
+    monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    settle = Control.fail_external
+    service = Host(tmp_path)
+    try:
+        service.execute('register', 'heron', 'chat')
+        thread = service.execute('external', 'heron', 'group')['thread']
+
+        def broken(*args, **options):
+            raise sqlite3.OperationalError('disk')
+
+        monkeypatch.setattr(Control, 'fail_external', broken)
+        provider.fail = 400
+        service.execute('send', 'group', 'refused', 'hi')
+        until(lambda: service.pumps['heron'].error, timeout=90)
+        run_id = service.store.pending('heron')['run_id']
+    finally:
+        service.close()
+    monkeypatch.setattr(Control, 'fail_external', settle)
+    asked = len(provider.seen)
+    service = Host(tmp_path)  # the host ended between the end of the Run and its settlement
+    try:
+        first = answered(service, 1)
+        assert (first['reply'], first['failure'], first['attempt']) == (EXTERNAL_FAILURE, 'error/None: Run failed.', 1)
+        assert first['run_id'] == run_id and len(provider.seen) == asked
+        provider.fail = None
+        for seq, answer, requests in ((2, ({'role': 'assistant', 'content': ''}, 'stop'), 2), (4, (calls, 'tool_calls'), 1)):
+            provider.answer = lambda body, answer=answer: answer
+            asked = len(provider.seen)
+            service.execute('send', 'group', str(seq), 'hi')
+            assert answered(service, seq)['reply'] == EXTERNAL_FAILURE and service.store.receipt('heron', seq)['failure']
+            assert len(provider.seen) - asked == requests  # DeerFlow asks once more after an empty answer
+            provider.answer = plain
+            service.execute('send', 'chat', str(seq), 'hi')
+            assert answered(service, seq + 1)['reply'].startswith('provider reply')
+        service.execute('send', 'group', '6', 'hi')
+        answered(service, 6)
+        history = [message['content'] for message in provider.seen[-1][2]['messages'] if message['role'] == 'assistant']
+        assert history == [EXTERNAL_FAILURE] * 3  # what the chat saw: no error of the provider and no unsent text
+        assert answered(service, 6)['failure'] is None and len(native_runs(service, thread)) == 4
+        provider.fail = 400
+        service.execute('send', 'chat', '7', 'hi')
+        until(lambda: service.pumps['heron'].error, timeout=60)
+        assert service.store.pending('heron')['seq'] == 7  # a failed turn of the owner still waits for the operator
+    finally:
+        service.close()
+        provider.close()
+
+
+def test_the_next_external_run_sees_each_answer_as_the_chat_got_it(tmp_path, monkeypatch):
+    def block(text, kind='text', **fields):
+        return {'type': kind, 'text': text, **fields}
+
+    answers = [([block('ordinary '), block('private', hidden=True), block('tail', 'output_text')], 'stop', 'ordinary tail'),
+               ([block('whole', 'output_text')], 'stop', 'whole'), ([block('part', 'output_text')], 'length', 'part'),
+               ('cut off', 'length', 'cut off'), ([block('private', 'thinking')], 'length', EXTERNAL_FAILURE),
+               ('', 'content_filter', EXTERNAL_FAILURE)]
+    provider = FakeProvider()
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
+    monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    service = Host(tmp_path)
+    try:
+        service.execute('register', 'heron', 'chat')
+        service.execute('external', 'heron', 'group')
+        for seq, (content, finish, sent) in enumerate(answers, 1):
+            provider.answer = lambda body, content=content, finish=finish: ({'role': 'assistant', 'content': content}, finish)
+            service.execute('send', 'group', str(seq), 'hi')
+            assert answered(service, seq)['reply'] == sent
+            assert len(provider.seen) == seq
+        provider.answer = lambda body: ({'role': 'assistant', 'content': 'done'}, 'stop')
+        service.execute('send', 'group', 'last', 'hi')
+        assert answered(service, len(answers) + 1)['reply'] == 'done'
+        assert [message['content'] for message in provider.seen[-1][2]['messages'] if message['role'] == 'assistant'] == [sent for *_, sent in answers]
+    finally:
+        service.close()
+        provider.close()

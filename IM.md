@@ -68,7 +68,7 @@ A part of a reply that already passed its check can still arrive in the chat aft
 
 - A new bridge with an older Host prints `deleted Bots are not detected` and ends nothing. An older bridge with a new Host works as before. Automatic cleanup needs both.
 - The Host has no record of a Bot that an older release deleted completely. Such a binding shows the problem `the Host has no record of this registration`. It is held, because a wrong or restored `control.db` looks the same. If you know that the Bot was deleted, run `unbind`. If a Bot was registered again under the same names, the binding becomes `stale` at its next message; run `unbind` then too.
-- After a rollback the older Host ignores the table and records none of its deletes. Run `unbind` for those Bots.
+- An older release opens `control.db` only after you [restore the backup](DEPLOY.md#back-up-upgrade-and-roll-back) from before the upgrade. If that release is from before this table, it records none of its deletes. Run `unbind` for those Bots.
 - Back up and restore `control.db` and `im.db` together, as [`botctl backup`](DEPLOY.md#back-up-upgrade-and-roll-back) does. If only `control.db` goes back to a time before a delete, the Bot returns but its binding does not. Run `bind` again.
 
 ## Delivery
@@ -117,7 +117,7 @@ A queue stays full while the Bot does not answer, for example during a Host outa
 
 ## Limits
 
-- Text messages in private chats only. Groups, edits, images, files, voice, cards and Feishu rich text (`post`) are confirmed to the provider and ignored, and the user gets no notice. `serve` prints a line for an unsupported message of a bound sender, but not for groups and edits. A message above about 60 kB is refused too.
+- Text messages in private chats only. To bind somebody other than the owner, use an [external route](README.md#owner-and-external-conversations) of the Bot and not the owner's. A Bot still has one IM sender, so its owner cannot be bound as well. The Host accepts groups on such a route too, but this bridge reads none. Groups, edits, images, files, voice, cards and Feishu rich text (`post`) are confirmed to the provider and ignored, and the user gets no notice. `serve` prints a line for an unsupported message of a bound sender, but not for groups and edits. A message above about 60 kB is refused too.
 - Replies are plain text, without streaming, a typing indicator or Markdown. Telegram link previews are off, so a link in a reply is not fetched by Telegram.
 - Only the reply to an IM message goes to IM. Replies to Web messages and alarms stay in the Host.
 - At most 100 messages of a binding can wait. Further ones stay with the provider, which has its own limits and can hold back other senders; see [Full queue](#full-queue).
@@ -132,11 +132,12 @@ The bridge uses four commands on `control.sock`, one JSON line each. Anything th
 
 | Command | Answer |
 | --- | --- |
-| `["im-binding", bot, route]` | `{"registration_id": str}` |
+| `["im-binding", bot, route]` | `{"registration_id": str}`, with `"external": true` for an external route |
 | `["im-registrations", registration_id, …]`, 1 to 100 IDs | `{"registrations": {registration_id: "live" \| "deleted" \| "unknown"}}` |
 | `["im-send", bot, route, registration_id, event_id, text]` | `{"bot": str, "seq": int}`, and the same answer for a repeat |
 | `["im-receipt", bot, route, registration_id, seq]` | the receipt with `bot`, `seq`, `event_id` and `reply` (`null` until the turn ended) |
 
+- The same commands work for an [external route](README.md#owner-and-external-conversations) of the Bot. Its `registration_id` is that of the Bot, and `im-receipt` answers for messages of the asking route only. If such a message failed, its `reply` is the fixed failure text. Send only `reply` to a chat: `failure` is for the operator.
 - A registration ID never changes and is never used again. `im-send` and `im-receipt` check it in the same transaction or lock as their work.
 - An error is `{"error": str}`. The bridge does not interpret the text. It ends a binding only when `im-registrations` answers `deleted`, and treats it as stale only when `im-binding` returns a different ID.
 - `deleted` is final and must never be answered for a Bot that can still run. `im-registrations` is called every five seconds, needs no owner check and does not ask the classic Gateway.
