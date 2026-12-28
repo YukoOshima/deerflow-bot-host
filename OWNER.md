@@ -70,10 +70,10 @@ The adapter runs as the service user and talks to `<root>/control.sock` (mode 06
 
 | Command | Answer |
 | --- | --- |
-| `["im-binding", bot, route]` | `{"registration_id": "…"}` |
+| `["im-binding", bot, route]` | `{"registration_id": "…"}`, with `"external": true` for an [external route](README.md#owner-and-external-conversations) |
 | `["im-registrations", registration_id, …]` | `{"registrations": {"…": "live"}}` with one state per ID (1–100 IDs) |
 | `["im-send", bot, route, registration_id, event_id, text]` | `{"bot": "…", "seq": 1}`, the same as `send` |
-| `["im-receipt", bot, route, registration_id, seq]` | The same as `receipt`; `reply` is `null` until the turn is done |
+| `["im-receipt", bot, route, registration_id, seq]` | The same as `receipt`; `reply` is `null` until the turn is done. `failure` says why an external message got the failure text; never send it to a chat. |
 
 - `registration_id` is 256 random bits, created with the Bot and never changed. Rows from before this version get one at the next host start. Bot IDs and routes can be used again after a deletion, but a new registration has another ID. Store the binding once, when the user connects, and never refresh it automatically.
 - Bot, route and ID are compared in the transaction that stores the message, and under the lock that reads the receipt. A mismatch or a deletion in progress answers `{"error": "unknown binding"}`. Check the pinned ID with `im-registrations` instead of assuming deletion.

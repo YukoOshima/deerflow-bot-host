@@ -8,12 +8,14 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import UTC, datetime
 
 import pytest
 
 import cron
 from control import (
+    EXTERNAL_FAILURE,
     EXTERNAL_THREAD,
     MAX_ATTEMPTS,
     MAX_CRONS,
@@ -1371,7 +1373,7 @@ def test_delete_forgets_external_conversations_and_a_new_bot_inherits_none(tmp_p
     assert store.add_external('heron', 'private-group')['thread'] != old
     with pytest.raises(ValueError, match='unknown binding'):
         store.accept('private-group', '1', 'sycamore', expected_bot='heron', registration_id=pinned)
-    # A host from before this table deletes a Bot and leaves the row behind.
+    # A host from before this table deletes a Bot, wholly or up to its fence, and leaves the rows behind.
     left = store.externals('heron')[0]['thread']
     store.db.execute('DELETE FROM bots')
     store.register('heron', 'room')
@@ -1380,4 +1382,88 @@ def test_delete_forgets_external_conversations_and_a_new_bot_inherits_none(tmp_p
         store.accept('private-group', '1', 'sycamore')
     store.register('crane', 'other')
     assert store.add_external('crane', 'private-group')['thread'] != left
+    store.add_external('heron', 'second-group')
+    store.db.execute("UPDATE bots SET deleting=1 WHERE bot='heron'")
+    store.finish_delete('heron')
+    assert [row['route'] for row in store.db.execute('SELECT route FROM externals')] == ['private-group']
+    store.db.execute("DELETE FROM bots WHERE bot='crane'")
     store.close()
+    store = Control(tmp_path)
+    assert not store.db.execute('SELECT * FROM externals').fetchall()
+    store.close()
+
+
+def test_a_failed_external_run_is_settled_once_and_never_for_the_owner(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    store.add_external('heron', 'group')
+    for number, route in enumerate(('group', 'room', 'group'), 1):
+        store.accept(route, str(number), 'hi')
+    failure = {'run_id': 'run-1', 'failure': 'error/None: Run failed.'}
+    assert store.fail_external('heron', 1, 'group', **failure).status == 'rejected_before_send'  # no Run is recorded yet
+    store.record_import('heron', 1, 'run-1')
+    for route, change in (('room', {}), ('group', {'run_id': 'run-2'})):
+        assert store.fail_external('heron', 1, route, **{**failure, **change}).status == 'rejected_before_send'
+    store.db.execute("CREATE TRIGGER fail BEFORE UPDATE OF ack ON bots BEGIN SELECT RAISE(ABORT, 'disk'); END")
+    assert store.fail_external('heron', 1, 'group', **failure).status == 'unknown'
+    store.db.execute('DROP TRIGGER fail')
+    store.close()
+    store = Control(tmp_path)  # the reply and its ACK were stored together or not at all
+    try:
+        assert store.pending('heron')['seq'] == 1 and store.receipt('heron', 1)['failure'] is None
+        for _ in range(2):
+            assert store.fail_external('heron', 1, 'group', **failure).status == 'accepted'
+        assert store.fail_external('heron', 1, 'group', **{**failure, 'failure': 'other'}).status == 'rejected_before_send'
+        for late in ('late answer', EXTERNAL_FAILURE):
+            assert store.send_once('heron', 1, 'group', late, run_id='run-1', status='success').status == 'rejected_before_send'
+        pinned = store.binding('heron', 'group')['registration_id']
+        receipt = store.receipt('heron', 1, route='group', registration_id=pinned)
+        assert (receipt['reply'], receipt['failure']) == (EXTERNAL_FAILURE, failure['failure'])
+        store.record_import('heron', 2, 'run-heron-2')
+        assert store.fail_external('heron', 2, 'room', run_id='run-heron-2', failure='x').status == 'rejected_before_send'
+        assert store.pending('heron')['seq'] == 2 and store.catalog()[0]['ack'] == 1
+        settle(store, 'room')
+        settle(store, 'group')
+        assert [store.receipt('heron', seq)['failure'] for seq in (2, 3)] == [None, None]
+    finally:
+        store.close()
+
+
+def test_an_earlier_host_is_refused_before_it_changes_the_ledger(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'room', 'Reader')
+    store.close()
+    old = sqlite3.connect(tmp_path / 'control.db', isolation_level=None)
+    before = list(old.iterdump())
+    # The first statement of every earlier release that is not a CREATE. It inserts nothing here, and is refused all the same.
+    with pytest.raises(sqlite3.OperationalError, match='ledger_needs_a_newer_bot_host'):
+        old.execute('''INSERT INTO personas SELECT bot, 1, display_name, instructions FROM profiles
+                       WHERE NOT EXISTS (SELECT 1 FROM personas WHERE personas.bot=profiles.bot)''')
+    assert list(old.iterdump()) == before
+    old.close()
+    store = Control(tmp_path)
+    store.register('crane', 'other', 'Writer')
+    assert len(store.personas('crane')) == 1
+    store.close()
+
+
+def test_a_route_with_two_conversations_takes_no_message(store):
+    store.add_external('heron', 'group')
+    store.db.execute("INSERT INTO bots(bot,route,registration_id) VALUES('crane','group','id')")  # as a host without external routes could
+    for expected in ({}, {'expected_bot': 'crane'}, {'expected_bot': 'heron'}):
+        with pytest.raises(ValueError, match='ambiguous route'):
+            store.accept('group', '1', 'from the group', **expected)
+    assert store.pending('heron') is None and store.pending('crane') is None
+    assert store.accept('room', '1', 'hi')['seq'] == 1
+
+
+@pytest.mark.parametrize(('route', 'found'), [('room', True), ('group', True), ('group-2', False), ('other', False)])
+def test_a_blocked_external_turn_is_retried_by_its_own_route_or_that_of_the_owner(store, route, found):
+    store.register('crane', 'other')
+    for name in ('group', 'group-2'):
+        store.add_external('heron', name)
+    store.accept('group', '1', 'hi')
+    store.record_import('heron', 1, 'run-1')
+    with nullcontext() if found else pytest.raises(ValueError, match='no matching blocked turn'):
+        store.operator_retry('heron', route)
+    assert store.pending('heron')['attempt'] == 1 + found

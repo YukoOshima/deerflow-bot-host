@@ -132,12 +132,12 @@ The bridge uses four commands on `control.sock`, one JSON line each. Anything th
 
 | Command | Answer |
 | --- | --- |
-| `["im-binding", bot, route]` | `{"registration_id": str}` |
+| `["im-binding", bot, route]` | `{"registration_id": str}`, with `"external": true` for an external route |
 | `["im-registrations", registration_id, …]`, 1 to 100 IDs | `{"registrations": {registration_id: "live" \| "deleted" \| "unknown"}}` |
 | `["im-send", bot, route, registration_id, event_id, text]` | `{"bot": str, "seq": int}`, and the same answer for a repeat |
 | `["im-receipt", bot, route, registration_id, seq]` | the receipt with `bot`, `seq`, `event_id` and `reply` (`null` until the turn ended) |
 
-- The same commands work for an [external route](README.md#owner-and-external-conversations) of the Bot. Its `registration_id` is that of the Bot, and `im-receipt` answers for messages of the asking route only.
+- The same commands work for an [external route](README.md#owner-and-external-conversations) of the Bot. Its `registration_id` is that of the Bot, and `im-receipt` answers for messages of the asking route only. If such a message failed, its `reply` is the fixed failure text. Send only `reply` to a chat: `failure` is for the operator.
 - A registration ID never changes and is never used again. `im-send` and `im-receipt` check it in the same transaction or lock as their work.
 - An error is `{"error": str}`. The bridge does not interpret the text. It ends a binding only when `im-registrations` answers `deleted`, and treats it as stale only when `im-binding` returns a different ID.
 - `deleted` is final and must never be answered for a Bot that can still run. `im-registrations` is called every five seconds, needs no owner check and does not ask the classic Gateway.

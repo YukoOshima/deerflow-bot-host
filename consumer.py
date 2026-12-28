@@ -17,17 +17,29 @@ def turn_timeout():
     return seconds
 
 
+class NoAnswer(RuntimeError):
+    """A Run that ended, and whose messages are readable, without text for the chat."""
+
+
 def reply_text(messages):
+    answered = False
     for row in reversed(messages):
         message = row['content']
+        answered = answered or message['type'] == 'ai'
         if message['type'] != 'ai' or any(hidden(fields) for fields in (
                 message, message.get('additional_kwargs', {}), message.get('response_metadata', {}))):
             continue
         content = visible_text(message.get('content'))
         if not content.strip():
-            raise RuntimeError('missing visible text in Run-scoped response')
+            raise NoAnswer('missing visible text in Run-scoped response')
         return content
-    raise RuntimeError('missing Run-scoped response')
+    raise (NoAnswer if answered else RuntimeError)('missing Run-scoped response')
+
+
+def failed(run, reason):
+    """The outcome that lets the host settle an external message. Only for a Run that has certainly ended by itself."""
+    text = f'{run["status"]}/{run.get("stop_reason")}: {reason}'
+    return {'status': run['status'], 'failure': text.encode(errors='replace').decode()[:500]}
 
 
 def read_run(client, path, deadline):
@@ -81,8 +93,17 @@ def deliver(job, *, watchdog=False):
             if run['run_id'] != run_id:
                 raise RuntimeError('unexpected Run')
             status = run['status']
+            external = event.get('external')
             if status == 'success':
-                return {'status': status, 'reply': reply_text(read_messages(client, path + '/messages'))}
+                messages = read_messages(client, path + '/messages')
+                try:
+                    return {'status': status, 'reply': reply_text(messages)}
+                except NoAnswer as error:
+                    if not external:
+                        raise
+                    return failed(run, error)
+            if external and status in ('error', 'timeout') and run.get('stop_reason') != 'orphan_recovered':
+                return failed(run, run.get('error'))
             if status not in ('pending', 'running'):
                 return {'status': status, 'stop_reason': run.get('stop_reason')}
             if expired:
