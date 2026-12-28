@@ -1,4 +1,6 @@
+import base64
 import hashlib
+import json
 import re
 import secrets
 import sqlite3
@@ -8,9 +10,54 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Literal
 
+import cron
 from runtime import exclusive
 
 MAX_ATTEMPTS = 3
+MAX_CRONS = 32
+TOOLS = ('read_file', 'write_file', 'memory_add', 'memory_search', 'external_write', 'bash')
+RESTORES = '''CREATE TABLE IF NOT EXISTS restores(
+    bot TEXT PRIMARY KEY, operation TEXT NOT NULL UNIQUE, unit TEXT NOT NULL UNIQUE, epoch INTEGER NOT NULL,
+    lost_volume TEXT NOT NULL, claim TEXT, volume TEXT, volume_uid TEXT)'''
+
+
+def valid_avatar(avatar):
+    if avatar in ('bot', 'fox', 'cat', 'panda', 'owl', 'rocket', 'star', 'leaf'):
+        return True
+    prefix = 'data:image/jpeg;base64,'
+    if not isinstance(avatar, str) or not avatar.startswith(prefix):
+        return False
+    encoded = avatar[len(prefix):]
+    if len(encoded) > 16 * 1024:
+        return False
+    try:
+        image = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        return False
+    return (image.startswith(b'\xff\xd8') and image.endswith(b'\xff\xd9')
+            and base64.b64encode(image).decode() == encoded)
+
+
+def catalog_id(value, prefix):
+    return isinstance(value, str) and value.startswith(prefix) and len(prefix) < len(value) <= 256 and value.isprintable()
+
+
+def validate_policy(policy):
+    if not isinstance(policy, dict) or policy.keys() - {'mcp'} != {'avatar', 'model', 'skills', 'tools'}:
+        raise ValueError('bad policy')
+    if not valid_avatar(policy['avatar']) or not (policy['model'] in ('default', 'fixture', 'host') or catalog_id(policy['model'], 'deerflow:')):
+        raise ValueError('bad avatar or model')
+    for key in ('skills', 'tools', 'mcp'):
+        values = policy.get(key, [])
+        if (not isinstance(values, list) or len(values) > 64 or not all(isinstance(item, str) for item in values)
+                or len(set(values)) != len(values)):
+            raise ValueError(f'bad {key}')
+    if not set(policy['tools']).issubset(TOOLS):
+        raise ValueError('bad tools')
+    if any(item not in ('summarize', 'translate', 'plan') and not catalog_id(item, 'skill:') for item in policy['skills']):
+        raise ValueError('bad skills')
+    if any(not re.fullmatch('mcp_[a-zA-Z0-9_-]{1,60}', name) for name in policy.get('mcp', [])):
+        raise ValueError('bad mcp')
 
 
 @dataclass(frozen=True)
@@ -20,7 +67,11 @@ class Delivery:
 
 
 class Control:
-    def __init__(self, root):
+    def __init__(self, root, *, cloud=None, owned=False, snapshots=None, recover=True):
+        """Lock and open the ledger. `recover` settles what an earlier host left open, and only a starting host may do that.
+
+        An operator command passes False: it proves nothing about the other Bots, and must see a boot that did not end.
+        """
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.owner = exclusive(root / '.control.lock')
         self.lock = threading.Lock()
@@ -32,44 +83,97 @@ class Control:
             raise RuntimeError('control.db requires WAL and FULL')
         self.db.execute('PRAGMA secure_delete=ON')  # deleted mail must not stay in free pages
         self.db.executescript('''
+            CREATE TABLE IF NOT EXISTS cloud_units(
+                bot TEXT PRIMARY KEY, target TEXT NOT NULL, unit TEXT NOT NULL UNIQUE, volume TEXT);
+            CREATE TABLE IF NOT EXISTS generations(
+                bot TEXT PRIMARY KEY, unit TEXT NOT NULL UNIQUE, issued INTEGER NOT NULL, confirmed INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS profiles(
+                bot TEXT PRIMARY KEY, display_name TEXT NOT NULL, instructions TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS personas(
+                bot TEXT, revision INTEGER, display_name TEXT NOT NULL, instructions TEXT NOT NULL,
+                PRIMARY KEY(bot, revision));
+            INSERT INTO personas SELECT bot, 1, display_name, instructions FROM profiles
+                WHERE NOT EXISTS (SELECT 1 FROM personas WHERE personas.bot=profiles.bot);
             CREATE TABLE IF NOT EXISTS bots(
                 bot TEXT PRIMARY KEY, route TEXT NOT NULL UNIQUE, tail INTEGER DEFAULT 0,
                 imported INTEGER DEFAULT 0, ack INTEGER DEFAULT 0,
                 CHECK(ack <= imported AND imported <= tail AND imported <= ack+1));
             CREATE TABLE IF NOT EXISTS mail(
                 bot TEXT, seq INTEGER, source TEXT, event_id TEXT, text TEXT, run_id TEXT UNIQUE,
-                reply TEXT, attempt INTEGER NOT NULL DEFAULT 1,
+                reply TEXT, attempt INTEGER NOT NULL DEFAULT 1, admission_revision INTEGER, shutdown_run TEXT,
                 PRIMARY KEY(bot, seq), UNIQUE(bot, source, event_id));
+            CREATE TABLE IF NOT EXISTS run_personas(
+                bot TEXT, seq INTEGER, attempt INTEGER, run_id TEXT NOT NULL, revision INTEGER NOT NULL,
+                PRIMARY KEY(bot, seq, attempt));
             CREATE TABLE IF NOT EXISTS orphans(
                 bot TEXT, seq INTEGER, attempt INTEGER, run_id TEXT UNIQUE NOT NULL,
                 PRIMARY KEY(bot, seq, attempt));
             CREATE TABLE IF NOT EXISTS alarms(
                 bot TEXT, event_id TEXT, due REAL, text TEXT, PRIMARY KEY(bot, event_id));
             CREATE INDEX IF NOT EXISTS by_due ON alarms(due);
+            CREATE TABLE IF NOT EXISTS crons(
+                bot TEXT, name TEXT, expression TEXT NOT NULL, rule TEXT NOT NULL UNIQUE, PRIMARY KEY(bot, name));
             CREATE TABLE IF NOT EXISTS grants(
                 bot TEXT, name TEXT, url TEXT NOT NULL, token_file TEXT, PRIMARY KEY(bot, name));
             CREATE TABLE IF NOT EXISTS intents(
                 bot TEXT, intent TEXT, seq INTEGER, resource TEXT, content TEXT, state TEXT NOT NULL, detail TEXT,
                 PRIMARY KEY(bot, intent));
+            CREATE TABLE IF NOT EXISTS owners(account TEXT PRIMARY KEY, token_file TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS snapshots(
+                bot TEXT PRIMARY KEY, unit TEXT NOT NULL UNIQUE, bucket TEXT NOT NULL, endpoint TEXT,
+                epoch INTEGER, manifest TEXT, tail INTEGER, alarm_rev INTEGER);
+            CREATE TABLE IF NOT EXISTS retired_snapshots(
+                unit TEXT PRIMARY KEY, bucket TEXT NOT NULL, endpoint TEXT, retired REAL NOT NULL, clean REAL NOT NULL);
         ''')
+        self.db.execute(RESTORES)
         if not any(row['name'] == 'attempt' for row in self.db.execute('PRAGMA table_info(mail)')):
             self.db.execute('ALTER TABLE mail ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0')
+        if not any(row['name'] == 'admission_revision' for row in self.db.execute('PRAGMA table_info(mail)')):
+            self.db.execute('ALTER TABLE mail ADD COLUMN admission_revision INTEGER')
+        if not any(row['name'] == 'shutdown_run' for row in self.db.execute('PRAGMA table_info(mail)')):
+            self.db.execute('ALTER TABLE mail ADD COLUMN shutdown_run TEXT')
         if not any(row['name'] == 'deleting' for row in self.db.execute('PRAGMA table_info(bots)')):
             self.db.execute('ALTER TABLE bots ADD COLUMN deleting INTEGER NOT NULL DEFAULT 0')
             self.db.execute('VACUUM')  # rows deleted before secure_delete was on are still in free pages
         if not any(row['name'] == 'boot' for row in self.db.execute('PRAGMA table_info(bots)')):
             self.db.execute('ALTER TABLE bots ADD COLUMN boot TEXT')
-        # This process is the only owner, so a request that was in progress belongs to a host that stopped,
-        # and so does every unit that it had admitted.
-        self.db.execute("UPDATE intents SET state='unknown', detail='the host stopped during the request' WHERE state='sending'")
-        self.db.execute('UPDATE bots SET boot=NULL')
+        if not any(row['name'] == 'policy' for row in self.db.execute('PRAGMA table_info(profiles)')):
+            self.db.execute('ALTER TABLE profiles ADD COLUMN policy TEXT')
+        if not any(row['name'] == 'account' for row in self.db.execute('PRAGMA table_info(bots)')):
+            self.db.execute('ALTER TABLE bots ADD COLUMN account TEXT')
+        if self.db.execute('SELECT 1 FROM bots WHERE (account IS NOT NULL) != ?', (owned,)).fetchone():
+            self.close()
+            raise ValueError('registered Bots belong to the other mode: use a separate state directory for owner mode')
+        if not any(row['name'] == 'registration_id' for row in self.db.execute('PRAGMA table_info(bots)')):
+            self.db.execute('ALTER TABLE bots ADD COLUMN registration_id TEXT')
+        self.db.execute('''CREATE TRIGGER IF NOT EXISTS immutable_registration BEFORE UPDATE OF registration_id ON bots
+                           WHEN OLD.registration_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'registration_id is immutable'); END''')
+        for row in self.db.execute('SELECT bot FROM bots WHERE registration_id IS NULL').fetchall():
+            self.db.execute('UPDATE bots SET registration_id=? WHERE bot=?', (secrets.token_hex(32), row['bot']))
+        if not any(row['name'] == 'alarm_rev' for row in self.db.execute('PRAGMA table_info(bots)')):
+            self.db.execute('ALTER TABLE bots ADD COLUMN alarm_rev INTEGER NOT NULL DEFAULT 0')
+        if snapshots and self.db.execute('SELECT 1 FROM snapshots WHERE bucket!=? OR endpoint IS NOT ?', snapshots).fetchone():
+            self.close()
+            raise ValueError('snapshot bucket or endpoint differs from that of the registered Bots')
+        self.owned = owned
+        self.cloud = cloud
+        if self.db.execute('''SELECT 1 FROM bots LEFT JOIN cloud_units USING(bot)
+                              WHERE cloud_units.target IS NOT ?''', (cloud,)).fetchone():
+            self.close()
+            raise ValueError('cloud target differs from the registered units')
+        if recover:
+            # This process is the only owner, so a request that was in progress belongs to a host that stopped,
+            # and so does every unit that it had admitted.
+            self.db.execute("UPDATE intents SET state='unknown', detail='the host stopped during the request' WHERE state='sending'")
+            self.db.execute('UPDATE bots SET boot=NULL')
         self._truncate_wal()
 
     def _truncate_wal(self):
         return not self.db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]
 
     def close(self):
-        self.db.close()
+        with self.lock:
+            self.db.close()
         self.owner.close()
 
     @contextmanager
@@ -78,11 +182,172 @@ class Control:
             self.db.execute('BEGIN IMMEDIATE')
             yield self.db
 
-    def register(self, bot, route):
-        if not re.fullmatch('[a-z][a-z0-9-]{0,39}', bot) or not route:
-            raise ValueError('bad bot or route')
+    @staticmethod
+    def _profile(db, bot, display_name, instructions, policy):
+        if (not isinstance(display_name, str) or not display_name.strip() or len(display_name) > 64
+                or re.search(r'[\x00-\x1f\x7f]', display_name)):
+            raise ValueError('bad display name')
+        if not isinstance(instructions, str) or len(instructions) > 1500 or '\x00' in instructions:
+            raise ValueError('bad instructions')
+        if policy is not None:
+            validate_policy(policy)
+        latest = db.execute('SELECT revision,display_name,instructions FROM personas WHERE bot=? ORDER BY revision DESC LIMIT 1',
+                            (bot,)).fetchone()
+        identity = display_name.strip(), instructions.strip()
+        if not latest or latest[1:] != identity:
+            db.execute('INSERT INTO personas VALUES(?,?,?,?)', (bot, latest[0] + 1 if latest else 1, *identity))
+        db.execute('INSERT OR REPLACE INTO profiles(bot,display_name,instructions,policy) VALUES(?,?,?,?)',
+                   (bot, *identity, json.dumps(policy) if policy is not None else None))
+
+    def personas(self, bot):
+        with self.lock:
+            return [dict(row) for row in self.db.execute('''SELECT revision,display_name,instructions FROM personas
+                                                           WHERE bot=? ORDER BY revision''', (bot,))]
+
+    def enroll(self, account, token_file):
+        """Let an account own Bots. The token stays in its file, outside control.db."""
         with self.transaction() as db:
-            db.execute('INSERT INTO bots(bot,route) VALUES(?,?)', (bot, route))
+            db.execute('INSERT OR REPLACE INTO owners VALUES(?,?)', (account, token_file))
+
+    def token_file(self, account):
+        with self.lock:
+            row = self.db.execute('SELECT token_file FROM owners WHERE account=?', (account,)).fetchone()
+            return row['token_file'] if row else None
+
+    def account(self, bot):
+        with self.lock:
+            row = self.db.execute('SELECT account FROM bots WHERE bot=?', (bot,)).fetchone()
+            return row['account'] if row else None
+
+    @staticmethod
+    def _bound(db, bot, route, registration_id):
+        """The one registration that an adapter bound to. A Bot registered again under the same names is another one."""
+        if not all(isinstance(field, str) and field for field in (bot, route, registration_id)) or not db.execute(
+                'SELECT 1 FROM bots WHERE bot=? AND route=? AND registration_id=? AND NOT deleting',
+                (bot, route, registration_id)).fetchone():
+            raise ValueError('unknown binding')
+
+    def check_binding(self, bot, route, registration_id):
+        with self.lock:
+            self._bound(self.db, bot, route, registration_id)
+
+    def binding(self, bot, route):
+        with self.lock:
+            row = self.db.execute('SELECT registration_id FROM bots WHERE bot=? AND route=? AND NOT deleting', (bot, route)).fetchone()
+            if not row:
+                raise ValueError('unknown binding')
+            return dict(row)
+
+    def register(self, bot, route, display_name=None, instructions='', policy=None, *, account=None):
+        if not re.fullmatch('[a-z][a-z0-9-]{0,39}', bot) or not isinstance(route, str) or not route:
+            raise ValueError('bad bot or route')
+        if display_name is None and (instructions or policy is not None):
+            raise ValueError('missing display name')
+        if self.owned != (account is not None):
+            raise ValueError('owner mode registers a Bot for an account, and local mode never does')
+        with self.transaction() as db:
+            if account is not None and not db.execute('SELECT 1 FROM owners WHERE account=?', (account,)).fetchone():
+                raise PermissionError('the owner is not enrolled')
+            db.execute('INSERT INTO bots(bot,route,account,registration_id) VALUES(?,?,?,?)',
+                       (bot, route, account, secrets.token_hex(32)))
+            if display_name is not None:
+                self._profile(db, bot, display_name, instructions, policy)
+            if self.cloud is not None:
+                db.execute('INSERT INTO cloud_units(bot,target,unit) VALUES(?,?,?)', (bot, self.cloud, secrets.token_hex(16)))
+
+    def update(self, bot, route, display_name, instructions, policy, *, blocked=False):
+        if not isinstance(route, str) or policy is None:
+            raise ValueError('missing route or policy')
+        with self.transaction() as db:
+            if not db.execute('''SELECT 1 FROM bots WHERE bot=? AND route=? AND NOT deleting
+                                 AND boot IS NULL AND (tail=ack OR ?)''', (bot, route, blocked)).fetchone():
+                raise ValueError('unknown route or bot not stopped with empty queue')
+            self._profile(db, bot, display_name, instructions, policy)
+
+    def cloud_unit(self, bot):
+        with self.lock:
+            return self.db.execute('SELECT unit,volume FROM cloud_units WHERE bot=?', (bot,)).fetchone()
+
+    def bind_volume(self, unit, volume):
+        with self.transaction() as db:
+            if not db.execute('UPDATE cloud_units SET volume=? WHERE unit=? AND (volume IS NULL OR volume=?)',
+                              (volume, unit, volume)).rowcount:
+                raise RuntimeError('cloud volume identity changed')
+
+    def restoration(self, bot):
+        """The unfinished restore of a lost cloud volume, or None. While there is one, the Bot can neither boot nor be forgotten."""
+        with self.lock:
+            row = self.db.execute('SELECT operation,epoch,lost_volume,claim,volume,volume_uid FROM restores WHERE bot=?', (bot,)).fetchone()
+            return dict(row) if row else None
+
+    @staticmethod
+    def _refuse_restoration(db, bot):
+        if db.execute('SELECT 1 FROM restores WHERE bot=?', (bot,)).fetchone():
+            raise RuntimeError('a restore of the Bot is unfinished')
+
+    def issue_generation(self, bot):
+        with self.transaction() as db:
+            self._refuse_restoration(db, bot)
+            binding = db.execute('''SELECT cloud_units.unit FROM bots LEFT JOIN cloud_units USING(bot)
+                                    WHERE bot=? AND NOT deleting''', (bot,)).fetchone()
+            if not binding:
+                raise ValueError('unknown or deleting Bot')
+            db.execute('INSERT OR IGNORE INTO generations VALUES(?,?,0,0)', (bot, binding['unit'] or secrets.token_hex(16)))
+            db.execute('UPDATE generations SET issued=issued+1 WHERE bot=?', (bot,))
+            row = db.execute('SELECT unit,issued,confirmed FROM generations WHERE bot=?', (bot,)).fetchone()
+            return dict(row)
+
+    def generation(self, bot):
+        """The unit of a Bot with its last issued and last confirmed epoch, or None before the first boot."""
+        with self.lock:
+            row = self.db.execute('SELECT unit,issued,confirmed FROM generations WHERE bot=?', (bot,)).fetchone()
+            return dict(row) if row else None
+
+    def confirm_generation(self, bot, generation):
+        with self.transaction() as db:
+            if db.execute('''UPDATE generations SET confirmed=issued WHERE bot=? AND unit=? AND issued=?
+                             AND confirmed<issued AND EXISTS(SELECT 1 FROM bots WHERE bot=? AND NOT deleting)''',
+                          (bot, generation['unit'], generation['issued'], bot)).rowcount != 1:
+                raise RuntimeError('stale boot generation')
+
+    def plan_snapshot(self, bot, bucket, endpoint):
+        """The state that a snapshot of a stopped, idle Bot must still have when it is recorded, or None if it has work.
+
+        The target is stored before the first upload, so that a delete finds the objects of an interrupted one.
+        """
+        with self.transaction() as db:
+            row = db.execute('''SELECT unit,issued AS epoch,tail,alarm_rev FROM bots JOIN generations USING(bot)
+                                WHERE bot=? AND NOT deleting AND boot IS NULL AND tail=imported AND tail=ack
+                                AND issued=confirmed
+                                AND NOT EXISTS(SELECT 1 FROM alarms WHERE alarms.bot=bots.bot AND due<=?)''',
+                             (bot, time.time())).fetchone()
+            if not row:
+                return None
+            db.execute('INSERT OR IGNORE INTO snapshots(bot,unit,bucket,endpoint) VALUES(?,?,?,?)',
+                       (bot, row['unit'], bucket, endpoint))
+            if not db.execute('SELECT 1 FROM snapshots WHERE bot=? AND unit=? AND bucket=? AND endpoint IS ?',
+                              (bot, row['unit'], bucket, endpoint)).fetchone():
+                raise ValueError('snapshot target changed')
+            return dict(row)
+
+    def record_snapshot(self, bot, plan, manifest):
+        """Compare and set: the snapshot counts only if no message, alarm change, boot or delete came since the plan."""
+        if manifest['epoch'] != plan['epoch']:
+            raise ValueError('the manifest names another epoch')
+        with self.transaction() as db:
+            return db.execute('''UPDATE snapshots SET epoch=?,manifest=?,tail=?,alarm_rev=? WHERE bot=? AND unit=?
+                AND EXISTS(SELECT 1 FROM bots JOIN generations USING(bot) WHERE bots.bot=snapshots.bot
+                           AND NOT deleting AND boot IS NULL AND tail=? AND imported=tail AND ack=tail AND alarm_rev=?
+                           AND generations.unit=snapshots.unit AND issued=? AND confirmed=issued
+                           AND NOT EXISTS(SELECT 1 FROM alarms WHERE alarms.bot=bots.bot AND due<=?))''',
+                              (plan['epoch'], json.dumps(manifest), plan['tail'], plan['alarm_rev'], bot, plan['unit'],
+                               plan['tail'], plan['alarm_rev'], plan['epoch'], time.time())).rowcount == 1
+
+    def snapshot(self, bot):
+        """Where the snapshots of a Bot are, and the epoch recorded last. None: nothing was ever uploaded for it."""
+        with self.lock:
+            row = self.db.execute('SELECT unit,bucket,endpoint,epoch FROM snapshots WHERE bot=?', (bot,)).fetchone()
+            return dict(row) if row else None
 
     def begin_boot(self, bot):
         """Admit the unit that starts now, in place of any earlier one. Returns its boot ID, or None for an unknown Bot.
@@ -98,13 +363,17 @@ class Control:
         with self.transaction() as db:
             db.execute('UPDATE bots SET boot=NULL WHERE bot=?', (bot,))
 
-    def begin_delete(self, bot):
+    def begin_delete(self, bot, route=None):
         """Fence the Bot in one transaction: no ingress, alarm, dispatch or reply after this commit."""
         with self.transaction() as db:
-            if db.execute('UPDATE bots SET deleting=1 WHERE bot=?', (bot,)).rowcount != 1:
+            if db.execute('UPDATE bots SET deleting=1 WHERE bot=? AND (? IS NULL OR route=?)', (bot, route, route)).rowcount != 1:
                 raise ValueError('unknown bot')
             db.execute('DELETE FROM alarms WHERE bot=?', (bot,))
+            db.execute('DELETE FROM crons WHERE bot=?', (bot,))
             db.execute('DELETE FROM grants WHERE bot=?', (bot,))
+            db.execute('DELETE FROM profiles WHERE bot=?', (bot,))
+            db.execute('DELETE FROM personas WHERE bot=?', (bot,))
+            db.execute('DELETE FROM run_personas WHERE bot=?', (bot,))
 
     def deleting(self, bot):
         with self.lock:
@@ -116,20 +385,44 @@ class Control:
         with self.transaction() as db:
             if not db.execute('SELECT 1 FROM bots WHERE bot=? AND deleting', (bot,)).fetchone():
                 raise ValueError('not deleting')
-            for table in ('mail', 'orphans', 'alarms', 'intents', 'grants'):
+            self._refuse_restoration(db, bot)
+            for table in ('mail', 'orphans', 'alarms', 'crons', 'intents', 'grants', 'generations'):
                 db.execute(f'DELETE FROM {table} WHERE bot=?', (bot,))
         with self.lock:
             if not self._truncate_wal():
                 raise RuntimeError('another reader keeps deleted rows in the control.db WAL')
         with self.transaction() as db:
+            db.execute('DELETE FROM cloud_units WHERE bot=? AND EXISTS(SELECT 1 FROM bots WHERE bot=? AND deleting)', (bot, bot))
+            now = time.time()
+            db.execute('''INSERT INTO retired_snapshots(unit,bucket,endpoint,retired,clean)
+                          SELECT unit,bucket,endpoint,?,? FROM snapshots JOIN bots USING(bot) WHERE bot=? AND deleting''', (now, now, bot))
+            db.execute('DELETE FROM snapshots WHERE bot=? AND EXISTS(SELECT 1 FROM bots WHERE bot=? AND deleting)', (bot, bot))
             db.execute('DELETE FROM bots WHERE bot=? AND deleting', (bot,))
         with self.lock:
             self._truncate_wal()  # best effort: only the name and route remain, until the next start at the latest
 
+    def retired_snapshots(self):
+        """The snapshot prefixes of deleted Bots. A record holds no Bot name, and its random unit belongs to no later Bot."""
+        with self.lock:
+            return [dict(row) for row in self.db.execute('SELECT * FROM retired_snapshots ORDER BY retired,unit')]
+
+    def record_sweep(self, unit):
+        with self.transaction() as db:
+            db.execute('UPDATE retired_snapshots SET clean=? WHERE unit=?', (time.time(), unit))
+
+    def forget_retired(self, unit):
+        """The operator takes over a prefix. No sweep starts for it after this commit."""
+        with self.transaction() as db:
+            if not db.execute('DELETE FROM retired_snapshots WHERE unit=?', (unit,)).rowcount:
+                raise ValueError('unknown retired snapshot prefix')
+
     def catalog(self):
         with self.lock:
-            return [dict(row) for row in self.db.execute('''SELECT *,
-                (SELECT min(due) FROM alarms WHERE alarms.bot=bots.bot) AS alarm FROM bots''')]
+            return [{**{key: value for key, value in dict(row).items() if key != 'alarm_rev'},
+                     'policy': json.loads(row['policy']) if row['policy'] is not None else None}
+                    for row in self.db.execute('''SELECT bots.*, profiles.policy,
+                coalesce(profiles.display_name,'') AS display_name, coalesce(profiles.instructions,'') AS instructions,
+                (SELECT min(due) FROM alarms WHERE alarms.bot=bots.bot) AS alarm FROM bots LEFT JOIN profiles USING(bot)''')]
 
     @staticmethod
     def _accept(db, bot, source, event_id, text):
@@ -146,13 +439,19 @@ class Control:
                    (bot, seq, source, event_id, text))
         return seq
 
-    def accept(self, route, event_id, text):
+    def accept(self, route, event_id, text, *, source='im', target=None, expected_bot=None, registration_id=None):
+        if source not in ('im', 'web'):
+            raise ValueError('unknown ingress source')
         with self.transaction() as db:
-            row = db.execute('SELECT bot FROM bots WHERE route=? AND NOT deleting', (route,)).fetchone()
-            if not row:
+            if registration_id is not None:
+                self._bound(db, expected_bot, route, registration_id)
+            row = db.execute('''SELECT bot,coalesce(display_name,'') AS display_name FROM bots
+                                LEFT JOIN profiles USING(bot) WHERE route=? AND NOT deleting''', (route,)).fetchone()
+            if (not row or (expected_bot is not None and row['bot'] != expected_bot)
+                    or (target is not None and (row['bot'], row['display_name']) != target)):
                 raise ValueError('unknown route')
             bot = row['bot']
-            seq = self._accept(db, bot, 'im', event_id, text)
+            seq = self._accept(db, bot, source, event_id, text)
         return {'bot': bot, 'seq': seq}
 
     def schedule(self, bot, event_id, due, text):
@@ -162,13 +461,81 @@ class Control:
             if db.execute("SELECT 1 FROM mail WHERE bot=? AND source='alarm' AND event_id=?", (bot, event_id)).fetchone():
                 raise ValueError('alarm already fired')
             db.execute('INSERT INTO alarms VALUES(?,?,?,?)', (bot, event_id, due, text))
+            db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
+
+    @staticmethod
+    def _crons(db, bot):
+        return db.execute('''SELECT name,expression,text,due,rule FROM crons JOIN alarms
+                             ON alarms.bot=crons.bot AND alarms.event_id=crons.rule
+                             WHERE crons.bot=? ORDER BY name''', (bot,)).fetchall()
+
+    @staticmethod
+    def _describe_cron(row):
+        return {'name': row['name'], 'expression': row['expression'], 'text': row['text'], 'next': cron.timestamp(row['due'])}
+
+    def add_cron(self, bot, name, expression, text):
+        """Send the text at every match of a UTC cron expression.
+
+        The next occurrence is a row in `alarms` under a random rule ID, so everything that looks at alarms sees it.
+        Repeating the same command changes nothing.
+        """
+        if not isinstance(name, str) or not re.fullmatch('[a-z][a-z0-9-]{0,39}', name):
+            raise ValueError('bad cron name')
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError('bad cron text')
+        schedule = cron.parse(expression)
+        due = schedule.following(time.time())
+        with self.transaction() as db:
+            if not db.execute('SELECT 1 FROM bots WHERE bot=? AND NOT deleting', (bot,)).fetchone():
+                raise ValueError('unknown bot')
+            rows = {row['name']: row for row in self._crons(db, bot)}
+            if known := rows.get(name):
+                if (known['expression'], known['text']) != (schedule.expression, text):
+                    raise ValueError('cron name in use: cancel it first')
+                return self._describe_cron(known)
+            if len(rows) >= MAX_CRONS:
+                raise ValueError(f'a Bot has at most {MAX_CRONS} crons')
+            rule = secrets.token_hex(16)
+            db.execute('INSERT OR REPLACE INTO crons VALUES(?,?,?,?)', (bot, name, schedule.expression, rule))
+            db.execute('INSERT INTO alarms VALUES(?,?,?,?)', (bot, rule, due, text))
+            db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
+        return {'name': name, 'expression': schedule.expression, 'text': text, 'next': cron.timestamp(due)}
+
+    def crons(self, bot):
+        with self.lock:
+            return [self._describe_cron(row) for row in self._crons(self.db, bot)]
+
+    def cancel_cron(self, bot, name):
+        """End a rule. An occurrence that is already in the queue stays there."""
+        with self.transaction() as db:
+            row = db.execute('DELETE FROM crons WHERE bot=? AND name=? RETURNING rule', (bot, name)).fetchone()
+            if not row:
+                raise ValueError('unknown cron')
+            db.execute('DELETE FROM alarms WHERE bot=? AND event_id=?', (bot, row['rule']))
+            db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
 
     def fire_due(self):
+        """Queue everything that is due, and move each cron to its next match after now, in one transaction.
+
+        A cron has at most one unanswered message, so neither downtime nor a held queue lets its missed occurrences pile up.
+        """
+        now = time.time()
         with self.transaction() as db:
-            alarms = db.execute('SELECT * FROM alarms WHERE due<=? ORDER BY due,event_id', (time.time(),)).fetchall()
+            alarms = db.execute('''SELECT alarms.*,expression FROM alarms LEFT JOIN crons
+                                   ON crons.bot=alarms.bot AND crons.rule=alarms.event_id
+                                   WHERE due<=? ORDER BY due,crons.name,event_id''', (now,)).fetchall()
             for alarm in alarms:
-                self._accept(db, alarm['bot'], 'alarm', alarm['event_id'], alarm['text'])
-                db.execute('DELETE FROM alarms WHERE bot=? AND event_id=?', (alarm['bot'], alarm['event_id']))
+                bot, event_id = alarm['bot'], alarm['event_id']
+                if alarm['expression'] is None:
+                    self._accept(db, bot, 'alarm', event_id, alarm['text'])
+                    db.execute('DELETE FROM alarms WHERE bot=? AND event_id=?', (bot, event_id))
+                else:
+                    if not db.execute('''SELECT 1 FROM bots JOIN mail USING(bot) WHERE bot=? AND seq>ack
+                                         AND source='cron' AND event_id GLOB ?''', (bot, event_id + ':*')).fetchone():
+                        self._accept(db, bot, 'cron', f'{event_id}:{int(alarm["due"])}', alarm['text'])
+                    db.execute('UPDATE alarms SET due=? WHERE bot=? AND event_id=?',
+                               (cron.parse(alarm['expression']).following(now), bot, event_id))
+                db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
 
     def pending(self, bot):
         with self.lock:
@@ -176,30 +543,86 @@ class Control:
                 WHERE bot=? AND seq=ack+1 AND NOT deleting''', (bot,)).fetchone()
             return dict(row) if row else None
 
-    def receipt(self, bot, seq):
+    def history(self, route, expected_bot=None):
         with self.lock:
+            rows = self.db.execute('''SELECT seq,source,text,reply,run_id FROM mail JOIN bots USING(bot)
+                                      WHERE route=? AND NOT deleting AND (? IS NULL OR bot=?)
+                                      ORDER BY seq DESC LIMIT 50''', (route, expected_bot, expected_bot)).fetchall()
+            turns = [dict(row) for row in reversed(rows)]
+            for turn in turns:
+                if not turn['run_id'] or turn['reply'] is not None:
+                    del turn['run_id']
+            return turns
+
+    def receipt(self, bot, seq, *, route=None, registration_id=None):
+        with self.lock:
+            if route is not None or registration_id is not None:
+                self._bound(self.db, bot, route, registration_id)
             row = self.db.execute('SELECT * FROM mail WHERE bot=? AND seq=?', (bot, seq)).fetchone()
             if not row:
                 raise ValueError('unknown receipt')
-            return dict(row)
+            receipt = dict(row)
+            receipt['run_personas'] = [dict(link) for link in self.db.execute(
+                'SELECT attempt,run_id,revision FROM run_personas WHERE bot=? AND seq=? ORDER BY attempt', (bot, seq))]
+            return receipt
 
-    def record_import(self, bot, seq, run_id, attempt=1):
+    def prepare_admission(self, bot, seq, attempt):
         with self.transaction() as db:
-            updated = db.execute('UPDATE bots SET imported=? WHERE bot=? AND ack=? AND tail>=?',
+            revision = db.execute('SELECT coalesce(max(revision),0) FROM personas WHERE bot=?', (bot,)).fetchone()[0]
+            changed = db.execute('''UPDATE mail SET admission_revision=? WHERE bot=? AND seq=? AND attempt=?
+                AND run_id IS NULL AND (admission_revision IS NULL OR admission_revision=?)
+                AND seq=(SELECT ack+1 FROM bots WHERE bot=? AND NOT deleting)''',
+                                 (revision, bot, seq, attempt, revision, bot))
+            if changed.rowcount != 1:
+                raise ValueError('stale admission or persona changed before import; reconcile before retry')
+
+    def record_import(self, bot, seq, run_id, attempt=1, interrupted=False):
+        with self.transaction() as db:
+            updated = db.execute('UPDATE bots SET imported=? WHERE bot=? AND ack=? AND tail>=? AND NOT deleting',
                                  (seq, bot, seq-1, seq))
-            match = db.execute('''UPDATE mail SET run_id=? WHERE bot=? AND seq=? AND attempt=?
+            db.execute('''INSERT INTO run_personas SELECT bot,seq,attempt,?,
+                          coalesce(admission_revision,(SELECT max(revision) FROM personas WHERE bot=mail.bot),0)
+                          FROM mail WHERE bot=? AND seq=? AND attempt=? AND run_id IS NULL''', (run_id, bot, seq, attempt))
+            match = db.execute('''UPDATE mail SET run_id=?, shutdown_run=CASE
+                WHEN run_id IS NOT NULL THEN shutdown_run
+                WHEN shutdown_run='' AND ? THEN ? END WHERE bot=? AND seq=? AND attempt=?
                 AND (run_id IS NULL OR run_id=?) AND NOT EXISTS(SELECT 1 FROM orphans WHERE run_id=?)''',
-                               (run_id, bot, seq, attempt, run_id, run_id))
+                               (run_id, interrupted, run_id, bot, seq, attempt, run_id, run_id))
             if not run_id or updated.rowcount != 1 or match.rowcount != 1:
                 raise ValueError('out-of-order import or changed Run')
 
-    def retry_orphan(self, bot, seq, attempt, run_id, status, stop_reason):
-        if (status, stop_reason) != ('error', 'orphan_recovered'):
-            raise RuntimeError(f'Run {run_id} stopped: {status}/{stop_reason}; holding sequence {seq}')
+    def operator_retry(self, bot, route):
         with self.transaction() as db:
+            event = db.execute('''SELECT seq,attempt,run_id FROM bots JOIN mail USING(bot)
+                                  WHERE bot=? AND route=? AND boot IS NULL AND NOT deleting
+                                  AND seq=ack+1 AND reply IS NULL''', (bot, route)).fetchone()
+            if not event:
+                raise ValueError('no matching blocked turn')
+            if event['run_id']:
+                db.execute('INSERT INTO orphans VALUES(?,?,?,?)', (bot, event['seq'], event['attempt'], event['run_id']))
+            db.execute('UPDATE mail SET attempt=max(1,attempt)+1,run_id=NULL,admission_revision=NULL,shutdown_run=NULL WHERE bot=? AND seq=?',
+                       (bot, event['seq']))
+
+    def confirm_shutdown_run(self, bot, seq, attempt, run_id):
+        """An empty marker awaits the first admission replay; NULL authorizes nothing."""
+        with self.transaction() as db:
+            changed = db.execute('''UPDATE mail SET shutdown_run=coalesce(run_id,'') WHERE bot=? AND seq=? AND attempt=?
+                AND run_id IS ? AND (run_id IS NOT NULL OR admission_revision IS NOT NULL)
+                AND reply IS NULL AND seq=(SELECT ack+1 FROM bots WHERE bot=? AND boot IS NULL AND NOT deleting)''',
+                                 (bot, seq, attempt, run_id, bot))
+            if changed.rowcount != 1:
+                raise ValueError('shutdown Run no longer matches the stopped queue head')
+
+    def retry_orphan(self, bot, seq, attempt, run_id, status, stop_reason):
+        with self.transaction() as db:
+            if (status, stop_reason) != ('error', 'orphan_recovered') and not (
+                    (status, stop_reason) == ('interrupted', None) and db.execute(
+                        'SELECT 1 FROM mail WHERE bot=? AND seq=? AND attempt=? AND run_id=? AND shutdown_run=run_id',
+                        (bot, seq, attempt, run_id)).fetchone()):
+                raise RuntimeError(f'Run {run_id} stopped: {status}/{stop_reason}; holding sequence {seq}')
             if attempt >= MAX_ATTEMPTS:
                 raise RuntimeError(f'sequence {seq} exhausted {attempt} attempts; last Run {run_id}')
-            changed = db.execute('''UPDATE mail SET attempt=?,run_id=NULL WHERE bot=? AND seq=?
+            changed = db.execute('''UPDATE mail SET attempt=?,run_id=NULL,admission_revision=NULL,shutdown_run=NULL WHERE bot=? AND seq=?
                 AND attempt=? AND run_id=? AND reply IS NULL
                 AND seq=(SELECT ack+1 FROM bots WHERE bot=?)''', (max(1, attempt)+1, bot, seq, attempt, run_id, bot))
             if changed.rowcount != 1:
@@ -208,18 +631,18 @@ class Control:
 
     def send_once(self, bot, seq, route, reply, *, run_id, status):
         """The local outbound provider is the receipt row itself; no network retries."""
-        if status != 'success':
+        if status != 'success' or not isinstance(reply, str) or not reply.strip():
             return Delivery('rejected_before_send')
         try:
             with self.transaction() as db:
                 row = db.execute('''SELECT reply,ack FROM bots JOIN mail USING(bot)
                     WHERE bot=? AND seq=? AND route=? AND run_id=? AND NOT deleting''', (bot, seq, route, run_id)).fetchone()
-                if not row or not reply or row['reply'] not in (None, reply):
+                if not row or row['reply'] not in (None, reply):
                     return Delivery('rejected_before_send')
                 if row['reply'] is None:
                     if row['ack'] != seq-1:
                         return Delivery('rejected_before_send')
-                    db.execute('UPDATE mail SET reply=? WHERE bot=? AND seq=?', (reply, bot, seq))
+                    db.execute('UPDATE mail SET reply=?,shutdown_run=NULL WHERE bot=? AND seq=?', (reply, bot, seq))
                     db.execute('UPDATE bots SET ack=? WHERE bot=?', (seq, bot))
             return Delivery('accepted', f'local:{bot}:{seq}')
         except sqlite3.Error:

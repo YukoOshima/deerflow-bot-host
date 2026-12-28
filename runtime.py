@@ -8,6 +8,7 @@ import secrets
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -19,12 +20,14 @@ from typing import Protocol
 import httpx
 
 import model_proxy
+from catalog import needs_catalog
 
 ROOT = Path(__file__).resolve().parent
 PLUGIN = ROOT / 'unit'
 SOURCE = ROOT / os.environ.get('DEERFLOW_RUNTIME', '.runtime') / 'backend'
 HOST_FILES = ('.login', '.log', '.lock')
 LEVEL = re.compile('[a-z0-9/-]{1,32}', re.ASCII)
+MAX_MARKER = 512
 
 
 class BotSandboxRuntime(Protocol):
@@ -54,6 +57,39 @@ def place(path, text):
     path.unlink(missing_ok=True)
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'w') as file:
         file.write(text)
+
+
+def read_marker(path):
+    """The unit and epoch that a boot marker names, or None without a marker. The unit could have written anything here."""
+    try:
+        source = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(source).st_mode):
+            raise ValueError('not a regular file')
+        content = os.read(source, MAX_MARKER + 1)
+    finally:
+        os.close(source)
+    if len(content) > MAX_MARKER:
+        raise ValueError('too long')
+    marker = json.loads(content.decode())
+    if not isinstance(marker, dict) or not isinstance(marker.get('unit'), str) or type(marker.get('issued')) is not int:
+        raise ValueError('no unit and epoch')
+    return marker
+
+
+def has_content(path):
+    try:
+        found = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISREG(found.st_mode) and found.st_size > 0
+
+
+def unusable(reason):
+    return RuntimeError(f'{reason}. No boot was tried and the messages wait. '
+                        'Stop the host before you put the unit back; see SNAPSHOTS.md')
 
 
 def remove_tree(root):
@@ -108,10 +144,15 @@ def remove_networks(label, timeout=30):
 class ProcessRuntime:
     host_address = '127.0.0.1'
     sentinel = None  # set by the host: the broker for external writes
+    needs_drain = False
 
     def __init__(self, root: Path):
         self.root = root.resolve()
-        self.lease = self.child = self.client = self.sqlite = None
+        self.display_name = self.instructions = ''
+        self.policy = None
+        self.catalog = None
+        self.generations = None
+        self.lease = self.child = self.client = self.sqlite = self.ended = None
         self.boots = 0
         self.log = self._beside('.log')
 
@@ -119,14 +160,64 @@ class ProcessRuntime:
         """A host file next to the unit root. The unit cannot reach it."""
         return self.root.with_suffix(suffix)
 
+    @property
+    def scratch(self):
+        """Private copies of a snapshot in progress, outside the unit root."""
+        return self._beside('.snapshot')
+
+    def clear_scratch(self, timeout=15):
+        """Remove the copies of an ended publisher. One that outlived its host ends by itself, so wait for its lock."""
+        deadline = time.monotonic() + timeout
+        while self.scratch.exists():
+            try:
+                with exclusive(self._beside('.lock')):
+                    remove_tree(self.scratch)
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('an earlier snapshot still holds the unit') from None
+                time.sleep(.1)
+
     def _hold(self):
         if self.lease:
             raise RuntimeError('already attached')
         self.root.parent.mkdir(parents=True, exist_ok=True)  # a Bot can be deleted before its first boot
         self.lease = exclusive(self._beside('.lock'))
 
+    def _booted_before(self):
+        """Whether a Gateway already confirmed a boot, so that only the present root may boot again.
+
+        Raises if the root is not the one of the ledger. The launcher decides again, with the writer lock held.
+        """
+        if not self.generations:
+            return False
+        ledger = self.generations.generation(self.root.name) or {'unit': None, 'issued': 0, 'confirmed': 0}
+        booted = ledger['confirmed'] > 0
+        try:
+            marker = read_marker(self.root / '.generation')
+        except (OSError, ValueError, RecursionError) as error:
+            raise unusable(f'the unit does not match control.db: the .generation marker in {self.root} is not valid ({error})') from error
+        if marker is None:
+            if booted:
+                raise unusable(f'the unit is lost: {self.root} or its .generation marker is missing')
+            return False
+        if marker['unit'] != ledger['unit']:
+            raise unusable(f'the unit does not match control.db: {self.root} belongs to another registration')
+        if not ledger['confirmed'] <= marker['issued'] <= ledger['issued']:
+            raise unusable(f'the unit does not match control.db: {self.root} is at epoch {marker["issued"]}, but the ledger '
+                           f'confirmed {ledger["confirmed"]} and issued {ledger["issued"]}')
+        if booted and not has_content(self.root / 'db/deerflow.db'):
+            raise unusable(f'the unit is lost: db/deerflow.db in {self.root} is missing, empty or not a regular file')
+        return booted
+
     def provision(self):
-        (self.root / 'db').mkdir(parents=True, exist_ok=True)
+        """Create the unit root before the first confirmed boot only, and refuse one that is not the unit of the ledger.
+
+        The launcher refuses a wrong marker too, but by then the wake has used up an epoch, and `unit_recovery.py`
+        accepts the last snapshot only while no later epoch exists. It does not look at the database, which DeerFlow
+        would create again without an error.
+        """
+        if not self._booted_before():
+            (self.root / 'db').mkdir(parents=True, exist_ok=True)
 
     def attach_volume(self):
         self._hold()
@@ -149,9 +240,15 @@ class ProcessRuntime:
 
     def _brokered(self, env):
         """Settings of the services that the host brokers: unit config edits, and the env they refer to."""
-        if self.sentinel:
+        model = self.policy['model'] if self.policy is not None else 'default'
+        proxy = model_proxy.shared() if model in ('default', 'host') else None
+        if model == 'host' and not proxy:
+            raise RuntimeError('host model is unavailable')
+        if self.sentinel and (self.policy is None or 'external_write' in self.policy['tools']):
             env.update(WRITE_KEY=self.sentinel.admit(self.root), WRITE_URL=f'http://{self.host_address}:{self.sentinel.port}/v1/writes')
-        if not (proxy := model_proxy.shared()):
+        if model.startswith('deerflow:'):
+            return NATIVE_MODEL_CONFIG
+        if not proxy:
             return ()
         env.update(MODEL_KEY=proxy.admit(self.root), MODEL_NAME=proxy.model,
                    MODEL_URL=f'http://{self.host_address}:{proxy.port}/v1')
@@ -160,12 +257,23 @@ class ProcessRuntime:
     def resume(self):
         if self.child or not self.lease:
             raise RuntimeError('resume requires an attached stopped unit')
-        self.sqlite = None  # what an earlier boot reported says nothing about this one
+        self.sqlite = self.ended = None  # what an earlier boot reported says nothing about this one
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
         env = {'PATH': os.environ['PATH'], 'BOOT_PERMIT': secrets.token_hex(), 'BOT_SESSION': secrets.token_hex(),
                'DEER_FLOW_INTERNAL_AUTH_TOKEN': secrets.token_hex()}
+        if self.display_name:
+            env.update(BOT_DISPLAY_NAME=self.display_name, BOT_INSTRUCTIONS=self.instructions)
+        if self.policy is not None:
+            env['BOT_POLICY'] = json.dumps({key: value for key, value in self.policy.items() if key != 'avatar'})
+            if needs_catalog(self.policy):
+                if not self.catalog:
+                    raise RuntimeError('DeerFlow catalog unavailable')
+                self.catalog.admit(self.root, self.host_address, self.policy, env)
+        if self.generations:
+            generation = self.generations.issue_generation(self.root.name)
+            env['BOOT_PERMIT'] = json.dumps({**generation, 'nonce': env['BOOT_PERMIT']})
         place(self.root / '.permit', env['BOOT_PERMIT'])
         if edits := self._brokered(env):
             config = (PLUGIN / 'config.yaml').read_text()
@@ -183,18 +291,29 @@ class ProcessRuntime:
         with self._limit(120):
             self._sign_in()
         self.headers = {'x-boot': env['BOT_SESSION'], 'x-csrf-token': self.client.cookies['csrf_token']}
+        if self.generations:
+            applied = checked(self.client.get('/api/bot-unit/generation', headers=self.headers))
+            if applied != generation:
+                raise RuntimeError('Gateway did not verify the expected volume generation')
+            self.generations.confirm_generation(self.root.name, generation)
+        if 'BOT_POLICY' in env:
+            applied = checked(self.client.get('/api/bot-unit/policy', headers=self.headers))
+            if applied != json.loads(env['BOT_POLICY']):
+                raise RuntimeError('Gateway did not load the requested Bot policy')
         self.control = {'x-csrf-token': self.client.cookies['csrf_token'],
                         'x-deerflow-internal-token': env['DEER_FLOW_INTERNAL_AUTH_TOKEN']}
+        with self._limit(30):
+            self._verify_sqlite()
+
+    def _verify_sqlite(self):
         self.sqlite = None
-        threading.Thread(target=self._read_sqlite, args=(self.client, self.headers), name=self.root.name + '-sqlite', daemon=True).start()
+        self._read_sqlite(self.client, self.headers)
+        required = {'application', 'checkpointer', 'store', 'sync-0'}
+        if not self.sqlite or not required.issubset(self.sqlite) or set(self.sqlite.values()) != {'wal/full'}:
+            raise RuntimeError(f'SQLite writers must report wal/full before dispatch; received {self.sqlite}')
 
     def _read_sqlite(self, client, headers):
-        """Record the level of the connections that write the unit database, as the unit reads it from them.
-
-        The unit config asks for FULL. DeerFlow checks that at every open when it knows the setting; an older one
-        ignores it. This only shows the result, so it runs beside the pump: a unit that answers slowly or not at all
-        holds nobody, and the stop of the unit ends the read.
-        """
+        """Record only a bounded, well-formed report from the current boot's writers."""
         try:
             with client.stream('GET', '/api/bot-unit/sqlite', headers=headers) as response:
                 levels = json.loads(b''.join(itertools.islice(response.iter_bytes(1024), 4))) if response.is_success else None
@@ -273,6 +392,8 @@ class ProcessRuntime:
     def pause(self):
         """Stop the unit. The lease stays when the stop is not confirmed."""
         self.sqlite = None
+        if self.catalog:
+            self.catalog.mcp.revoke(self.root)
         if self.sentinel:
             self.sentinel.revoke(self.root)  # first: this boot proposes no more writes, whatever the stop does
         try:
@@ -284,15 +405,31 @@ class ProcessRuntime:
                 except subprocess.TimeoutExpired:
                     self.kill()
                     self.child.wait(timeout=10)
-                self.child = None
+                self.child, self.ended = None, self.child
                 self.client.close()
             self._gone()
         finally:
+            if self.catalog and self.policy and self.policy['model'].startswith('deerflow:'):
+                self.catalog.models.revoke(self.root)
             if proxy := model_proxy.shared():
                 proxy.revoke(self.root)  # after the exit, because the shutdown flush can still call the model
         if self.lease:
             self.lease.close()
             self.lease = None
+
+    def unquiesced(self):
+        """Why the last stop does not prove a quiet volume, or None. Only the host that reaped the Gateway can tell."""
+        if self.child or self.lease or not self.ended:
+            return 'no confirmed stop'
+        if self.ended.returncode not in (0, -signal.SIGTERM):
+            return f'the Gateway ended with {self.ended.returncode} instead of a clean stop'
+        try:
+            os.killpg(self.ended.pid, 0)
+        except ProcessLookupError:
+            return None
+        except PermissionError:
+            pass
+        return 'a process of the unit still runs'
 
     def _gone(self):
         """Confirm that nothing of the unit runs. The exit of the child is enough for a process."""
@@ -320,6 +457,7 @@ class ProcessRuntime:
     def destroy(self):
         """Remove the unit without starting it, whether it runs, is stopped or lost its host."""
         self.pause()
+        self.clear_scratch()
         self._evict()
         self._hold()
         try:
@@ -332,7 +470,7 @@ class ProcessRuntime:
             self._beside(suffix).unlink(missing_ok=True)
 
     def residue(self):
-        return [str(path) for path in (self.root, *map(self._beside, HOST_FILES)) if path.exists()]
+        return [str(path) for path in (self.root, self.scratch, *map(self._beside, HOST_FILES)) if path.exists()]
 
     def rss_mib(self):
         return int(subprocess.check_output(['ps', '-o', 'rss=', '-p', str(self.child.pid)])) / 1024
@@ -440,6 +578,7 @@ class CellRuntime(DockerRuntime):
         close_unit(self.root)  # raises when a cell or its network remains
 
 
+NATIVE_MODEL_CONFIG = (('    use: bot:OfflineModel', '    use: native_model:NativeModel'),)
 MODEL_CONFIG = (
     ("  - name: fixture\n    model: fixture\n    use: bot:OfflineModel\n", """  - name: default
     use: langchain_openai:ChatOpenAI

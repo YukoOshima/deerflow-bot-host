@@ -1,12 +1,18 @@
 import asyncio
 import json
 import os
+import re
 import secrets
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
-from deerflow_extension_api import AgentRunError, extension, require_agent_runs
+from deerflow_extension_api import (
+    AgentRun,
+    AgentRunError,
+    extension,
+    require_agent_runs,
+)
 from fastapi import APIRouter, HTTPException, Request
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models import BaseChatModel
@@ -14,7 +20,23 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
 
-PERSONA = 'You are Heron, a private notebook bot. Reply only to the originating chat.'
+DISPLAY_NAME = os.environ.pop('BOT_DISPLAY_NAME', 'Heron')
+INSTRUCTIONS = os.environ.pop('BOT_INSTRUCTIONS', '')
+SKILLS = {
+    'summarize': 'When summarizing, lead with the main finding, then list evidence, decisions and unresolved questions. Preserve names, dates and figures.',
+    'translate': 'When translating, use the requested target language, preserving tone, formatting, proper names and code. Ask for the target language if ambiguous.',
+    'plan': 'When planning, state the goal and constraints, break work into ordered steps with dependencies, and give a verification criterion for each step.',
+}
+POLICY = json.loads(os.environ.pop('BOT_POLICY')) if 'BOT_POLICY' in os.environ else None
+MCP = POLICY.get('mcp', []) if POLICY else []
+ALLOWED = frozenset([*POLICY['tools'], *MCP]) if POLICY is not None else None
+PERSONA = (f'You are {DISPLAY_NAME}.\n{INSTRUCTIONS}' if INSTRUCTIONS else f'You are {DISPLAY_NAME}, a private notebook bot.')
+PERSONA += ' Reply only to the originating chat.'
+if POLICY is not None:
+    instructions = json.loads(os.environ.pop('BOT_SKILL_TEXT', '{}'))
+    for skill in POLICY['skills']:
+        text = instructions[skill[6:]] if skill.startswith('skill:') else SKILLS[skill]
+        PERSONA += f'\n{skill}: {text}'
 NOTE = '/mnt/user-data/workspace/note.txt'
 GATE = Path('crash-gate').read_text() if Path('crash-gate').exists() else None
 PRAGMAS = ('journal_mode', 'synchronous')
@@ -47,10 +69,40 @@ def external_write_tool(resource: str, content: str) -> str:
         return json.dumps({'status': 'unknown', 'detail': f'the host did not answer: {type(error).__name__}'})
 
 
+def selected_tools():
+    if not MCP:
+        return []
+    from native_tools import tools
+    selected = tools()
+    if sorted(item.name for item in selected) != sorted(MCP):
+        raise RuntimeError('MCP tool registration mismatch')
+    return selected
+
+
 class Persona(AgentMiddleware):
-    async def awrap_model_call(self, request, handler):
+    tools = selected_tools()
+
+    def _prepare(self, request):
         blocks = [*request.system_message.content_blocks, {'type': 'text', 'text': PERSONA}]
-        return await handler(request.override(system_message=SystemMessage(content=blocks)))
+        tools = request.tools if ALLOWED is None else [item for item in request.tools if getattr(item, 'name', None) in ALLOWED]
+        return request.override(system_message=SystemMessage(content=blocks), tools=tools)
+
+    def wrap_model_call(self, request, handler):
+        return handler(self._prepare(request))
+
+    async def awrap_model_call(self, request, handler):
+        return await handler(self._prepare(request))
+
+    def _denied(self, request):
+        name = request.tool_call['name']
+        if ALLOWED is not None and name not in ALLOWED:
+            return ToolMessage(content=f'Tool disabled: {name}', name=name, status='error', tool_call_id=request.tool_call['id'])
+
+    def wrap_tool_call(self, request, handler):
+        return self._denied(request) or handler(request)
+
+    async def awrap_tool_call(self, request, handler):
+        return self._denied(request) or await handler(request)
 
 
 class OfflineModel(BaseChatModel):
@@ -66,8 +118,8 @@ class OfflineModel(BaseChatModel):
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         if not any(isinstance(msg, SystemMessage) and PERSONA in msg.text for msg in messages):
             raise RuntimeError('missing Bot persona')
-        index = max(pos for pos, msg in enumerate(messages) if isinstance(msg, HumanMessage) and 'IM: ' in msg.text)
-        command = messages[index].text.split('IM: ', 1)[1].split('--- END USER INPUT ---')[0].strip()
+        index = max(pos for pos, msg in enumerate(messages) if isinstance(msg, HumanMessage) and re.search(r'(?:IM|Web): ', msg.text))
+        command = re.split(r'(?:IM|Web): ', messages[index].text, maxsplit=1)[1].split('--- END USER INPUT ---')[0].strip()
         results = [msg for msg in messages[index+1:] if isinstance(msg, ToolMessage)]
         if GATE and len(results) == int(GATE == 'K2'):
             from fixture import wait_for_release
@@ -84,12 +136,16 @@ class OfflineModel(BaseChatModel):
             actions = [('external_write', {'resource': resource, 'content': content})]
         elif command == 'recall':
             actions = [('memory_search', {'query': 'Notebook preference'}), ('read_file', {'path': NOTE})]
+        disabled = []
+        if ALLOWED is not None:
+            disabled = [f'Tool disabled: {name}' for name, args in actions if name not in ALLOWED]
+            actions = [action for action in actions if action[0] in ALLOWED]
         if len(results) < len(actions):
             name, args = actions[len(results)]
             answer = AIMessage(content='', tool_calls=[{'name': name, 'args': args, 'id': uuid4().hex}])
         else:
-            response = ' | '.join(map(result_text, results)) or command
-            answer = AIMessage(content=f'Heron: {response}')
+            response = ' | '.join([*map(result_text, results), *disabled]) or command
+            answer = AIMessage(content=f'{DISPLAY_NAME}: {response}')
         return ChatResult(generations=[ChatGeneration(message=answer)])
 
 
@@ -99,6 +155,18 @@ router = APIRouter(prefix='/api/bot-unit')
 def this_boot(request):
     if not secrets.compare_digest(request.headers.get('x-boot', ''), os.environ['BOT_SESSION']):
         raise HTTPException(403, 'not this boot')
+
+
+@router.get('/generation')
+async def generation(request: Request):
+    this_boot(request)
+    return json.loads(os.environ.get('BOT_GENERATION', 'null'))
+
+
+@router.get('/policy')
+async def applied_policy(request: Request):
+    this_boot(request)
+    return POLICY
 
 
 @router.get('/sqlite')
@@ -137,18 +205,25 @@ async def sqlite_levels(request: Request):
 @router.post('/admit')
 async def admit(request: Request, event: dict):
     this_boot(request)
+    from app.gateway.routers.thread_runs import create_run
+    from app.gateway.run_models import RunCreateRequest
+    from deerflow.runtime.run_origin import make_origin
+
     runs = require_agent_runs(request).for_plugin('bot-unit')
     try:
         thread = await runs.create_thread(thread_id=event['thread'])
-        text = 'IM: ' + event['text']
+        prefix = 'Web: ' if event.get('source') == 'web' else 'IM: '
+        text = prefix + event['text']
         key = f"{event['bot']}/{event['seq']}"
         if event.get('attempt'):
             key += f"/{event['attempt']}"
-        run = await runs.start(thread_id=thread, input={'messages': [{'role': 'user', 'content': text}]},
-                               idempotency_key=key)
+        body = RunCreateRequest(assistant_id='lead_agent', input={'messages': [{'role': 'user', 'content': text}]},
+                                stream_mode=['messages-tuple', 'values'], on_disconnect='continue')
+        request.state.run_origin = make_origin('extension', namespace='bot-unit')
+        run = await create_run(thread, body, request, idempotency_key=f'extension:bot-unit:{key}')
         if GATE == 'K0':
             await asyncio.wait_for(asyncio.Event().wait(), timeout=45)
-        return run
+        return AgentRun(run.thread_id, run.run_id, run.status, run.assistant_id, run.stop_reason)
     except AgentRunError as error:
         raise HTTPException(error.status_code, str(error)) from error
 

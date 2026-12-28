@@ -1,0 +1,391 @@
+{
+  "passed": true,
+  "verdict": {
+    "scenario_finished": true,
+    "every_check_passed": true,
+    "no_cross_user_request_or_text": true,
+    "stored_data_belongs_to_its_user": true,
+    "no_credential_in_logs_or_state": true
+  },
+  "failed_checks": [],
+  "tested": {
+    "deerflow": {
+      "commit": "afb20b462c1fa4c5b41022054bb23a946402e637",
+      "files": 4379,
+      "sha256": "c9ce496aeb443a67f7b7f436ba9209ea7dc37a5b9fd69640652a47dbdfc75350",
+      "uncommitted": {}
+    },
+    "host": {
+      "commit": "f3c0c120ac1a2a67f25eb3d56b15e2142e6e0b61",
+      "files": 53,
+      "sha256": "0a1b125a0efd45b3869139049dbfb977006915cea4ec4a761ec96c095dda3f53",
+      "uncommitted": {}
+    },
+    "unit_runtime": {
+      "commit": "86e0427604daef8e6b55294729a285aa522bf201",
+      "files": 2807,
+      "sha256": "d237389ad0a03e58e0c00c0a0744c34ffb22f1d865e38b0af5988b50aebe496d"
+    }
+  },
+  "build_id": "TzQXPJobys0X1q3E6x9S9",
+  "changed_since_build": {
+    "deerflow": [],
+    "host": []
+  },
+  "drill": {
+    "owner_browser.py": "49a741cf8641b1786c42026b4f79ead99043088f622b07d4aa8bd464f1db97a0",
+    "owner_browser.mjs": "7b0540f37394fa7315fd96a196d0fa73c79b20b9f1c8ed3ba74b47985f0f3d3d",
+    "owner_browser_audit.mjs": "2c2580b4acd536e4286e57fe12ed6225127d69b184ae31076ead37f3ef25ad73",
+    "owner_browser_observe.mjs": "3379f3e805923c999452d71f89a5a68ab1ebde1dbead73ce67c428f8075a4893",
+    "owner_browser_launch.py": "d86541fc5510297a150896416043ff5b8b78b617f044b386f277127b2ba2a802",
+    "native_browser.py": "a597c7a012e8450105d5c24857717ad26cc577157b7b4bcf5ad8866176afdc03",
+    "native_browser_host.py": "53d70d4ce9895f1796948cb764308bb81d53c27473eff4617f4a6ea7013795ba",
+    "native_browser_model.py": "e9a87d48e7c65925e22f75cfb2f198176570fdb7fe07a7dedddb5b639ac1d519"
+  },
+  "platform": "Darwin arm64",
+  "browser": "151.0.7922.34",
+  "checks": {
+    "A gets a private Bot reply and a Classic reply": {
+      "passed": true
+    },
+    "nothing of A remains after the sign-out": {
+      "passed": true
+    },
+    "an account that is not enrolled cannot create a Bot": {
+      "passed": true,
+      "detail": {
+        "status": 403,
+        "explained": true
+      }
+    },
+    "B cannot reach the Bot of A during a live turn": {
+      "passed": true,
+      "detail": {
+        "live_turn": true,
+        "bots at the address of A": 403,
+        "options at the address of A": 403,
+        "history at the address of A": 403,
+        "history on the Bot of A": 409,
+        "send at the address of A": 403,
+        "send on the Bot of A": 409,
+        "delete at the address of A": 403,
+        "delete on the Bot of A": 409,
+        "update at the address of A": 403,
+        "update on the Bot of A": 409,
+        "handoff at the address of A": 403,
+        "handoff on the Bot of A": 409,
+        "retry at the address of A": 403,
+        "retry on the Bot of A": 409,
+        "stream at the address of A": 403,
+        "stream on the Bot of A": 409,
+        "create at the address of A": 403,
+        "history by route only": 409,
+        "send by route only": 409,
+        "own list without the CSRF header": 403
+      }
+    },
+    "B cannot read the Classic chat of A": {
+      "passed": true,
+      "detail": {
+        "thread": {
+          "status": 404,
+          "leaks": false
+        },
+        "state": {
+          "status": 404,
+          "leaks": false
+        },
+        "runs": {
+          "status": 404,
+          "leaks": false
+        },
+        "history": {
+          "status": 404,
+          "leaks": false
+        },
+        "search": {
+          "status": 200,
+          "leaks": false
+        }
+      }
+    },
+    "B sees its own Bot only": {
+      "passed": true
+    },
+    "nothing of A remains in the session of B": {
+      "passed": true
+    },
+    "an administrator cannot reach the Bot of A": {
+      "passed": true,
+      "detail": {
+        "bots at the address of A": 403,
+        "options at the address of A": 403,
+        "history at the address of A": 403,
+        "history on the Bot of A": 409,
+        "send at the address of A": 403,
+        "send on the Bot of A": 409,
+        "delete at the address of A": 403,
+        "delete on the Bot of A": 409,
+        "update at the address of A": 403,
+        "update on the Bot of A": 409,
+        "handoff at the address of A": 403,
+        "handoff on the Bot of A": 409,
+        "retry at the address of A": 403,
+        "retry on the Bot of A": 409,
+        "stream at the address of A": 403,
+        "stream on the Bot of A": 409,
+        "create at the address of A": 403,
+        "history by route only": 409,
+        "send by route only": 409,
+        "own list without the CSRF header": 403
+      }
+    },
+    "nothing of B remains after the sign-out": {
+      "passed": true
+    },
+    "A returns to its own conversation, and the turn finished while B was signed in": {
+      "passed": true
+    },
+    "nothing of B remains in the session of A": {
+      "passed": true
+    },
+    "A cannot read the Classic chat of B": {
+      "passed": true,
+      "detail": {
+        "thread": {
+          "status": 404,
+          "leaks": false
+        },
+        "state": {
+          "status": 404,
+          "leaks": false
+        },
+        "runs": {
+          "status": 404,
+          "leaks": false
+        },
+        "history": {
+          "status": 404,
+          "leaks": false
+        },
+        "search": {
+          "status": 200,
+          "leaks": false
+        }
+      }
+    },
+    "the switches A to B to A stayed in one document": {
+      "passed": true
+    },
+    "the address of a Bot of B shows nothing to A": {
+      "passed": true
+    },
+    "the open tab of A hides its Bots after the switch in another tab": {
+      "passed": true
+    },
+    "nothing of A remains in its open tab, the draft included": {
+      "passed": true
+    },
+    "the open tab of A never shows a Bot of B": {
+      "passed": true
+    },
+    "the Bot returns to that tab once A is verified again, without the draft": {
+      "passed": true,
+      "detail": {
+        "returned": true
+      }
+    },
+    "the open conversation disappears after the suspension": {
+      "passed": true
+    },
+    "nothing of A remains after the suspension": {
+      "passed": true
+    },
+    "the login page tells a suspended user why, and lets another user sign in": {
+      "passed": true,
+      "detail": {
+        "page": "DeerFlow\n\nSign in to your account\n\nEmail\nPassword\nKeep me signed in\nKeep this browser session when possible. DeerFlow stores only your email, never your password.\n\nThis account has been disabled. Cont"
+      }
+    },
+    "the host stops the Bot of A only": {
+      "passed": true,
+      "detail": {
+        "a": {
+          "phase": "stopped",
+          "held": "the Gateway answered 401"
+        },
+        "b": {
+          "phase": "idle",
+          "held": null
+        }
+      }
+    },
+    "nothing of A returns to its open tab during the Gateway outage": {
+      "passed": true
+    },
+    "nothing of A appears in a tab opened during the outage": {
+      "passed": true
+    },
+    "the outage pauses the Bot of B too": {
+      "passed": true,
+      "detail": {
+        "phase": "stopped",
+        "held": "the Gateway check failed: ConnectError"
+      }
+    },
+    "the outage shows nothing of A to B": {
+      "passed": true
+    },
+    "nothing of A returns to its open tab after the outage": {
+      "passed": true
+    },
+    "the tab opened during the outage recovers for B, without the Bot of A": {
+      "passed": true
+    },
+    "nothing of A appears in that tab after the outage": {
+      "passed": true
+    },
+    "B continues after the outage": {
+      "passed": true
+    },
+    "the interrupted turn of A runs again after the suspension ends": {
+      "passed": true
+    },
+    "a revoked token pauses the Bot and the page of its owner says so": {
+      "passed": true,
+      "detail": {
+        "phase": "stopped",
+        "held": "the Gateway answered 401"
+      }
+    },
+    "the queued turn runs after a new token": {
+      "passed": true
+    },
+    "planted leaks are detected": {
+      "passed": true,
+      "detail": [
+        "bot-data-in-storage",
+        "foreign-text-on-screen",
+        "residue-in-cache",
+        "residue-on-page"
+      ]
+    }
+  },
+  "timings": {
+    "suspension_to_stopped_bot": 5021,
+    "outage_to_paused_bot": 15153,
+    "token_revocation_to_notice": 22945
+  },
+  "violations": [],
+  "classic_text_after_switch": [],
+  "counts": {
+    "requests": 1219,
+    "desk": {
+      "bots 200": 32,
+      "bots 403 probe": 4,
+      "bots 403": 4,
+      "bots 503": 10,
+      "create 200": 2,
+      "create 403 probe": 2,
+      "create 403": 1,
+      "delete 403 probe": 2,
+      "delete 409 probe": 2,
+      "handoff 403 probe": 2,
+      "handoff 409 probe": 2,
+      "history 200": 102,
+      "history 401": 1,
+      "history 403 probe": 2,
+      "history 403": 1,
+      "history 409 probe": 4,
+      "history 503": 10,
+      "options 200": 3,
+      "options 403 probe": 2,
+      "retry 403 probe": 2,
+      "retry 409 probe": 2,
+      "send 202": 6,
+      "send 403 probe": 2,
+      "send 409 probe": 4,
+      "stream 200": 6,
+      "stream 403 probe": 2,
+      "stream 409 probe": 2,
+      "stream 409": 7,
+      "update 403 probe": 2,
+      "update 409 probe": 2
+    },
+    "frames": 213,
+    "session_changes": 13,
+    "responses_with_own_bot_data": {
+      "A": 91,
+      "B": 53
+    },
+    "first_refusal_in_the_open_tab": [
+      {
+        "after": "second",
+        "milliseconds": 1949
+      },
+      {
+        "after": "operator",
+        "milliseconds": 681
+      }
+    ],
+    "unread_responses": {
+      "/api/langgraph/threads/:id 200": 1,
+      "/github-stars 204": 10,
+      "desk stream 200": 6,
+      "page data 200": 63
+    },
+    "unidentified_requests": 0
+  },
+  "page_errors": [],
+  "settings_dialog_reopened": [],
+  "stored": {
+    "bots": {
+      "A": [
+        {
+          "text": "alder-first",
+          "answered": true,
+          "attempts": 1
+        },
+        {
+          "text": "hold-alder-switch",
+          "answered": true,
+          "attempts": 1
+        },
+        {
+          "text": "hold-alder-live",
+          "answered": true,
+          "attempts": 2
+        },
+        {
+          "text": "hold-alder-token",
+          "answered": true,
+          "attempts": 2
+        }
+      ],
+      "B": [
+        {
+          "text": "birch-first",
+          "answered": true,
+          "attempts": 1
+        },
+        {
+          "text": "birch-after-outage",
+          "answered": true,
+          "attempts": 1
+        }
+      ]
+    },
+    "classic_runs": [
+      [
+        "A",
+        "success"
+      ],
+      [
+        "B",
+        "success"
+      ]
+    ],
+    "problems": []
+  },
+  "files_with_credentials": []
+}
