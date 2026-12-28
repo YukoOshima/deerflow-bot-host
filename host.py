@@ -21,6 +21,7 @@ import idle_snapshot
 import model_proxy
 import owner
 import sentinel
+import webhook
 from catalog import Catalog, needs_catalog
 from consumer import turn_timeout
 from control import TOOLS, Control, EventConflict, StaleProfile, validate_policy
@@ -801,6 +802,17 @@ class Host:
             case 'cancel-cron', (str() as bot, str() as name):
                 self.store.cancel_cron(bot, name)
                 return {'cancelled': name}
+            case 'wait', (str() as bot, str() as name, str() as rule, str() as text, *seconds) if len(seconds) < 2:
+                pinned = webhook.load(self.root / 'webhook', rule)
+                if not pinned or pinned['bot'] != bot:
+                    raise ValueError('this Bot has no such webhook rule')
+                return self.store.add_wait(bot, name, rule, text, *map(int, seconds), route=pinned['route'],
+                                           registration_id=pinned['registration_id'])
+            case 'waits', (str() as bot,):
+                return self.store.waits(bot)
+            case 'cancel-wait', (str() as bot, str() as name):
+                self.store.cancel_wait(bot, name)
+                return {'cancelled': name}
             case 'delete', (bot, *route) if not route or len(route) == 1 and isinstance(route[0], str):
                 self.store.begin_delete(bot, *route)
                 worker = self.pumps.get(bot)
@@ -845,7 +857,7 @@ class Host:
                                 if self.cloud and not row['deleting'] and pump.provision_token and not pump.is_alive() else {}))
                         for row in rows if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, alarm, cron, crons, cancel-cron, history, '
+                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, alarm, cron, crons, cancel-cron, wait, waits, cancel-wait, history, '
                                  'receipt, im-binding, im-registrations, im-send, im-receipt, grant, intents, intent, retired-snapshots, forget-snapshots, status or delete; see README, OWNER and SNAPSHOTS')
 
 
