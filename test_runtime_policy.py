@@ -22,6 +22,7 @@ def load_unit(monkeypatch, tools):
         monkeypatch.delenv('BOT_POLICY', raising=False)
     else:
         monkeypatch.setenv('BOT_POLICY', json.dumps({'model': 'fixture', 'tools': tools, 'skills': ['plan', 'translate']}))
+    monkeypatch.syspath_prepend(runtime.PLUGIN)
     spec = importlib.util.spec_from_file_location('policy_bot', runtime.PLUGIN / 'bot.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -105,12 +106,12 @@ def test_an_external_run_gets_no_tool_and_no_private_instruction(monkeypatch, po
     bot = load_unit(monkeypatch, policy)
     persona, handler = bot.Persona(), Mock()
     memory = bot.HumanMessage(content='<memory>walnut</memory>', additional_kwargs={'dynamic_context_reminder': True, 'hide_from_ui': True})
-    said = [bot.HumanMessage(content='IM: hi'), bot.AIMessage(content='hello')]
-    unsent = [bot.AIMessage(content='', id='1'), bot.AIMessage(content='LLM request failed', id='2', additional_kwargs={'deerflow_error_fallback': True})]
+    asked = bot.HumanMessage(content='IM: hi')
+    thread = [bot.AIMessage(content='hello [cut off]', id='1', additional_kwargs={bot.SENT: 'hello'}), bot.AIMessage(content='LLM request failed', id='2')]
     names = ['read_file', 'memory_search', 'memory_get', 'memory_add', 'memory_update', 'memory_delete', 'external_write', 'bash',
              'task', 'update_agent', 'present_shared_artifact', 'read_conversation', 'a_later_tool']
     request = SimpleNamespace(system_message=bot.SystemMessage(content='You may use update_agent'), override=SimpleNamespace,
-                              messages=[bot.SystemMessage(content='more'), memory, *said, *unsent],
+                              messages=[bot.SystemMessage(content='more'), memory, asked, *thread],
                               tools=[SimpleNamespace(name=name) for name in names], runtime=running('ext-1', agent_name='external'))
     call = {'id': 'call-1', 'name': 'memory_add', 'args': {}}
     handler.return_value = ModelResponse(result=[bot.AIMessage(
@@ -118,13 +119,17 @@ def test_an_external_run_gets_no_tool_and_no_private_instruction(monkeypatch, po
         invalid_tool_calls=[{'id': 'call-2', 'name': 'bash', 'args': '{', 'error': 'x'}], response_metadata={'finish_reason': 'tool_calls'})])
     answer, = persona.wrap_model_call(request, handler).result
     assert (answer.content, answer.id, answer.response_metadata) == (EXTERNAL_FAILURE, 'm', {'finish_reason': 'tool_calls'})
-    assert not answer.tool_calls and not answer.invalid_tool_calls and not answer.additional_kwargs
-    for message, kept in (({'content': 'hello'}, 'hello'), ({'content': ''}, ''),
-                          ({'content': 'hm', 'additional_kwargs': {'function_call': {'name': 'bash', 'arguments': ''}}}, EXTERNAL_FAILURE)):
+    assert not answer.tool_calls and not answer.invalid_tool_calls and answer.additional_kwargs == {bot.SENT: EXTERNAL_FAILURE}
+    blocks = [{'type': 'text', 'text': 'ordinary '}, {'type': 'text', 'text': 'private', 'hidden': True}, {'type': 'output_text', 'text': 'tail'}]
+    for message, kept, sent in (({'content': 'hello'}, 'hello', 'hello'), ({'content': ''}, '', EXTERNAL_FAILURE),
+                                ({'content': blocks}, 'ordinary tail', 'ordinary tail'), ({'content': blocks[1:2]}, '', EXTERNAL_FAILURE),
+                                ({'content': [{**blocks[0], 'tags': 'broken'}]}, EXTERNAL_FAILURE, EXTERNAL_FAILURE),
+                                ({'content': 'hm', 'additional_kwargs': {'function_call': {'name': 'bash'}}}, EXTERNAL_FAILURE, EXTERNAL_FAILURE)):
         plain = Mock(return_value=ModelResponse(result=[bot.AIMessage(**message)]))
-        assert persona.wrap_model_call(request, plain).result[0].content == kept
+        result, = persona.wrap_model_call(request, plain).result
+        assert (result.content, result.additional_kwargs) == (kept, {bot.SENT: sent})
     prepared = handler.call_args.args[0]
-    assert prepared.tools == [] and prepared.messages == [*said, *(bot.AIMessage(content=EXTERNAL_FAILURE, id=number) for number in '12')]
+    assert prepared.tools == [] and prepared.messages == [asked, bot.AIMessage(content='hello', id='1'), bot.AIMessage(content=EXTERNAL_FAILURE, id='2')]
     assert prepared.system_message.text == f'{bot.EXTERNAL_PERSONA} Today is {date.today():%A, %Y-%m-%d}.'
     assert asyncio.run(persona.awrap_model_call(request, AsyncMock(return_value=handler.return_value))).result == [answer]
     execute = AsyncMock()
