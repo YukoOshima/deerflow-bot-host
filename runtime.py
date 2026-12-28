@@ -144,6 +144,7 @@ def remove_networks(label, timeout=30):
 class ProcessRuntime:
     host_address = '127.0.0.1'
     sentinel = None  # set by the host: the broker for external writes
+    needs_drain = False
 
     def __init__(self, root: Path):
         self.root = root.resolve()

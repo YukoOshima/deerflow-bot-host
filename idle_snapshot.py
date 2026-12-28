@@ -13,8 +13,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from object_store import Snapshots
-from runtime import ROOT, DockerRuntime
-from unit_snapshot import publish_unit
+from runtime import ROOT, DockerRuntime, exclusive
+from unit_snapshot import check_archive, publish_unit
 
 TIMEOUT = 1800
 POLL = .1
@@ -23,6 +23,7 @@ SETTLE = 5
 COMMITS = 3
 PUBLISHERS = 2
 MOST_PUBLISHERS = 16
+ARCHIVE = 'snapshot.tar'
 SWEEP_POLL = 1
 SWEEP_FIRST = 60
 SWEEP_LAST = 86400
@@ -35,8 +36,8 @@ def configured(backend):
         return None
     if choice != '1':
         raise ValueError('BOT_SNAPSHOT_ON_IDLE must be 0 or 1')
-    if backend == 'kubernetes' or issubclass(backend, DockerRuntime):
-        raise ValueError('BOT_SNAPSHOT_ON_IDLE supports the process backend only')
+    if backend != 'kubernetes' and issubclass(backend, DockerRuntime):
+        raise ValueError('BOT_SNAPSHOT_ON_IDLE supports the process and kubernetes backends only')
     bucket = os.environ.get('BOT_SNAPSHOT_BUCKET', '').strip()
     if not bucket:
         raise ValueError('BOT_SNAPSHOT_ON_IDLE requires BOT_SNAPSHOT_BUCKET')
@@ -154,9 +155,11 @@ class IdleSnapshots:
     def take(self, bot, unit, drained, cancelled, admitted):
         """Try once to back up a unit that just stopped. Returns the state for `status`; the Bot sleeps in every case.
 
-        `admitted` is called when the wait for other publishers is over.
+        `admitted` is called when the wait for other publishers is over. It returns a reason to skip this snapshot, or None.
         """
         try:
+            if drained is None and unit.needs_drain:
+                return self._report(bot, 'skipped', 'this DeerFlow has no drain API, so nothing shows that its work was finished')
             if drained not in (None, 'drained'):
                 return self._report(bot, 'skipped', f'drain ended with {drained}')
             if reason := unit.unquiesced():
@@ -173,7 +176,8 @@ class IdleSnapshots:
         with self.line.place(unwanted) as granted:
             if not granted or cancelled():
                 return 'interrupted'
-            admitted()
+            if reason := admitted():
+                return self._report(bot, 'skipped', reason)
             return self._back_up(bot, unit, unwanted)
 
     def _back_up(self, bot, unit, unwanted):
@@ -204,16 +208,20 @@ class IdleSnapshots:
         unit.clear_scratch()
         unit.scratch.mkdir(mode=0o700)
         try:
-            job = {'root': str(unit.root), 'scratch': str(unit.scratch), 'unit': plan['unit'], 'epoch': plan['epoch'],
-                   'bucket': self.target[0], 'endpoint': self.target[1]}
-            child = subprocess.Popen([sys.executable, ROOT / 'idle_snapshot.py'], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, start_new_session=True, bufsize=0)
-            try:
-                return self._follow(child, job, cancelled)
-            finally:
-                self._end(child)
+            return self._work('unit', unit, plan, cancelled)
         finally:
             unit.clear_scratch()
+
+    def _work(self, task, unit, plan, cancelled):
+        """Do one task of `TASKS` in a child process. Returns its result, or None when it was cancelled."""
+        job = {'task': task, 'root': str(unit.root), 'scratch': str(unit.scratch), 'unit': plan['unit'], 'epoch': plan['epoch'],
+               'bucket': self.target[0], 'endpoint': self.target[1]}
+        child = subprocess.Popen([sys.executable, ROOT / 'idle_snapshot.py'], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, start_new_session=True, bufsize=0)
+        try:
+            return self._follow(child, job, cancelled)
+        finally:
+            self._end(child)
 
     @staticmethod
     def _follow(child, job, cancelled):
@@ -231,7 +239,7 @@ class IdleSnapshots:
         result = json.loads(answer)
         if 'error' in result:
             raise RuntimeError(result['error'])
-        return result['manifest']
+        return result['result']
 
     @staticmethod
     def _end(child):
@@ -255,6 +263,28 @@ def follow_host():
     os.kill(os.getpid(), signal.SIGTERM)
 
 
+def back_up_unit(snapshots, job):
+    return publish_unit(snapshots, Path(job['root']), job['unit'], job['epoch'], Path(job['scratch']))
+
+
+def probe_bucket(snapshots, job):
+    """Fail before anything is prepared if the bucket does not answer a read."""
+    snapshots.published(job['epoch'])
+    return True
+
+
+def back_up_archive(snapshots, job):
+    """Publish the archive that a maintenance Pod built. The lock of the unit makes the next host wait for the end of this process."""
+    scratch = Path(job['scratch'])
+    archive = scratch / ARCHIVE
+    with exclusive(Path(job['root']).with_suffix('.lock')):
+        check_archive(archive, job['unit'], job['epoch'], scratch)
+        return snapshots.publish(job['epoch'], archive)
+
+
+TASKS = {'unit': back_up_unit, 'probe': probe_bucket, 'archive': back_up_archive}
+
+
 def main():
     for ending in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(ending, lambda number, frame: sys.exit(128 + number))
@@ -262,7 +292,7 @@ def main():
     threading.Thread(target=follow_host, daemon=True).start()
     snapshots = Snapshots(job['bucket'], f'bots/{job["unit"]}/', job['endpoint'])
     try:
-        result = {'manifest': publish_unit(snapshots, Path(job['root']), job['unit'], job['epoch'], Path(job['scratch']))}
+        result = {'result': TASKS[job['task']](snapshots, job)}
     except (OSError, ValueError, RuntimeError) as error:
         result = {'error': f'{type(error).__name__}: {error}'[:500]}
     print(json.dumps(result), flush=True)

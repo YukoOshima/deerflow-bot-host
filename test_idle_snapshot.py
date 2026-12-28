@@ -224,9 +224,11 @@ def restored_epochs(service, epoch, destination):
 
 
 @pytest.mark.parametrize(('backend', 'settings', 'message'), [
-    ('docker', {}, 'process backend only'),
-    ('cells', {}, 'process backend only'),
-    ('kubernetes', {}, 'process backend only'),
+    ('docker', {}, 'process and kubernetes backends only'),
+    ('cells', {}, 'process and kubernetes backends only'),
+    ('kubernetes', {'BOT_SNAPSHOT_BUCKET': ' '}, 'requires BOT_SNAPSHOT_BUCKET'),
+    ('kubernetes', {'BOT_SNAPSHOT_ON_IDLE': 'yes'}, 'must be 0 or 1'),
+    ('kubernetes', {'BOT_SNAPSHOT_PUBLISHERS': '0'}, 'whole number from 1 to 16'),
     ('process', {'BOT_SNAPSHOT_ON_IDLE': 'yes'}, 'must be 0 or 1'),
     ('process', {'BOT_SNAPSHOT_BUCKET': ' '}, 'requires BOT_SNAPSHOT_BUCKET'),
     ('process', {'BOT_SNAPSHOT_BUCKET': 'one/two'}, 'invalid snapshot bucket'),
@@ -688,7 +690,7 @@ def test_a_publisher_ends_with_its_host_and_the_next_host_waits_for_it(service, 
     service.close()
     arrived, release = bridge.hold('GET', '/payload-')
     unit.scratch.mkdir(mode=0o700)
-    job = {'root': str(unit.root), 'scratch': str(unit.scratch), 'unit': identity_of(root), 'epoch': 1,
+    job = {'task': 'unit', 'root': str(unit.root), 'scratch': str(unit.scratch), 'unit': identity_of(root), 'epoch': 1,
            'bucket': BUCKET, 'endpoint': bridge.url}
     orphan = subprocess.Popen([sys.executable, host.ROOT / 'idle_snapshot.py'], stdin=subprocess.PIPE, text=True)
     orphan.stdin.write(json.dumps(job) + '\n')
