@@ -2,6 +2,8 @@
 
 Local experiment for [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332). The controller, not the Gateway, stays awake. One managed route is a private conversation with one Bot. The fixture replaces the model provider and IM network only: the native Gateway, `lead_agent`, LangGraph execution, tools, checkpoints, run journal, local auth and DeerMem are real. No model or IM key required. **Use synthetic data on a trusted single-user development machine only.**
 
+**Quickstart:** [DEPLOY.md](DEPLOY.md) builds, installs and runs a packaged Host.
+
 ## Reproduce
 
 Use a POSIX host with Git, `uv`, Python 3.12 (uv can install it), and optionally a local Docker daemon with bind-mount access to this directory. Run from this repository root. The first install needs network access for Python dependencies and image layers. No running DeerFlow stack or frontend is needed.
@@ -29,11 +31,13 @@ CELL_TESTS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test
 .venv/bin/python -u delete.py process # also docker, cells: delete a running, stopped and orphaned Bot
 .venv/bin/python -u outbound.py process  # also docker: external writes, and a host killed during a request
 .venv/bin/python -u stale.py             # process only: a Gateway that outlives its host during a write
+.venv/bin/python -u cuts.py process      # also docker: kills before admission and at the first sign-in, wake by alarm
+.venv/bin/python -u web.py process       # also docker: IM then Web, close the tab and restart the host
 # durable.py and drain.py need another DeerFlow revision; see below
 git -C "$DEERFLOW_SRC" status --porcelain=v1
 ```
 
-`setup.sh` uses `git archive` at `64c63b17dd4e060f3cb8dbc69d5476f9439329d1` (must exist locally), not a working-copy install. The snapshot is current `main` on 2026-12-23. The dated S1-S4, K0-K3 and SIGTERM results were measured on `41e7a836c`; their line numbers refer to that revision. `DEERFLOW_REV=41e7a836c246981df7ebd7d0ee2cc9156f782ae9` restores it. The unchanged `backend` and `contracts` snapshot, uv environment and all runtime writes stay here, ignored by Git. `Dockerfile` uses the same locked backend dependencies and mounts only this repo's `unit/` read-only and one Bot's writable root. No Docker socket inside the unit. Run without Python `-O`: acceptance checks are assertions.
+`setup.sh` uses `git archive` at `86e0427604daef8e6b55294729a285aa522bf201` (must exist locally), not a working-copy install. This snapshot includes SQLite synchronous configuration. The dated S1-S4, K0-K3 and SIGTERM results were measured on `41e7a836c`; their line numbers refer to that revision. `DEERFLOW_REV=41e7a836c246981df7ebd7d0ee2cc9156f782ae9` restores it. The unchanged `backend` and `contracts` snapshot, uv environment and all runtime writes stay here, ignored by Git. `Dockerfile` uses the same locked backend dependencies and mounts only this repo's `unit/` read-only and one Bot's writable root. No Docker socket inside the unit. Run without Python `-O`: acceptance checks are assertions.
 
 Each demo prints the fresh `.state-demo-*` or `.state-crash-*` directory and leaves it for inspection. The drills use deterministic barriers, not races against arbitrary sleeps. See [local results, pre-fix reproduction and proposed host seams](RESULTS.md).
 
@@ -41,16 +45,14 @@ The drain drill needs the revision of [DeerFlow #9463](https://github.com/byteda
 
 ```sh
 git -C "$DEERFLOW_SRC" fetch https://github.com/bytedance/deer-flow pull/9463/head
-DEERFLOW_RUNTIME=.runtime-s3 DEERFLOW_REV=7ea1e916db2381fc8b7692efe7d10b538df2ea95 sh setup.sh
+DEERFLOW_RUNTIME=.runtime-s3 DEERFLOW_REV=fc42f0ca77c4000c8ae6f9b733b4818e1d16f197 sh setup.sh
 DEERFLOW_RUNTIME=.runtime-s3 .venv/bin/python -u drain.py
 ```
 
-The SQLite level of the unit database needs DeerFlow `86e042760` or later, where `database.sqlite_synchronous` exists:
+Run the SQLite writer gate and its negative control on the default snapshot:
 
 ```sh
-git -C "$DEERFLOW_SRC" fetch https://github.com/bytedance/deer-flow main
-DEERFLOW_RUNTIME=.runtime-s2 DEERFLOW_REV=1dc8be3cea662c9aac49c83aaa126b036cd26068 sh setup.sh docker   # omit docker for process only
-DEERFLOW_RUNTIME=.runtime-s2 .venv/bin/python -u durable.py process   # also docker
+.venv/bin/python -u durable.py process   # also docker
 ```
 
 The extra probes are independent of A–D. S4 was measured on `41e7a836c` and not rerun on the current default. `setup-browser.sh` builds the frontend of the revision that `setup.sh` extracted. For S4 run `setup.sh` first, leave `NEXT_PUBLIC_BACKEND_BASE_URL` and `NEXT_PUBLIC_LANGGRAPH_BASE_URL` unset and allow loopback on `127.0.0.1` and `localhost`. The build uses the pinned frontend lockfile (including Playwright, SDK and esbuild) and archived examples needed for type checking. Browser logs contain synthetic IDs and paths, not cookies, query strings, credentials or response bodies. Keep `.state-*` private. S5 needs non-root Docker access, the `bot-gateway` image from `sh setup.sh docker`, and the AIO sandbox image. Only run the supplied isolation sample; this is not a production sandbox.
@@ -82,10 +84,13 @@ bot receipt heron 2
 bot alarm heron reminder-1 30 recall  # seconds from now; wakes a stopped unit
 bot status
 bot receipt heron 3
+bot cron heron morning '0 9 * * 1-5' recall  # weekdays at 09:00 UTC; quote the expression
+bot crons heron           # every rule with its next time
+bot cancel-cron heron morning
 bot delete heron          # irreversible; repeat until status no longer lists it
 ```
 
-To use a real model, set three variables for `serve`. The provider needs an OpenAI-compatible `/chat/completions` endpoint with tool calls. Without `BOT_MODEL_API_KEY` the unit uses the offline fixture model.
+To use a real model on local backends, set three variables for `serve`. The provider needs an OpenAI-compatible `/chat/completions` endpoint with tool calls. Without `BOT_MODEL_API_KEY` the unit uses the offline fixture model.
 
 ```sh
 export BOT_MODEL_BASE_URL=https://provider.example/v1 BOT_MODEL=model-name
@@ -95,7 +100,97 @@ export BOT_MODEL_API_KEY="$(cat /path/to/key-file)"   # keep the key out of this
 
 The host removes the key from its own environment at the first start of a unit. `remember` and `recall` are commands of the fixture model only.
 
-`--root .state-other` selects a different instance; put it before every command including `serve`. Use a short path for Unix sockets. Register only once per root; restart with the same backend. `remember` is a first-write demo command: on existing notes the native read-before-write guard can reject replacement. Other plain text is echoed. There is no real chat integration. Stop before removing a disposable state directory, which also contains local access credentials and logs.
+`--root .state-other` selects a different instance; put it before every command including `serve`. Use a short path for Unix sockets. Register only once per root; restart with the same backend. `remember` is a first-write demo command: on existing notes the native read-before-write guard can reject replacement. Other plain text is echoed. The fixture itself uses no chat service; [IM.md](IM.md) describes the optional bridge for real Telegram and Feishu private chats. Stop before removing a disposable state directory, which also contains local access credentials and logs.
+
+### Recurring messages
+
+`bot cron <bot> <name> '<expression>' <text>` queues the text at every match of the expression, with source `cron`, and wakes a stopped unit like an alarm. Only the operator CLI can add, list or cancel a rule; the desk and the IM bridge cannot. A rule grants nothing: its message waits for the same owner check, order and grants as any other. The reply stays in the host.
+
+An expression has five fields, always in UTC:
+
+| Field | Values |
+| --- | --- |
+| Minute | 0–59 |
+| Hour | 0–23 |
+| Day of month | 1–31 |
+| Month | 1–12 |
+| Day of week | 0–7; 0 and 7 are Sunday |
+
+Each field takes `*`, a number, a range `a-b`, a step `*/n` or `a-b/n`, or a comma-separated list of these. A step must be at least 1 and at most the difference between the ends of its range, so `*/60` and `5/10` are refused. Names such as `MON`, macros such as `@daily`, seconds, `?`, `L`, `W` and `#` are refused too. If neither day field starts with `*`, a day that matches either one counts; otherwise both must match. An expression that matches no date, such as `0 0 31 2 *`, is refused after a search of 40 years.
+
+- **Names.** A name has the form of a Bot ID and is unique per Bot. Repeating the same command changes nothing. To change a rule, cancel it and add it again. A Bot has at most 32 rules.
+- **Missed times.** After downtime a rule queues one message, not one per missed time, and continues with the next match after now. While a message of the rule has no reply, further matches are skipped. This also holds for a blocked Bot and for an owner who is not verified.
+- **Restart.** One transaction queues the message and sets the next time, so a restart neither repeats nor loses it.
+- **Cancel and delete.** Cancelling keeps a message that is already queued. `delete` removes the rules in the transaction that fences the Bot, and a Bot registered again under the same name starts without any.
+- **Clock.** Times follow the clock of the host. If it jumps ahead and is then set back, a rule waits for the time that it computed; cancel it and add it again.
+
+## Local Bot desk
+
+Start the host as above, then run `.venv/bin/python desk.py` in a second terminal with the same working directory and optional `--root`. Open http://127.0.0.1:8787/ on the same trusted machine. This is a single-user development console with no login. Do not publish it, tunnel it or use it on a shared machine. Only use synthetic data.
+
+Enter a lowercase Bot ID such as `heron` and press 创建. Registration creates a private route; the first message wakes the Gateway. Try `remember cedar` and then `recall`. Create another Bot and switch between them in the sidebar. The desk shows each route's last 50 messages and replies, including IM and alarms. It polls the host, not the Gateway, so reading history does not wake a sleeping Bot. The ID is not a custom persona: the offline notebook fixture answers as Heron for Bots created in this standalone desk.
+
+The traditional Thread link opens a separate DeerFlow frontend at localhost:2026; start that stack separately. The desk does not modify the Classic sidebar, share its login or import a Thread. Run `node desk.mjs http://127.0.0.1:8787/` with the Playwright setup below against a disposable host root only: it creates two Bots and sends test messages.
+
+### Native DeerFlow workspace
+
+For the optional local, single-user DeerFlow workspace integration, run the desk with `--workspace-origin http://localhost:2026`. Use the exact local HTTP origin of your frontend and set `NEXT_PUBLIC_BOT_DESK_PORT=8787` before starting the matching DeerFlow frontend in local single-user development mode. Without the flag only the desk's own origin works. All pages at the chosen origin can access this unauthenticated local service. Do not expose it on a shared machine or through a proxy.
+
+Open **Bots → Create Bot** in the workspace. A new registration gets a generated ID and route. Its display name (up to 64 characters) and optional instructions (up to 1500 characters) persist in the control database until deletion. The equivalent CLI is `bot register reader room-reader 'Reader' 'Summarize sources in English.'`. Each boot adds the profile to the model prompt. The offline fixture checks the prompt and uses the display name, but does not interpret instructions. Legacy registrations without a profile still use Heron. Rebuild cloud images to include the updated unit plugin.
+
+The native editor uses `/options` to show only the host's model name and supported tools. A policy selects a preset avatar or inline JPEG thumbnail (12 KiB decoded maximum), model (`default` follows host configuration, `fixture` forces offline mode, `host` requires the operator's proxy), built-in prompt skills (`summarize`, `translate`, `plan`) and a tool allowlist. Skills add no permissions. File and memory tools are independent; external writes also need a Sentinel grant. Shell access on cells allows arbitrary sandbox commands, including file access outside the file tools. Kubernetes supports neither the proxy nor external writes. Legacy Bots retain their existing behavior until assigned a policy.
+
+Use **Bot settings** to save a full profile while stopped with an empty queue or when the host confirms a blocked unit has exited. The next boot verifies the active policy before dispatch. Update and delete requests include the original route; deletion is asynchronous. If cleanup blocks, resolve the host error and retry deletion. The native desk masks profile data while cleanup is pending. The standalone desk remains a basic chat console.
+
+### Live workspace replies
+
+Update both the workspace and desk, and rebuild the cloud image for the new unit. The standalone HTML desk still polls. In the workspace, `/send` and `/handoff` return HTTP 202 with a durable Bot/sequence receipt. The active turn gains a `run_id` in `/history` only after import. The SDK joins through `POST /stream` with the Bot ID, route, sequence and Run ID. The host checks the active queue head and boot, then opens a read-only Gateway stream. Only that Run's visible assistant text is projected to the viewer; credentials, tool arguments, state snapshots and raw error frames stay out of the response. Viewing never wakes a unit or creates a Run. Dropping a stream does not cancel work. The saved reply remains authoritative and a late join or unavailable stream falls back to history. The host allows 16 concurrent streams. As elsewhere in this preview, these checks isolate routes but do not authenticate the user.
+
+If the Gateway has already evicted the start of a Run, the host marks the retained suffix as partial. The workspace retries a dropped subscription up to three times, without sending another turn. The final receipt replaces the preview with the full visible reply, including text from structured content blocks.
+
+The pinned extension host's public start method does not expose stream modes. The unit uses the Gateway's create-run route with extension origin and the same scoped idempotency key. Recheck the route, modes and replay behavior on upgrades. Run `.venv/bin/python -m pytest -q test_stream_events.py test_desk.py test_native_models.py` and `.venv/bin/python -u crash.py process`. For new imports, `bot receipt <bot> <seq>` includes each attempt's Run and persona revision (zero for the default persona); older unlinked Runs are not backfilled. The host pins the revision before sending admission. If a blocked edit changes it before import, replay of the ambiguous attempt stops for reconciliation rather than silently attributing it to the new persona.
+
+Set `BOT_TURN_TIMEOUT` on the host to bound a pending or running turn in seconds (default 1800, range 601–86400). This budget starts after import; it is separate from per-request timeouts. A timeout holds the queue, not an automatic fresh attempt. A transient idle stop failure gets one confirmation retry before the host blocks the unit.
+
+Shutdown uses a separate `BOT_SHUTDOWN_GRACE` (default 15 seconds, range 0–300), shared by all Bots. After that grace period the host interrupts unfinished consumers and stops their units. Runtime cleanup and stop confirmation can take additional time. The queue head keeps its original attempt. Kubernetes Pod deletion retains its normal grace period: ending port-forward does not kill the Gateway.
+
+- For an imported Run the host checks for pending or running status before stopping the unit, retrying a transport failure once. Only a confirmed stop and an active observation authorize recovery of that exact Run.
+- If admission was prepared but the Run ID was not imported, a confirmed stop marks the pending admission instead. On restart the same Bot, sequence, attempt and persona revision must replay through the Gateway's idempotent admission. The first import binds the marker only if admission already returned an interrupted Run without a stop reason. Importing a newly running Run discards the marker. A later interruption alone does not qualify.
+- In either case the final status must still be interrupted without a reason. An unconfirmed stop or a model timeout alone does not authorize recovery.
+
+For known Runs, a transient transport error on a status or messages GET gets one short retry. If that also fails before the deadline, or the final status GET at the deadline fails, Kubernetes can reconnect port-forward once for this Run, verifying the namespace and original running Pod UID before and after reconnect. The next consumer reads the same imported Run without posting another admission. A replaced Pod is not adopted or removed. Reconnecting reuses the original monotonic deadline for that Run in the same host process, including time spent restoring the tunnel. At the polling deadline the consumer makes one final status GET with a five-second request timeout, also when a transport failure or its retry runs into the deadline. It retrieves a completed reply rather than treating it as a timeout; pending or running work remains held. A messages GET for a completed Run keeps its one retry after the deadline. If shutdown arrives before the tunnel fails or during reconnect, the host checks the active Run through the restored tunnel before stopping the unit. Failed observations leave interrupted work for operator reconciliation.
+
+If both idle stop attempts fail, fix the runtime first. Use `bot status` to obtain the current `stop_token`, then run `bot confirm-stop <bot> <stop_token>`. This retries stop confirmation on the same unit without discarding its lease or issuing a new turn attempt. Mail can queue but cannot run until the stop succeeds. Check status again: each failed confirmation replaces the token. This command cannot retry a failed delivery or delete.
+
+Streaming previews and saved replies preserve the order of strings and visible text blocks in mixed model content. A catalog outage is reported in the `unavailable` list of the options response, distinct from a healthy but empty catalog. Restart the host after restoring an MCP server that failed initial discovery.
+
+### Volume generation guard
+
+Rebuild the cloud image before upgrading. Host-managed launches now require a matching Gateway generation response. With the writer lock held, the launcher checks the registration ID and the last confirmed generation against the volume's `.generation` file, then atomically advances and syncs it before running Uvicorn. The host confirms the issued generation after sign-in. A crash between issue and confirmation can skip numbers. A missing marker is accepted only before the first confirmation (including first upgrade). A confirmed volume that loses its marker or falls behind stays blocked. On local backends the host also checks the unit before it creates a directory or issues a number: the marker must be valid, name the registration in `control.db`, and lie between the last confirmed and the last issued generation. After the first confirmation, `db/deerflow.db` must exist and not be empty, because DeerFlow would silently create a new one. Otherwise the Bot is blocked and the messages wait; see [what to do](SNAPSHOTS.md#put-a-missing-unit-back). The launcher does not rely on this check and repeats its own. Kubernetes has only the check of the launcher. Preserve the control database and volume together; do not reset the marker to bypass a failure. This local guard does not replace online permit redemption, independent storage fencing or manual reconciliation after host loss.
+
+### Optional DeerFlow catalog (trusted local operator only)
+
+Set `BOT_DEERFLOW_ROOT` to the absolute path of the classic checkout containing `config.yaml`. Use the same operator environment and absolute `DEER_FLOW_HOME` as the single-user Gateway. This is not a multi-user API: authorization must be off, and all pages of the configured workspace origin can use these grants. Example:
+
+    BOT_DEERFLOW_ROOT=/path/to/deer-flow BOT_MCP_SERVERS=docs,search .venv/bin/python host.py --backend process serve
+
+The optional catalog extends the local desk with model names, installed skill descriptions and explicitly approved MCP tools. No provider keys, server headers or skill bodies are returned by options. Leave the root unset for the original host-only choices. Kubernetes has no connection to these loopback services.
+
+- `deerflow:<name>` selects a configured or enabled managed model. A separate host process uses the pinned harness's native model factory and the checkout's configuration. Install any provider dependencies there. The Bot receives only a per-boot model grant. The broker supports incremental output when the provider streams; legacy host proxy behavior is unchanged.
+- `skill:<name>` loads enabled public, integration or default-user installed SKILL.md instructions, not assets, scripts, secret-dependent or evolution-managed skills. Names must be unique and the combined instructions must fit 60 KiB. Refresh the editor after installation. Review instructions before enabling them: the model can still use separately granted tools.
+- `mcp` is an optional array of opaque tool IDs. Set `BOT_MCP_SERVERS` to approved names in `extensions_config.json`, then restart. Only use trusted, read-only endpoints (HTTPS or loopback HTTP, Streamable HTTP or SSE). The tool must explicitly advertise readOnlyHint. This is not independent verification. No stdio, OAuth, task or user identity forwarding. For secret headers use a host environment reference such as `$BOT_MCP_HEADER_DOCS`. The broker rechecks server configuration and tool metadata before each invocation. A changed or unavailable selection is not silently replaced.
+
+The operator CLI `bot personas <bot>` reads the append-only name and instruction revisions. Tool-only edits do not duplicate the persona. Deletion removes revisions as well as the current profile. Run `.venv/bin/python -m pytest -q test_catalog.py test_native_*.py` for local integration coverage with a simulated model provider and real loopback MCP transport.
+
+For a blocked turn inspect `bot status` and `bot receipt <bot> <seq>`. Only `editable_blocked: true` allows repair. Correct the profile if necessary, then explicitly confirm retry in the workspace or run `bot retry <bot> <route> <retry_token>` using the token from status. The old Run is retired and the same queue head gets a new attempt before later messages. Tools may run twice: reconcile any effects first. Tokens expire on retry or restart; a failed stop, attachment conflict or pending delete requires operator intervention instead.
+
+## Web and IM ordering
+
+`bot web chat-1 msg-2 hello` submits a Web event to the same private route as `bot send`. Both get a sequence number from the same transaction that saves the message. Event IDs are scoped to the Bot and source. Retry a Web submission with the same ID and text to get its original sequence number, even after a restart.
+
+Messages from Telegram and Feishu private chats arrive through the separate bridge in [IM.md](IM.md) and join the same order. Their place is set when the Host accepts them, not when the bridge stores them in its own ledger. A Web message that the Host accepts while an earlier IM message still waits in the bridge therefore runs first.
+
+`web.py` needs Chromium and Playwright from `setup-browser.sh`. Alternatively set `DEERFLOW_FRONTEND` to an existing DeerFlow frontend directory with Playwright and its Chromium installed. The drill serves a temporary loopback page for one route. Chromium queues a beacon and immediately closes the tab. The drill checks both messages are durable before it restarts the host, retries the Web event and checks dispatch order against the previous acknowledgement. The local HTTP fixture is only active during the drill.
 
 ## External writes
 
@@ -134,9 +229,17 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 | Files | Responsibility |
 | --- | --- |
 | `control.py` | One controller owns `control.db` via advisory lock, one serialized SQLite connection, WAL + FULL checked on open. Catalog, unique route, earliest pending alarm per Bot, ingress and reply stub. |
+| `cron.py` | Parser and next match of the [recurring messages](#recurring-messages). The pending occurrence of a rule is a row in the alarm table. |
 | `host.py`, `consumer.py` | CLI over private Unix socket, alarm tick, one serial pump per Bot, one subprocess per delivery attempt. The consumer gets session data on stdin, not argv. No direct unit DB access. |
+| `cloud.py`, `object_store.py` | Optional Kubernetes runtime and verified S3 prefix cleanup. See [cloud setup](#kubernetes-sandbox). |
+| `unit_snapshot.py` | [Publish a stopped unit or restore it into a new staging directory](SNAPSHOTS.md). |
+| `cloud_snapshot.py`, `unit_maintenance.py` | [Snapshot a stopped Kubernetes unit](SNAPSHOTS.md#snapshot-a-stopped-kubernetes-unit) through a maintenance Pod: the host side, and the program in the Pod. That program also [fills the new volume](SNAPSHOTS.md#restore-into-a-fresh-volume-in-the-pod) of a restore. |
+| `cloud_restore.py` | [Check the last snapshot against a lost Kubernetes volume](SNAPSHOTS.md#check-a-snapshot-against-a-lost-kubernetes-volume). Read-only; restores nothing. |
+| `cloud_replace.py` | [Restore a lost Kubernetes volume](SNAPSHOTS.md#restore-a-lost-kubernetes-volume) from that snapshot into a new one, by hand, and discard a failed restore. |
+| `unit_recovery.py` | [Put the missing unit of a stopped `process` host back](SNAPSHOTS.md#put-a-missing-unit-back) from its last idle snapshot. |
+| `idle_snapshot.py`, `test_idle_snapshot.py` | [Opt-in snapshot at every idle stop](SNAPSHOTS.md#snapshot-at-every-idle-stop) of a `process` or `kubernetes` unit, and its offline tests; those for Kubernetes are in `test_cloud.py`. |
 | `runtime.py`, `unit/launch.py` | `BotSandboxRuntime` with `provision`, `attach_volume`, `resume`, `pause`, `destroy`, `status`; process and Docker backends. One-use boot permit, host attachment lock and inherited writer lock before `exec` of single-worker Uvicorn. |
-| `unit/config.yaml`, `unit/extensions.json`, `unit/bot.py` | Required extension router, trusted lead middleware for persona, deterministic LangChain provider for event rules. Native tool-mode DeerMem plus read/write tools, no configured shell, MCP or external models. |
+| `unit/config.yaml`, `unit/extensions.json`, `unit/bot.py` | Required extension router, trusted lead middleware for persona, deterministic LangChain provider for event rules. Native tool-mode DeerMem plus read/write tools, optional catalog models, skills and approved read-only MCP tools. |
 | `demo.py`, `crash.py`, `test_control.py` | A–D, Gateway SIGKILL/replay matrix and offline controller tests including attempt exhaustion. |
 | `probe.py`, `passive.py`, `fixtures.py`, `unit/fixture.py` | Admission probes, gated model and passive extraction fixture. |
 | `shutdown.py`, `unit/shutdown_model.py` | Native graceful stop and reboot matrix, including overlapping extractions. Each case uses a private plugin copy under `.state-shutdown-*`. |
@@ -146,10 +249,11 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 | `test_host.py` | Offline tests for hostile or broken units: planted links, slow requests, interrupted deletes. |
 | `model_proxy.py`, `test_model_proxy.py` | Host-side proxy that holds the model provider key. |
 | `model.py`, `fake_provider.py` | A full turn through that proxy against a local OpenAI-compatible provider. |
-| `delete.py` | Deletion of a running, stopped and orphaned Bot next to one that must survive. |
+| `delete.py` | Delete a running, stopped and orphaned Bot. Check that a second Bot survives and an independent Classic Gateway retains exactly the same Run, messages and events for the same thread ID. |
 | `drain.py` | The S3 drain API in the idle path, against a DeerFlow revision that has it. |
 | `sentinel.py`, `test_sentinel.py`, `outbound.py` | Host-side broker for external writes with a per-resource fence, its offline tests and the drill with a real Gateway. |
 | `stale.py` | A Gateway that outlives its host in a turn that writes: the volume, the old key and the old boot ID at the next host. |
+| `cuts.py` | A consumer killed before admission, a Gateway killed at the first sign-in, one-shot alarms due during downtime or after restart, and on Docker a `docker run` client killed under a running unit. |
 | `durable.py` | The journal mode and synchronous level of four writer connections of a unit database (one of each pool, the checkpointer and the Store), with and without the setting. |
 
 ```text
@@ -157,16 +261,40 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 .state*/units/<bot>.login                  generated local Gateway login, outside mount
 .state*/units/<bot>.log                    native startup, run and shutdown diagnostics, outside mount
 .state*/units/<bot>.lock                   host attachment lock, outside mount
+.state*/units/<bot>.snapshot/              private copies during an opt-in snapshot, outside mount
 .state*/units/<bot>/db/deerflow.db         Gateway only, SQLite
 .state*/units/<bot>/home/                  DEER_FLOW_HOME including DeerMem and workspace
 ```
 
-The host returns ingress ACK only **after** `BEGIN IMMEDIATE` commits the new tail and envelope together. `(bot, source, event_id)` deduplicates upstream retries. Expired alarms enter through the same helper in the transaction deleting the due pointer. An alarm is scheduled work, not a turn until it fires. Admission uses `require_agent_runs(request).for_plugin('bot-unit')`, stable thread `bot-<bot>`, and key `<bot>/<seq>/<attempt>` starting at 1. Upgraded rows use attempt 0 for the legacy `<bot>/<seq>` key, even if import never committed; it counts as the first attempt. The host registers the first account of a unit, which is its administrator, and registration is off. No auth-disabled mode. Units from before 2026-12-24 have an open administrator claim: delete and register those Bots again. Readiness is polled, not guessed from a fixed delay.
+The host returns ingress ACK only **after** `BEGIN IMMEDIATE` commits the new tail and envelope together. `(bot, source, event_id)` deduplicates upstream retries. Expired alarms enter through the same helper in the transaction deleting the due pointer; for a cron, that transaction moves the pointer to the next match instead. An alarm is scheduled work, not a turn until it fires. Admission uses `require_agent_runs(request).for_plugin('bot-unit')`, stable thread `bot-<bot>`, and key `<bot>/<seq>/<attempt>` starting at 1. Upgraded rows use attempt 0 for the legacy `<bot>/<seq>` key, even if import never committed; it counts as the first attempt. The host registers the first account of a unit, which is its administrator, and registration is off. No auth-disabled mode. Units from before 2026-12-24 have an open administrator claim: delete and register those Bots again. Readiness is polled, not guessed from a fixed delay.
 
-The unit config sets `database.sqlite_synchronous: full`. A DeerFlow that has the setting applies it to each connection that writes `deerflow.db` when the connection opens, reads it back, and fails that open when the connection reports another level or no WAL. For the connections that open during startup this means that the Gateway does not start. A DeerFlow before `86e042760` ignores the key without an error, which includes the default snapshot. So after every boot the host asks the unit for the level of its writer connections, and `status` shows the answer under `sqlite`: `wal/full` for each of them when the setting is in effect, `wal/normal` for the application tables when it is not. The value is `null` while no unit runs, until the unit of the current boot has answered, and when it gives no usable answer; the read runs beside the pump and holds up no turn. The answer comes from the unit, so it shows a configuration and is no protection against a hostile unit. The level covers Runs, their events, checkpoints, Store rows and the other application tables. DeerMem keeps facts in files, and the workspace is files too.
+The unit config sets `database.sqlite_synchronous: full`. The pinned Gateway enforces it at connection open. Before dispatch on every boot the host requires a `wal/full` report for application, synchronous agent, checkpointer and Store writers, including every additional reported connection. An absent, malformed, late or weaker report blocks delivery. Inspect `status` → `sqlite` while running. This checks the configuration of cooperating units, not hostile code. The check covers `deerflow.db`, not separate search caches, DeerMem files or the workspace.
 
 The only dispatch candidate is `ack+1`. `imported` means at least one Run ID was durably correlated; `ack` means a successful response and simulated provider receipt committed. A crash before import replays `start`, after import it polls the stored ID. The consumer reads **Run-specific** messages, not the latest mutable thread state. `send_once` checks success, current Run, original route and immutable reply; it returns `accepted(provider_id)`, `rejected_before_send` or `unknown`. SQLite is the local provider, so reply and ACK are atomic. No external exactly-once claim.
 
-One consumer SIGKILL or transport failure with confirmed Gateway exit gets one replay of the **same** attempt. Only `error/orphan_recovered` permits a fresh attempt: `control.db` archives the old ID in `orphans`, increments `mail.attempt` and clears its current ID atomically. Three attempts total. Exhaustion, ambiguous failures and other terminal errors hold the queue in `blocked`; restarting does not reset the budget. Inspect `status`, `receipt` and the unit's `.log` before operator reconciliation and service restart. Never infer failure from a timeout alone.
+One consumer SIGKILL or transport failure with confirmed Gateway exit gets one replay of the **same** attempt. That includes a consumer that is killed before it has read its job, or after the host stored the import. A successful reconnect to the same Pod does not use up that replay and is itself allowed once, so one queue head gets at most three deliveries of an attempt before the queue is held. A consumer that ends in another way holds the queue. A Gateway that dies while the host signs in for the first time leaves the Bot `blocked`; after a host restart the same account is used or created, and the message is delivered once. An automatic fresh attempt requires either `error/orphan_recovered` or `interrupted` with no stop reason matching the confirmed shutdown record for that Bot, sequence, attempt and Run. In either case, `control.db` archives the old ID in `orphans`, increments `mail.attempt` and clears its current ID atomically. Each such retry consumes one of three attempts and may repeat tool effects. Automatic retry stops at attempt three. Exhaustion, ambiguous failures and other terminal errors hold the queue in `blocked`; restarting does not reset the budget. Inspect `status`, `receipt` and the unit's `.log` before operator reconciliation and service restart. Never infer failure from a timeout alone.
 
-Idle means no more managed work. The host closes its own dispatch path, calls the DeerFlow drain API when the revision has one, stops the unit gracefully, waits for exit, then rechecks the durable queue. On Docker every stop also stops and removes the container of the current boot when Docker still lists it, because the exit of the `docker run` client is not the exit of the container. When a stop is not confirmed, the keys of the unit still end, and the host keeps the lease of the volume. Arrivals during drain are never sent to the closing Gateway. Without the drain API the host cannot assert global quiescence; `status` then shows `drained: null`. The CLI does not expose the browser or cell probes. No snapshots, HA or autonomous host-loss recovery. The model key and the token files of grants are the only external credentials; the unit gets neither. Mail, replies and the text of external writes are retained locally in plaintext. `delete` first fences the Bot in one `control.db` transaction: no ingress, alarm, dispatch or reply follows. It then ends the Gateway, removes the volume and login, checks for leftovers, and removes the catalog row last. An interrupted delete resumes at the next start. It does not cover backups, or data that a model provider keeps. Do not manually replace an unreachable writer.
+Idle means no more managed work. The host closes its own dispatch path, calls the DeerFlow drain API when the revision has one, stops the unit gracefully, waits for exit, then rechecks the durable queue. On Docker every stop also stops and removes the container of the current boot when Docker still lists it, because the exit of the `docker run` client is not the exit of the container. When a stop is not confirmed, the keys of the unit still end, and the host keeps the lease of the volume. Arrivals during drain are never sent to the closing Gateway. Without the drain API the host cannot assert global quiescence; `status` then shows `drained: null`. The CLI does not expose the browser or cell probes. Snapshots at an idle stop are [opt-in](SNAPSHOTS.md#snapshot-at-every-idle-stop) for the `process` and [Kubernetes](SNAPSHOTS.md#idle-snapshots-on-kubernetes) backends. No HA or autonomous host-loss recovery. The unit gets neither the model key nor the token files of grants. Mail, replies and the text of external writes are retained locally in plaintext. `delete` first fences the Bot in one `control.db` transaction: no ingress, alarm, dispatch or reply follows. It then ends the Gateway, removes the volume and login, checks for leftovers, and removes the catalog row last. An interrupted delete resumes at the next start. It does not cover backups outside the snapshot prefix of the Bot, or data that a model provider keeps. Do not manually replace an unreachable writer.
+
+## Kubernetes sandbox
+
+Experimental alternative to the local backends. Keep the controller and its private state directory on one trusted machine. Use a disposable namespace with enforced default-deny ingress and egress, including access to node metadata. Do not share its administration with tenants. The Gateway listens on Pod loopback only. The controller uses kubectl port-forward; no public Service, host model proxy or external write broker. Leave BOT_MODEL_API_KEY unset. Use synthetic data and the offline model.
+
+After the Docker setup above, install kubectl and use the same stable kubeconfig for kubectl and the Python SDK. In the namespace, grant the controller get/create/delete/patch on Pods, get/create/delete on Secrets and PVCs, and get/create on pods/portforward. Cluster-wide, grant get on that namespace and on CSIDrivers, get/list on PVs, and list on VolumeAttachments. A denied read blocks the boot or the delete. [CLOUD.md](CLOUD.md#permissions) has the full table, the extra rights of the acceptance run and the upgrade note. Use a CSI StorageClass with Immediate binding, ReadWriteOncePod, Delete reclaim, external-provisioner deletion finalizers and filesystem support for fsGroup and SQLite locking. Each registration requests 10 GiB on first wake.
+
+~~~sh
+uv pip install --python .venv/bin/python -r requirements-cloud.txt
+export BOT_KUBE_CONTEXT=lab BOT_KUBE_NAMESPACE=bot-lab BOT_KUBE_STORAGE_CLASS=exclusive-csi
+export BOT_KUBE_IMAGE=registry.example.com/lab/bot-gateway:9332
+docker build -f Dockerfile.cloud -t "$BOT_KUBE_IMAGE" .
+docker push "$BOT_KUBE_IMAGE"
+# Optional: configure before registration, not at delete time.
+export BOT_SNAPSHOT_BUCKET=bot-lab-snapshots
+.venv/bin/python host.py --root .state/cloud --backend kubernetes serve
+~~~
+
+Replace the example settings with your own; build for the cluster architecture. In terminal 2 use `bot() { .venv/bin/python host.py --root .state/cloud "$@"; }` and run the register/send/receipt sequence above. Check that idle removes the Pod and boot Secret but keeps the claim. A second wake should recall the first message. After host loss, an earlier Pod, Secret or open boot record blocks another boot and the delete until the old writer is proven stopped. Stop the host and follow [Recover after host loss](CLOUD.md#recover-after-host-loss). Never force-delete a Pod or strip finalizers to bypass a failed check.
+
+For external snapshots, read `cloud_unit` from status. All epochs of one registration belong under `bots/<cloud_unit>/`, never under the reusable Bot name. Setting the bucket enables cleanup, not automatic backups. `BOT_SNAPSHOT_ON_IDLE=1` adds an [opt-in snapshot at every idle stop](SNAPSHOTS.md#idle-snapshots-on-kubernetes); it needs an image with the DeerFlow drain API, which the default revision lacks. To back up the volume of a stopped Bot, use the [manual snapshot command](SNAPSHOTS.md#snapshot-a-stopped-kubernetes-unit); it needs an image built from the current `Dockerfile.cloud`. To publish or restore a closed archive, see [Epoch snapshots](SNAPSHOTS.md). These operations additionally require s3:PutObject and s3:GetObject on the registration prefix. Stop external writers before requesting deletion and keep that prefix retired. Use host-side AWS credentials and region, optionally BOT_SNAPSHOT_ENDPOINT for an HTTPS S3-compatible service. The bucket must support ListBucket, ListBucketVersions, ListBucketMultipartUploads, AbortMultipartUpload, DeleteObject and DeleteObjectVersion. No bucket configured means no object cleanup.
+
+Deletion waits for Pod, Secret, PVC and recorded PV removal, requires a full PV listing in which no claimRef names the PVC of this registration, aborts multipart uploads, deletes objects including versions and delete markers, then inventories again. Keep the same namespace identity, storage class, bucket and endpoint across restarts. If a claim is unbound, reclamation stalls, retention prevents deletion or an API is unavailable, inspect status and reconcile the provider first. For a PV without its PVC, follow [these steps](CLOUD.md#a-volume-is-left-without-its-claim). Repeat `bot delete heron` or restart the host. The route stays fenced until cleanup succeeds; check that status no longer lists the Bot. This verifies API-visible absence, not physical erasure, provider backups or replication targets.

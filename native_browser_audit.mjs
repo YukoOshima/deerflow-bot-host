@@ -1,0 +1,84 @@
+/**
+ * Rules for the native browser drill. Each function reads recordings only, so the unit test can feed it a crossing.
+ *
+ * `scopes` maps a scope name to the identifiers and texts that only this scope may carry: Classic Threads, Run ids and
+ * messages, or the Bot id, route, Run ids and messages of one Bot. `bots` names the scopes that are Bots.
+ */
+const DESK_SCOPED = ['/history', '/send', '/stream', '/update', '/delete', '/retry', '/handoff'];
+const SHELL_FEED = '/api/thread-activity';
+const DESK_SHARED = ['/bots', '/options', '/create'];
+const CREDENTIALS = ['cookie', 'authorization', 'x-csrf-token', 'x-api-key'];
+
+export function ownersOf(text, scopes) {
+  return Object.keys(scopes).filter(name => scopes[name].some(marker => text.includes(marker)));
+}
+
+export function auditRequests(requests, {scopes, bots, origin, desk}) {
+  const found = [];
+  for (const request of requests) {
+    if (request.unsent) continue;
+    const url = new URL(request.url);
+    const flag = rule => found.push({rule, view: request.view, method: request.method, url: request.url, body: request.body,
+      since_switch: request.since_switch});
+    const owners = ownersOf(decodeURIComponent(request.url) + ' ' + (request.body ?? ''), scopes);
+    if (url.origin === origin) {
+      if (!url.pathname.startsWith('/api/')) continue;
+      if (owners.some(name => bots.includes(name)) || /\/bot-[^/]*/.test(url.pathname)) flag('bot-data-to-classic');
+      const shell = url.pathname === SHELL_FEED && request.method === 'GET';
+      if (bots.includes(request.view) && owners.includes('classic') && !shell) flag('classic-thread-call-from-bot-view');
+    } else if (url.origin === desk) {
+      if (![...DESK_SCOPED, ...DESK_SHARED].includes(url.pathname)) flag('desk-path');
+      if (request.view === 'classic') flag('desk-call-from-classic-view');
+      if (owners.includes('classic')) flag('classic-data-to-bot-host');
+      if (owners.length > 1) flag('mixed-bot-identity');
+      if (CREDENTIALS.some(name => name in (request.headers ?? {}))) flag('credentials-to-bot-host');
+      if (DESK_SCOPED.includes(url.pathname) && request.method === 'POST') {
+        if (owners.length === 0) flag('unattributed-bot-call');
+        else if (request.view !== undefined && owners[0] !== request.view) flag('bot-call-from-other-view');
+      }
+    } else if (!['data:', 'blob:'].includes(url.protocol)) {
+      flag('third-origin');
+    }
+  }
+  return found;
+}
+
+export function auditCache(writes, {scopes, bots}) {
+  const found = [];
+  const seen = new Map();
+  for (const write of writes) {
+    const [kind] = JSON.parse(write.key);
+    if (kind === 'bots') {
+      if (ownersOf(write.data, scopes).includes('classic')) found.push({rule: 'cache-foreign-data', ...write});
+      continue;
+    }
+    const owners = ownersOf(write.data, scopes);
+    const named = ownersOf(write.key, scopes);
+    const allowed = kind === 'bot-history' ? named.filter(name => bots.includes(name)) : ['classic'];
+    if (owners.some(name => !allowed.includes(name))) found.push({rule: 'cache-foreign-data', ...write});
+    const earlier = seen.get(write.key) ?? new Set();
+    owners.forEach(name => earlier.add(name));
+    seen.set(write.key, earlier);
+  }
+  for (const [key, owners] of seen) {
+    if (owners.size > 1) found.push({rule: 'cache-key-shared', key, owners: [...owners]});
+  }
+  return found;
+}
+
+export function auditStorage(writes, {scopes, bots}) {
+  return writes
+    .filter(({key, value}) => ownersOf(`${key} ${value}`, scopes).some(name => bots.includes(name)) || /bot-/.test(key ?? ''))
+    .map(write => ({rule: 'storage-bot-data', ...write}));
+}
+
+export function auditScreens(screens, {scopes}) {
+  return screens
+    .filter(({view, text}) => view in scopes && ownersOf(text, scopes).some(name => name !== view))
+    .map(screen => ({rule: 'foreign-text-on-screen', ...screen}));
+}
+
+export function audit(recording, context) {
+  return [...auditRequests(recording.requests, context), ...auditCache(recording.cache, context),
+    ...auditStorage(recording.storage, context), ...auditScreens(recording.screens, context)];
+}

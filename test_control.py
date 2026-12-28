@@ -1,12 +1,18 @@
+import base64
+import json
+import os
+import shutil
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 
 import pytest
 
-from control import MAX_ATTEMPTS, Control, Delivery
+import cron
+from control import MAX_ATTEMPTS, MAX_CRONS, Control, Delivery
 from host import Pump
-from runtime import ProcessRuntime, exclusive
+from runtime import CellRuntime, DockerRuntime, ProcessRuntime, exclusive
 
 
 @pytest.fixture
@@ -15,6 +21,58 @@ def store(tmp_path):
     control.register('heron', 'room')
     yield control
     control.close()
+
+
+def test_registration_ids_are_unguessable_immutable_and_added_to_old_rows(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    first = store.binding('heron', 'room')['registration_id']
+    with pytest.raises(sqlite3.IntegrityError, match='immutable'):
+        store.db.execute("UPDATE bots SET registration_id='guess'")
+    for route in ('other', None):
+        with pytest.raises(ValueError):
+            store.binding('heron', route)
+    with pytest.raises(ValueError, match='unknown binding'):
+        store.receipt('heron', 1, route='room')
+    store.close()
+    old = sqlite3.connect(tmp_path / 'control.db')
+    old.executescript('DROP TRIGGER immutable_registration; ALTER TABLE bots DROP COLUMN registration_id; ALTER TABLE bots DROP COLUMN account;')
+    old.close()
+    migrated = Control(tmp_path)
+    second = migrated.binding('heron', 'room')['registration_id']
+    migrated.close()
+    restarted = Control(tmp_path)
+    assert restarted.binding('heron', 'room')['registration_id'] == second != first and len(second) == 64
+    restarted.begin_delete('heron')
+    with pytest.raises(ValueError, match='unknown binding'):
+        restarted.binding('heron', 'room')
+    with pytest.raises(ValueError, match='unknown binding'):
+        restarted.accept('room', '1', 'late', expected_bot='heron', registration_id=second)
+    restarted.close()
+
+
+def test_handoff_checks_target_before_inserting(store):
+    store.begin_delete('heron')
+    store.finish_delete('heron')
+    store.register('crane', 'room', 'Reader', '')
+    for target in [('heron', 'Reader'), ('crane', 'Old name')]:
+        with pytest.raises(ValueError):
+            store.accept('room', '1', 'private', source='web', target=target)
+    assert not store.history('room')
+    for attempt in range(2):
+        assert store.accept('room', '1', 'approved', source='web', target=('crane', 'Reader')) == {'bot': 'crane', 'seq': 1}
+
+
+def test_history_is_scoped_bounded_and_fenced(store):
+    store.register('crane', 'other')
+    store.accept('other', '1', 'private')
+    for number in range(51):
+        store.accept('room', str(number), str(number), source='web')
+    assert store.history('room') == [{'seq': number+1, 'source': 'web', 'text': str(number), 'reply': None}
+                                     for number in range(1, 51)]
+    store.begin_delete('heron')
+    assert store.history('room') == []
+    assert store.history('other')[0]['text'] == 'private'
 
 
 def test_single_owner_full_and_rollback(store, tmp_path):
@@ -43,6 +101,34 @@ def test_order_and_replay_across_routes(store):
         store.accept('other-room', '1', 'hi')
 
 
+def test_web_and_im_share_order_but_not_event_ids(tmp_path):
+    first = Control(tmp_path)
+    try:
+        first.register('heron', 'room')
+        assert first.accept('room', '1', 'first')['seq'] == 1
+        assert first.accept('room', '1', 'second', source='web')['seq'] == 2
+    finally:
+        first.close()
+
+    second = Control(tmp_path)
+    try:
+        assert second.accept('room', '1', 'second', source='web')['seq'] == 2
+        with pytest.raises(ValueError, match='reused'):
+            second.accept('room', '1', 'changed', source='web')
+        with pytest.raises(ValueError, match='source'):
+            second.accept('room', '1', 'first', source='alarm')
+        assert second.pending('heron')['source'] == 'im'
+        second.record_import('heron', 1, 'run-1')
+        second.send_once('heron', 1, 'room', 'done', run_id='run-1', status='success')
+        assert second.pending('heron')['source'] == 'web'
+        assert second.catalog()[0]['tail'] == 2
+        second.begin_delete('heron')
+        with pytest.raises(ValueError, match='unknown route'):
+            second.accept('room', '2', 'late', source='web')
+    finally:
+        second.close()
+
+
 def test_import_and_ack_recovery(tmp_path):
     first = Control(tmp_path)
     first.register('heron', 'room')
@@ -62,11 +148,41 @@ def test_import_and_ack_recovery(tmp_path):
     second.close()
     third = Control(tmp_path)
     assert third.pending('heron')['seq'] == 2
-    assert third.catalog()[0] == {'bot': 'heron', 'route': 'room', 'tail': 2, 'imported': 1, 'ack': 1, 'deleting': 0, 'boot': None, 'alarm': None}
+    assert third.catalog()[0] == {'bot': 'heron', 'route': 'room', 'tail': 2, 'imported': 1, 'ack': 1, 'deleting': 0, 'account': None,
+                                  'registration_id': third.binding('heron', 'room')['registration_id'],
+                                  'boot': None, 'alarm': None, 'display_name': '', 'instructions': '', 'policy': None}
     third.record_import('heron', 2, 'run-b')
     third.send_once('heron', 2, 'room', 'done', run_id='run-b', status='success')
     assert third.pending('heron') is None
     third.close()
+
+
+def test_overdue_batch_rolls_back_and_replays_once(tmp_path):
+    first = Control(tmp_path)
+    try:
+        first.register('heron', 'room')
+        first.schedule('heron', 'a', 2, 'second')
+        first.schedule('heron', 'b', 1, 'first')
+        first.schedule('heron', 'later', time.time() + 3600, 'future')
+        first.db.execute('''CREATE TEMP TRIGGER fail_after_enqueue BEFORE DELETE ON alarms
+                            WHEN OLD.event_id = 'a' BEGIN SELECT RAISE(ABORT, 'disk'); END''')
+        with pytest.raises(sqlite3.IntegrityError, match='disk'):
+            first.fire_due()
+        row, = first.catalog()
+        assert (row['tail'], row['alarm']) == (0, 1)
+        assert first.pending('heron') is None
+    finally:
+        first.close()
+
+    for _ in range(2):
+        reopened = Control(tmp_path)
+        try:
+            reopened.fire_due()
+            row, = reopened.catalog()
+            assert row['tail'] == 2 and row['alarm'] > time.time()
+            assert [reopened.receipt('heron', seq)['text'] for seq in (1, 2)] == ['first', 'second']
+        finally:
+            reopened.close()
 
 
 def test_earliest_alarm_atomic_and_namespaced(store):
@@ -84,10 +200,214 @@ def test_earliest_alarm_atomic_and_namespaced(store):
         store.schedule('heron', 'a', 0, 'changed')
 
 
+def moment(text):
+    return datetime.fromisoformat(text).replace(tzinfo=UTC).timestamp()
+
+
+@pytest.mark.parametrize(('expression', 'after', 'expected'), [
+    ('* * * * *', '2026-12-28T09:00:59', '2026-12-28T09:01'),
+    ('0 9 * * *', '2026-12-28T09:00', '2026-12-29T09:00'),
+    ('*/15 8-10,20 * * *', '2026-12-28T10:45', '2026-12-28T20:00'),
+    ('5-20/10 * * * *', '2026-12-28T09:05', '2026-12-28T09:15'),
+    ('59 23 31 12 *', '2026-12-31T23:59', '2027-12-31T23:59'),
+    ('0 0 31 * *', '2026-01-31T00:00', '2026-03-31T00:00'),
+    ('0 9 * * 1-5', '2027-01-01T09:00', '2027-01-04T09:00'),
+    ('0 0 * * 7', '2026-12-28T00:00', '2027-01-03T00:00'),
+    ('0 0 * * 0', '2026-12-28T00:00', '2027-01-03T00:00'),
+    ('0 0 * * 5-7', '2027-01-02T00:00', '2027-01-03T00:00'),
+    ('0 0 13 * 5', '2026-12-28T00:00', '2027-01-01T00:00'),
+    ('0 0 */2 * 1', '2026-12-28T00:00', '2027-01-11T00:00'),
+    ('0 0 29 2 *', '2096-02-29T00:00', '2104-02-29T00:00'),
+])
+def test_cron_matches_are_utc_and_strictly_later(expression, after, expected):
+    assert cron.timestamp(cron.parse(expression).following(moment(after))) == expected + 'Z'
+
+
+@pytest.mark.parametrize('expression', [
+    '', '* * * *', '* * * * * *', '@daily', '60 * * * *', '* 24 * * *', '* * 0 * *', '* * 32 * *', '* * * 0 *', '* * * 13 *',
+    '* * * * 8', '* * * JAN *', '* * * * MON', '*/0 * * * *', '*/60 * * * *', '5/10 * * * *', '20-10 * * * *', '1,,2 * * * *',
+    ', * * * *', '-1 * * * *', '1- * * * *', '+1 * * * *', '1.5 * * * *', '٣ * * * *', '? * * * *', '* * L * *', '001 * * * *',
+    '0,' * 200 + '0 * * * *', None, 5, ['*'] * 5])
+def test_unsupported_cron_expressions_are_refused(expression):
+    with pytest.raises(ValueError, match='cron'):
+        cron.parse(expression)
+
+
+def test_calendars_without_a_match_end_in_bounded_work(store, monkeypatch):
+    examined = []
+    matches = cron.Cron._on
+    monkeypatch.setattr(cron.Cron, '_on', lambda self, day: examined.append(day) or matches(self, day))
+    for expression in ('0 0 31 2 *', '0 0 30 2 *', '0 0 31 4,6,9,11 *', '0 0 31 2 */2'):
+        examined.clear()
+        with pytest.raises(ValueError, match='no date'):
+            store.add_cron('heron', 'never', expression, 'tick')
+        assert 0 < len(examined) < 5000
+    assert store.crons('heron') == [] and store.catalog()[0]['alarm'] is None
+    rare = cron.parse('0 0 29 2 */6')
+    due = moment('2072-01-01T00:00')
+    for occurrence in range(40):
+        examined.clear()
+        following = rare.following(due)
+        assert len(examined) <= 41 * 29 and 0 < following - due < 40.1 * 366 * 86400
+        due = following
+
+
+def make_due(store, bot, name, due):
+    store.db.execute('UPDATE alarms SET due=? WHERE bot=? AND event_id=(SELECT rule FROM crons WHERE bot=? AND name=?)',
+                     (due, bot, bot, name))
+
+
+def answer(store, bot, route):
+    event = store.pending(bot)
+    store.record_import(bot, event['seq'], f'run-{bot}-{event["seq"]}')
+    assert store.send_once(bot, event['seq'], route, 'ok', run_id=f'run-{bot}-{event["seq"]}', status='success').status == 'accepted'
+
+
+def test_cron_validation_repeat_and_limit(store):
+    for name, text in (('Bad name', 'tick'), ('', 'tick'), (None, 'tick'), ('daily', ' '), ('daily', None)):
+        with pytest.raises(ValueError, match='bad cron'):
+            store.add_cron('heron', name, '* * * * *', text)
+    with pytest.raises(ValueError, match='unknown bot'):
+        store.add_cron('crane', 'daily', '* * * * *', 'tick')
+    added = store.add_cron('heron', 'daily', ' 0  9 * * * ', 'brief')
+    revision = store.db.execute('SELECT alarm_rev FROM bots').fetchone()[0]
+    assert added.keys() == {'name', 'expression', 'text', 'next'} and added['expression'] == '0 9 * * *'
+    assert store.add_cron('heron', 'daily', '0 9 * * *', 'brief') == added and store.crons('heron') == [added]
+    assert store.db.execute('SELECT alarm_rev FROM bots').fetchone()[0] == revision == 1
+    for expression, text in (('0 8 * * *', 'brief'), ('0 9 * * *', 'other')):
+        with pytest.raises(ValueError, match='in use'):
+            store.add_cron('heron', 'daily', expression, text)
+    for number in range(MAX_CRONS - 1):
+        store.add_cron('heron', f'rule-{number}', '0 9 * * *', 'brief')
+    with pytest.raises(ValueError, match='at most'):
+        store.add_cron('heron', 'extra', '0 9 * * *', 'brief')
+    assert store.add_cron('heron', 'daily', '0 9 * * *', 'brief') == added
+
+
+def test_missed_cron_occurrences_become_one_message_across_restarts(tmp_path):
+    first = Control(tmp_path)
+    try:
+        first.register('heron', 'room')
+        first.add_cron('heron', 'often', '* * * * *', 'tick')
+        first.add_cron('heron', 'daily', '0 9 * * *', 'brief')
+        first.schedule('heron', 'once', 60, 'reminder')
+        make_due(first, 'heron', 'often', 60)
+        make_due(first, 'heron', 'daily', 30)
+        first.db.execute('''CREATE TEMP TRIGGER fail_after_enqueue BEFORE UPDATE OF due ON alarms
+                            WHEN OLD.due = 60 BEGIN SELECT RAISE(ABORT, 'disk'); END''')
+        with pytest.raises(sqlite3.IntegrityError, match='disk'):
+            first.fire_due()
+        row, = first.catalog()
+        assert (row['tail'], row['alarm']) == (0, 30) and first.pending('heron') is None
+    finally:
+        first.close()
+
+    for restart in range(3):
+        reopened = Control(tmp_path)
+        try:
+            before = time.time()
+            reopened.fire_due()
+            assert reopened.catalog()[0]['tail'] == 3 and reopened.catalog()[0]['alarm'] > before
+            receipts = [reopened.receipt('heron', seq) for seq in (1, 2, 3)]
+            assert [(receipt['source'], receipt['text']) for receipt in receipts] == [
+                ('cron', 'brief'), ('alarm', 'reminder'), ('cron', 'tick')]
+            assert [receipt['event_id'].partition(':')[2] for receipt in receipts] == ['30', '', '60']
+            assert [rule['name'] for rule in reopened.crons('heron')] == ['daily', 'often']
+        finally:
+            reopened.close()
+
+
+def test_a_cron_has_one_unanswered_message(store):
+    store.add_cron('heron', 'often', '* * * * *', 'tick')
+    for due in (60, 120, 180):
+        make_due(store, 'heron', 'often', due)
+        store.fire_due()
+        assert store.catalog()[0]['tail'] == 1 and store.catalog()[0]['alarm'] > 180
+    answer(store, 'heron', 'room')
+    make_due(store, 'heron', 'often', 240)
+    store.fire_due()
+    assert store.catalog()[0]['tail'] == 2
+    assert store.receipt('heron', 2)['event_id'].endswith(':240')
+
+
+def test_cancelled_crons_stop_and_never_share_ids(store):
+    store.schedule('heron', 'daily', time.time() + 3600, 'one-shot')
+    events = []
+    for registration in range(2):
+        store.add_cron('heron', 'daily', '0 9 * * *', 'brief')
+        make_due(store, 'heron', 'daily', 60)
+        store.fire_due()
+        events.append(store.pending('heron')['event_id'])
+        store.cancel_cron('heron', 'daily')
+        assert store.pending('heron')['text'] == 'brief'
+        answer(store, 'heron', 'room')
+        with pytest.raises(ValueError, match='unknown cron'):
+            store.cancel_cron('heron', 'daily')
+    assert len(set(events)) == 2 and store.crons('heron') == []
+    assert [row['event_id'] for row in store.db.execute('SELECT event_id FROM alarms')] == ['daily']
+    store.add_cron('heron', 'daily', '0 9 * * *', 'brief')
+    rule = store.db.execute('SELECT rule FROM crons').fetchone()[0]
+    store.schedule('heron', f'{rule}:60', 0, 'one-shot')
+    make_due(store, 'heron', 'daily', 60)
+    store.fire_due()
+    assert [(store.receipt('heron', seq)['source'], store.receipt('heron', seq)['event_id']) for seq in (3, 4)] == [
+        ('alarm', f'{rule}:60'), ('cron', f'{rule}:60')]
+
+
+@pytest.mark.parametrize('change', ['add', 'repeat', 'cancel', 'fire', 'skip', 'due'])
+def test_a_cron_change_invalidates_a_planned_snapshot(store, change):
+    store.confirm_generation('heron', store.issue_generation('heron'))
+    store.add_cron('heron', 'daily', '0 9 * * *', 'brief')
+    plan = store.plan_snapshot('heron', 'bucket', None)
+    if change == 'add':
+        store.add_cron('heron', 'other', '0 9 * * *', 'brief')
+    elif change == 'repeat':
+        store.add_cron('heron', 'daily', '0 9 * * *', 'brief')
+    elif change == 'cancel':
+        store.cancel_cron('heron', 'daily')
+    else:
+        make_due(store, 'heron', 'daily', 60)
+        assert store.plan_snapshot('heron', 'bucket', None) is None
+        if change != 'due':
+            store.fire_due()
+            if change == 'skip':
+                make_due(store, 'heron', 'daily', 120)
+                store.fire_due()
+            answer(store, 'heron', 'room')
+            assert store.plan_snapshot('heron', 'bucket', None)['alarm_rev'] == plan['alarm_rev'] + (2 if change == 'skip' else 1)
+    assert store.record_snapshot('heron', plan, {'epoch': 1}) == (change == 'repeat')
+
+
+def test_deleted_crons_do_not_come_back(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    store.register('crane', 'other')
+    store.add_cron('crane', 'daily', '0 9 * * *', 'kept')
+    store.add_cron('heron', 'daily', '0 9 * * *', 'sycamore-' + 'x' * 5000)
+    make_due(store, 'heron', 'daily', 60)
+    store.begin_delete('heron')
+    store.fire_due()
+    assert store.pending('heron') is None and store.crons('heron') == []
+    with pytest.raises(ValueError, match='unknown bot'):
+        store.add_cron('heron', 'late', '0 9 * * *', 'tick')
+    store.close()
+    store = Control(tmp_path)
+    store.finish_delete('heron')
+    assert not any(b'sycamore' in path.read_bytes() for path in tmp_path.iterdir())
+    store.register('heron', 'room')
+    store.fire_due()
+    row = next(row for row in store.catalog() if row['bot'] == 'heron')
+    assert (row['tail'], row['alarm']) == (0, None) and store.crons('heron') == []
+    assert [rule['text'] for rule in store.crons('crane')] == ['kept']
+    store.close()
+
+
 def test_original_route_only_and_unknown(store):
     store.accept('room', 'a', 'msg')
     store.record_import('heron', 1, 'run-a')
     outcome = {'run_id': 'run-a', 'status': 'success'}
+    for invalid in (['text'], {}, 42, None, '  '):
+        assert store.send_once('heron', 1, 'room', invalid, **outcome).status == 'rejected_before_send'
     assert store.send_once('heron', 1, 'wrong', 'OK', **outcome).status == 'rejected_before_send'
     store.db.execute('PRAGMA query_only=ON')
     assert store.send_once('heron', 1, 'room', 'OK', **outcome).status == 'unknown'
@@ -109,6 +429,40 @@ def test_no_speculative_retry(store, status, reason):
     if status != 'success':
         assert store.send_once('heron', 1, 'room', 'OK', run_id='run-a', status=status).status == 'rejected_before_send'
     assert store.pending('heron')['attempt'] == 1 and store.catalog()[0]['ack'] == 0
+
+
+@pytest.mark.parametrize('interrupted', [False, True])
+def test_shutdown_before_import_binds_only_an_already_interrupted_admission(store, interrupted):
+    store.accept('room', 'a', 'first')
+    with pytest.raises(ValueError):
+        store.confirm_shutdown_run('heron', 1, 1, None)
+    store.prepare_admission('heron', 1, 1)
+    store.confirm_shutdown_run('heron', 1, 1, None)
+    store.record_import('heron', 1, 'original', interrupted=interrupted)
+    store.record_import('heron', 1, 'original', interrupted=True)
+    if interrupted:
+        store.retry_orphan('heron', 1, 1, 'original', 'interrupted', None)
+        assert store.pending('heron')['attempt'] == 2
+    else:
+        with pytest.raises(RuntimeError, match='holding'):
+            store.retry_orphan('heron', 1, 1, 'original', 'interrupted', None)
+
+
+def test_shutdown_retry_requires_confirmed_stop_and_exact_attempt(store):
+    store.accept('room', 'a', 'first')
+    store.record_import('heron', 1, 'original')
+    store.begin_boot('heron')
+    with pytest.raises(ValueError):
+        store.confirm_shutdown_run('heron', 1, 1, 'original')
+    store.end_boot('heron')
+    store.confirm_shutdown_run('heron', 1, 1, 'original')
+    for attempt, run_id, reason in [(2, 'original', None), (1, 'different', None), (1, 'original', 'cancelled')]:
+        with pytest.raises(RuntimeError, match='holding'):
+            store.retry_orphan('heron', 1, attempt, run_id, 'interrupted', reason)
+    store.retry_orphan('heron', 1, 1, 'original', 'interrupted', None)
+    store.record_import('heron', 1, 'replacement', 2)
+    with pytest.raises(RuntimeError, match='holding'):
+        store.retry_orphan('heron', 1, 2, 'replacement', 'interrupted', None)
 
 
 def test_orphan_rotation_and_stale_results(tmp_path):
@@ -178,9 +532,239 @@ def test_legacy_pre_import_preserves_key(tmp_path):
     store.close()
 
 
+@pytest.mark.parametrize(('name', 'instructions'), [
+    (' ', ''), ('a' * 65, ''), ('a\nb', ''), ('a', 'x' * 1501), ('a', 'bad\x00value'),
+])
+def test_invalid_profile_leaves_no_registration(store, name, instructions):
+    with pytest.raises(ValueError):
+        store.register('new', 'another', name, instructions)
+    store.register('new', 'another', 'a' * 64, 'x' * 1500)
+
+
+def test_policy_validation_and_legacy_profile_migration(tmp_path):
+    with sqlite3.connect(tmp_path / 'control.db') as database:
+        database.execute('CREATE TABLE profiles(bot TEXT PRIMARY KEY, display_name TEXT, instructions TEXT)')
+        database.execute("INSERT INTO profiles VALUES('heron', 'Old', 'Note')")
+    store = Control(tmp_path)
+    try:
+        store.register('heron', 'room')
+        old = store.catalog()[0]
+        assert old['display_name'] == 'Old' and old['instructions'] == 'Note' and old['policy'] is None
+        prefix = 'data:image/jpeg;base64,'
+        jpeg = b'\xff\xd8' + bytes(12284) + b'\xff\xd9'
+        avatar = prefix + base64.b64encode(jpeg).decode()
+        policy = {'avatar': avatar, 'model': 'default', 'skills': ['summarize'], 'tools': ['read_file']}
+        for invalid in ({'avatar': 'https://example.com'}, {'avatar': 'data:image/svg+xml;base64,/9j/2Q=='},
+                        {'avatar': prefix + '/9j!//9k='}, {'avatar': prefix + 'YWJj'},
+                        {'avatar': prefix + base64.b64encode(jpeg[:-2] + b'x\xff\xd9').decode()},
+                        {'model': 'other'}, {'skills': ['plan', 'plan']}, {'skills': ['other']},
+                        {'tools': ['read_file', 'read_file']}, {'tools': ['unknown']}, {'tools': 'bash'},
+                        {'tools': [[]]}, {'extra': True}, {'model': 'deerflow:'}, {'skills': ['skill:']},
+                        {'mcp': ['bash']}, {'mcp': ['mcp_one', 'mcp_one']}, {'mcp': 'mcp_one'}):
+            with pytest.raises(ValueError):
+                store.update('heron', 'room', 'New', 'New note', {**policy, **invalid})
+            assert store.catalog()[0] == old
+        store.update('heron', 'room', 'New', 'New note', policy)
+        assert store.catalog()[0]['policy'] == policy
+        store.update('heron', 'room', 'New', 'New note', {**policy, 'tools': []})
+        assert store.personas('heron') == [{'revision': 1, 'display_name': 'Old', 'instructions': 'Note'},
+                                          {'revision': 2, 'display_name': 'New', 'instructions': 'New note'}]
+        store.begin_delete('heron')
+        assert store.personas('heron') == []
+    finally:
+        store.close()
+
+
+def test_persona_pinned_before_import_survives_restart(tmp_path):
+    policy = {'avatar': 'bot', 'model': 'fixture', 'skills': [], 'tools': []}
+    first = Control(tmp_path)
+    first.register('heron', 'room', 'Assistant', 'First', policy)
+    first.accept('room', '1', 'hello')
+    first.prepare_admission('heron', 1, 1)
+    first.update('heron', 'room', 'Assistant', 'Second', policy, blocked=True)
+    first.close()
+    second = Control(tmp_path)
+    try:
+        with pytest.raises(ValueError, match='persona changed'):
+            second.prepare_admission('heron', 1, 1)
+        second.record_import('heron', 1, 'original')
+        assert second.receipt('heron', 1)['run_personas'][0]['revision'] == 1
+        second.operator_retry('heron', 'room')
+        second.prepare_admission('heron', 1, 2)
+        second.record_import('heron', 1, 'replacement', 2)
+        assert second.receipt('heron', 1)['run_personas'][1]['revision'] == 2
+    finally:
+        second.close()
+
+
+def test_run_persona_links_survive_retry_until_delete(store):
+    policy = {'avatar': 'bot', 'model': 'fixture', 'skills': [], 'tools': []}
+    store.update('heron', 'room', 'Assistant', 'First', policy)
+    store.accept('room', '1', 'hello')
+    store.record_import('heron', 1, 'original')
+    store.update('heron', 'room', 'Assistant', 'Second', policy, blocked=True)
+    store.record_import('heron', 1, 'original')
+    store.operator_retry('heron', 'room')
+    store.record_import('heron', 1, 'replacement', 2)
+    assert store.receipt('heron', 1)['run_personas'] == [
+        {'attempt': 1, 'run_id': 'original', 'revision': 1},
+        {'attempt': 2, 'run_id': 'replacement', 'revision': 2},
+    ]
+    store.begin_delete('heron')
+    assert not store.receipt('heron', 1)['run_personas']
+
+
+def test_volume_generation_rejects_stale_boot_rollback_and_reuse(store, tmp_path):
+    from unit.launch import advance
+
+    first = store.issue_generation('heron')
+    assert advance(tmp_path, first) == first
+    with pytest.raises(RuntimeError, match='replayed'):
+        advance(tmp_path, first)
+    second = store.issue_generation('heron')
+    with pytest.raises(RuntimeError, match='stale'):
+        store.confirm_generation('heron', first)
+    advance(tmp_path, second)
+    store.confirm_generation('heron', second)
+    third = store.issue_generation('heron')
+    with pytest.raises(RuntimeError, match='wrong volume'):
+        advance(tmp_path, {**third, 'unit': 'other'})
+    (tmp_path / '.generation').unlink()
+    with pytest.raises(RuntimeError, match='rolled back'):
+        advance(tmp_path, third)
+    store.begin_delete('heron')
+    with pytest.raises(ValueError):
+        store.issue_generation('heron')
+    store.finish_delete('heron')
+    store.register('heron', 'new')
+    assert store.issue_generation('heron')['unit'] != first['unit']
+
+
+@pytest.mark.parametrize('backend', [ProcessRuntime, DockerRuntime, CellRuntime])
+def test_only_a_unit_without_a_confirmed_boot_gets_a_new_root(store, tmp_path, backend):
+    unit = backend(tmp_path / 'units/heron')
+    unit.generations = store
+    marker, database = unit.root / '.generation', unit.root / 'db/deerflow.db'
+
+    def refused(message='the unit is lost'):
+        before, ledger = sorted(unit.root.parent.rglob('*')), store.generation('heron')
+        with pytest.raises(RuntimeError, match=message):
+            unit.provision()
+        assert sorted(unit.root.parent.rglob('*')) == before and store.generation('heron') == ledger
+
+    unit.provision()
+    first = store.issue_generation('heron')
+    shutil.rmtree(unit.root)
+    unit.provision()
+    assert (unit.root / 'db').is_dir()
+    store.confirm_generation('heron', first)
+    refused()
+    marker.write_text(json.dumps(first))
+    refused('db/deerflow.db in .* is missing, empty')
+    database.touch()
+    refused('db/deerflow.db in .* is missing, empty')
+    database.unlink()
+    database.symlink_to(tmp_path / 'control.db')
+    refused('not a regular file')
+    database.unlink()
+    database.parent.rmdir()
+    refused('db/deerflow.db in .* is missing, empty')
+    database.parent.mkdir()
+    database.write_text('data')
+    unit.provision()
+    shutil.rmtree(unit.root)
+    refused()
+    unit.root.write_text('a file')
+    refused()
+    unit.root.unlink()
+    unit._booted_before = lambda: True
+    unit.provision()
+    assert not unit.root.exists()
+    assert store.issue_generation('heron')['issued'] == 2
+
+
+def test_the_host_accepts_the_markers_of_its_ledger_and_refuses_others_before_an_epoch(store, tmp_path):
+    from unit.launch import advance
+
+    unit = ProcessRuntime(tmp_path / 'units/heron')
+    unit.generations = store
+    marker = unit.root / '.generation'
+
+    def refused(content, message):
+        marker.write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
+        before, ledger = sorted(unit.root.parent.rglob('*')), store.generation('heron')
+        with pytest.raises(RuntimeError, match=f'does not match control.db: .*{message}.*No boot was tried'):
+            unit.provision()
+        assert sorted(unit.root.parent.rglob('*')) == before and store.generation('heron') == ledger
+
+    unit.root.mkdir(parents=True)
+    refused({'unit': 'a' * 32, 'issued': 1}, 'another registration')
+    marker.unlink()
+    unit.provision()
+    (unit.root / 'db/deerflow.db').write_text('data')
+    first = store.issue_generation('heron')
+    unit.provision()
+    advance(unit.root, first)
+    unit.provision()
+    second = store.issue_generation('heron')
+    unit.provision()
+    advance(unit.root, second)
+    unit.provision()
+    store.confirm_generation('heron', second)
+    unit.provision()
+    registered = second['unit']
+    marker.write_text(json.dumps({'unit': registered, 'issued': 2}))
+    unit.provision()
+    third = store.issue_generation('heron')
+    for epoch in (2, 3):
+        marker.write_text(json.dumps({'unit': registered, 'issued': epoch}))
+        unit.provision()
+    refused({'unit': registered, 'issued': 1}, 'is at epoch 1, but the ledger confirmed 2 and issued 3')
+    refused({'unit': registered, 'issued': 4}, 'is at epoch 4')
+    refused({'unit': 'a' * 32, 'issued': 2}, 'another registration')
+    for content in (b'', b'{', b'\xff', b'[' * 512, b' ' * 512 + b'{}', [], {}, {'unit': registered}, {'issued': 2},
+                    {'unit': registered, 'issued': '2'}, {'unit': registered, 'issued': 2.0}, {'unit': registered, 'issued': True},
+                    {'unit': [registered], 'issued': 2}):
+        refused(content, 'not valid')
+    marker.unlink()
+    for plant in (lambda: marker.symlink_to(tmp_path / 'elsewhere'), marker.mkdir, lambda: os.mkfifo(marker)):
+        plant()
+        with pytest.raises(RuntimeError, match='not valid'):
+            unit.provision()
+        if marker.is_dir():
+            marker.rmdir()
+        else:
+            marker.unlink()
+    assert store.generation('heron') == third
+
+
+def test_profile_edits_require_matching_route_and_quiescent_bot(store):
+    policy = {'avatar': 'fox', 'model': 'fixture', 'skills': [], 'tools': []}
+    update = ('heron', 'room', 'New', '', policy)
+    store.begin_boot('heron')
+    with pytest.raises(ValueError):
+        store.update(*update)
+    store.end_boot('heron')
+    store.accept('room', '1', 'pending')
+    with pytest.raises(ValueError):
+        store.update(*update)
+    store.begin_delete('heron', 'room')
+    store.finish_delete('heron')
+    store.register('heron', 'new-room')
+    with pytest.raises(ValueError):
+        store.begin_delete('heron', 'room')
+    with pytest.raises(ValueError):
+        store.update(*update)
+    store.update('heron', 'new-room', 'New', '', policy)
+    store.begin_delete('heron', 'new-room')
+    with pytest.raises(ValueError):
+        store.update('heron', 'new-room', 'New', '', policy)
+    assert store.catalog()[0]['policy'] is None
+
+
 def test_delete_fences_then_forgets(tmp_path):
     store = Control(tmp_path)
-    store.register('heron', 'room')
+    store.register('heron', 'room', 'Private name', 'Private instructions')
     store.register('crane', 'other')
     secret = 'sycamore-' + 'x' * 5000
     store.accept('room', 'a', secret)
@@ -191,6 +775,7 @@ def test_delete_fences_then_forgets(tmp_path):
         store.finish_delete('heron')
     store.begin_delete('heron')
     store.begin_delete('heron')  # an operator retry
+    assert not store.catalog()[0]['instructions']
     store.fire_due()
     assert store.pending('heron') is None and store.catalog()[0]['tail'] == 1
     with pytest.raises(ValueError, match='unknown route'):
@@ -204,6 +789,7 @@ def test_delete_fences_then_forgets(tmp_path):
     store.finish_delete('heron')
     assert [row['bot'] for row in store.catalog()] == ['crane'] and store.receipt('crane', 1)['text'] == 'kept'
     assert not any(b'sycamore' in path.read_bytes() for path in tmp_path.iterdir())
+    assert not any(b'Private instructions' in path.read_bytes() for path in tmp_path.iterdir())
     store.register('heron', 'room')
     assert store.accept('room', 'a', 'new')['seq'] == 1
     store.close()
