@@ -20,6 +20,7 @@ tools:
 plugins:
   - name: bot-unit
     use: bot:install
+    table_prefix: bot_unit_
     required: true
 extensions:
   middlewares:

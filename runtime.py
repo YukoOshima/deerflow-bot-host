@@ -28,6 +28,7 @@ SOURCE = ROOT / os.environ.get('DEERFLOW_RUNTIME', '.runtime') / 'backend'
 HOST_FILES = ('.login', '.log', '.lock')
 LEVEL = re.compile('[a-z0-9/-]{1,32}', re.ASCII)
 MAX_MARKER = 512
+MAX_ITEMS_ANSWER = 256 * 1024
 
 
 class BotSandboxRuntime(Protocol):
@@ -377,6 +378,31 @@ class ProcessRuntime:
                 return response.json()['outcome']
         except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError) as error:
             return f'failed: {type(error).__name__}'
+
+    def items(self, change=None, limit=30, read_timeout=10):
+        """List the Items of the running unit, or send one change. A refusal of the unit comes back as `error` and `status`.
+
+        The answer is bounded in size and in total time: a unit that only trickles one is ended at `limit`. Text that
+        the operator command could not print counts as unusable.
+        """
+        with self._limit(limit), self.client.stream('GET' if change is None else 'POST', '/api/bot-unit/items', json=change,
+                                                    headers=self.headers, timeout=read_timeout) as response:
+            body = bytearray()
+            for chunk in response.iter_bytes(4096):
+                body += chunk
+                if len(body) > MAX_ITEMS_ANSWER:
+                    raise ValueError('the answer of the unit is too long')
+        try:
+            answer = json.loads(body)
+            json.dumps(answer, ensure_ascii=False).encode()
+        except (ValueError, RecursionError):
+            answer = None
+        if response.is_success and isinstance(answer, list if change is None else dict):
+            return answer
+        refused = response.is_client_error or response.status_code == 503
+        if refused and isinstance(answer, dict) and isinstance(answer.get('detail'), str):
+            return {'error': answer['detail'][:500], 'status': response.status_code}
+        raise ValueError(f'the unit answered {response.status_code} without a usable body')
 
     def status(self):
         if not self.child:

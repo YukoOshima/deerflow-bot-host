@@ -280,6 +280,49 @@ def test_no_ingress_wakes_a_bot_of_an_unverified_owner(service, classic):
     assert worker.runtime.boots == 1 and worker.held is None
 
 
+def test_no_item_request_reaches_a_unit_of_an_unverified_owner(service, classic, monkeypatch):
+    monkeypatch.setattr(owner, 'INTERVAL', 60)
+    seen, worker = [], service.pumps['heron']
+    monkeypatch.setattr(FakeUnit, 'items', lambda unit, change=None: seen.append(change) or [], raising=False)
+
+    def ask():
+        return service.answer_items(*service.item_request(['items', 'heron']))
+
+    classic.disabled.add(ALICE)
+    with pytest.raises(PermissionError, match='owner not verified'):
+        ask()
+    with pytest.raises(PermissionError, match='owner not verified'):
+        worker.ask_items().result(5)
+    assert worker.runtime.boots == 0 and seen == [] and worker.is_alive() and worker.phase == 'stopped'
+    classic.disabled.clear()
+    assert ask() == [] and seen == [None] and worker.runtime.boots == 1 and worker.phase == 'idle'
+    classic.disabled.add(ALICE)
+    with pytest.raises(PermissionError, match='owner not verified'):
+        ask()
+    assert seen == [None] and service.store.catalog()[0]['tail'] == 0
+    with pytest.raises(ValueError, match='not a desk command'):
+        service.as_desk(ALICE, ['items', 'heron'])
+
+
+@pytest.mark.parametrize('moment', ['boot', 'request'])
+def test_a_revocation_ends_an_item_request(service, classic, monkeypatch, moment):
+    entered, worker = threading.Event(), service.pumps['heron']
+
+    def held(unit, change=None):
+        entered.set()
+        assert worker.revoked.wait(5)
+        raise httpx.RemoteProtocolError('killed')
+
+    monkeypatch.setattr(FakeUnit, 'resume' if moment == 'boot' else 'items', held, raising=False)
+    future = worker.ask_items()
+    assert entered.wait(5)
+    classic.disabled.add(ALICE)
+    error = future.exception(5)
+    assert isinstance(error, PermissionError) if moment == 'boot' else 'outcome is unknown' in str(error)
+    until(lambda: worker.phase == 'stopped' and not worker.revoked.is_set(), timeout=5)
+    assert worker.is_alive() and not worker.error and not worker.runtime.running
+
+
 @pytest.mark.parametrize(('fault', 'reason'), [
     ('hang', CHECK_FAILED + '(deadline|ReadTimeout)'), (503, CHECK_FAILED + '503'), ('auth-disabled', NO_AUTHENTICATION)])
 def test_restart_with_pending_mail_stays_asleep_until_the_owner_is_verified(tmp_path, classic, fault, reason):
@@ -549,6 +592,25 @@ def test_im_contract_binds_one_registration_and_one_live_owner(service, classic)
         with pytest.raises(ValueError, match='unknown binding'):
             service.ingress(command)
     assert service.ingress(['im-binding', 'heron', 'chat'])['registration_id'] != address[2]
+
+
+def test_a_worker_receipt_needs_the_live_owner_of_its_own_bot(service, classic):
+    service.execute('register-for', BOB, 'crane', 'other')
+    address = ['heron', 'chat', service.store.registration_id('heron')]
+    receipt = 'c' * 32, 'completed', 'built'
+    classic.disabled.update((ALICE, BOB))
+    for wrong in (['crane', 'other', address[2]], ['heron', 'chat', service.store.registration_id('crane')]):
+        with pytest.raises(ValueError, match='unknown binding'):
+            service.ingress(['worker-receipt', *wrong, *receipt])
+    with pytest.raises(PermissionError, match='owner not verified'):
+        service.ingress(['worker-receipt', *address, *receipt])
+    assert [row['tail'] for row in service.store.catalog()] == [0, 0] and service.pumps['heron'].runtime.boots == 0
+    classic.disabled.clear()
+    assert service.ingress(['worker-receipt', *address, *receipt]) == {'bot': 'heron', 'seq': 1}
+    assert reply(service, 1) == 'ok' and service.store.receipt('heron', 1)['source'] == 'worker'
+    for account in (ALICE, BOB):
+        with pytest.raises(ValueError, match='not a desk command'):
+            service.as_desk(account, ['worker-receipt', *address, *receipt])
 
 
 def test_a_hung_gateway_does_not_stall_other_host_commands(classic, monkeypatch):

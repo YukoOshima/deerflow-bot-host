@@ -3,7 +3,9 @@ import hashlib
 import hmac
 import http.client
 import json
+import os
 import re
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -21,6 +23,7 @@ from fixtures import until
 from host import Handler, Host
 from host import Server as HostServer
 from im_core import HostError, ask
+from test_host import Answers, FakeUnit
 from test_im_core import state
 from test_im_host import Idle
 
@@ -400,6 +403,147 @@ def test_an_event_without_a_verified_owner_ends_no_wait(hook):
     hook.service.owners = None
     assert hook.tail() == 0 and len(hook.service.store.waits('heron')) == 1
     assert post(hook.adapter, hook.rule, encoded()) == (202, {'seq': 1}) and len(endings(hook)) == 1
+
+
+ITEM = 'c' * 32
+
+
+def worker_rule(hook, item=ITEM, bot='heron', route='chat', secret_file=None):
+    return webhook.bind(hook.state, bot, route, str(secret_file or hook.secret_file), item)['rule']
+
+
+def report(outcome='completed', text='built', item=ITEM, **extra):
+    return json.dumps({'item': item, 'outcome': outcome, 'text': text, **extra}).encode()
+
+
+def test_a_worker_reports_the_end_of_its_item_once(hook, tmp_path):
+    other = 'o' * 40
+    (tmp_path / 'other').write_text(other)
+    (tmp_path / 'other').chmod(0o600)
+    rule, second = worker_rule(hook), worker_rule(hook, secret_file=tmp_path / 'other')
+    assert post(hook.adapter, hook.rule, encoded()) == (202, {'seq': 1})
+    assert post(hook.adapter, rule, report()) == (202, {'seq': 2})
+    assert post(hook.adapter, rule, report(), shift=-60) == post(hook.adapter, second, report(), secret=other) == (202, {'seq': 2})
+    for sender, secret in ((rule, SECRET), (second, other)):
+        for changed in (report('failed'), report(text='built twice')):
+            assert post(hook.adapter, sender, changed, secret=secret) == (409, {'error': 'this Item already has another receipt'})
+    receipt = hook.service.store.receipt('heron', 2)
+    assert (receipt['source'], receipt['event_id']) == ('worker', ITEM) and hook.tail() == 2
+    assert json.loads(receipt['text']) == {'worker_receipt': {'item': ITEM, 'outcome': 'completed', 'text': 'built'}}
+
+
+def test_a_rule_takes_either_events_or_the_receipt_of_one_item(hook):
+    rule = worker_rule(hook)
+    assert post(hook.adapter, rule, encoded())[0] == 400 and post(hook.adapter, hook.rule, report())[0] == 400
+    assert post(hook.adapter, rule, report(item='d' * 32)) == (400, {'error': 'this rule belongs to another Item'})
+    with pytest.raises(HostError, match='no such webhook rule'):
+        wait_for(hook, rule=rule)
+    wait_for(hook)
+    namesake = worker_rule(hook, hook.rule)
+    assert hook.tail() == 0 and post(hook.adapter, namesake, report(item=hook.rule)) == (202, {'seq': 1})
+    assert endings(hook) == [] and len(hook.service.store.waits('heron')) == 1
+    for item in ('heron', ITEM.upper(), ''):
+        with pytest.raises(ValueError, match='Item id'):
+            worker_rule(hook, item)
+    webhook.main(['--root', str(hook.state), 'bind', 'heron', 'chat', '--secret-file', str(hook.secret_file), '--item', 'd' * 32])
+    assert sorted(listed.get('item', '') for listed in webhook.describe(hook.state)) == sorted(['', ITEM, 'd' * 32, hook.rule])
+
+
+@pytest.mark.parametrize('body', [
+    b'[]', b'[["item","x"],["outcome","completed"],["text","built"]]', b'[' * 5000, b'{"outcome":"completed","text":"built"}', report(bot='crane'),
+    report(revision=1), report(outcome=True), report(outcome=1), report(outcome=None), report(text=True), report(text=['built']), report(item=True),
+    report()[:-1] + b',"outcome":"failed"}',
+])
+def test_a_malformed_receipt_does_not_reach_the_host(hook, monkeypatch, body):
+    rule = worker_rule(hook)
+    monkeypatch.setattr(webhook, 'ask', Mock(side_effect=AssertionError))
+    assert post(hook.adapter, rule, body) == (400, {'error': 'expected a JSON object with an item, an outcome and a text'})
+
+
+def test_the_host_refuses_bad_values_of_a_receipt_and_takes_the_longest_text(hook):
+    rule = worker_rule(hook)
+    for body in (report('done'), report(text=' '), report(text='nul\0'), report(text='\ud800'), report(text='x' * 4001)):
+        status, answer = post(hook.adapter, rule, body)
+        assert status == 400 and re.match('outcome|text', answer['error'])
+    assert hook.tail() == 0
+    assert post(hook.adapter, rule, report(text='😀' * 4000)) == (202, {'seq': 1})
+
+
+def test_a_receipt_reaches_only_the_bot_of_its_rule(hook):
+    ask(hook.state / 'control.sock', ['register', 'crane', 'other'])
+    rule, foreign = worker_rule(hook), worker_rule(hook, bot='crane', route='other')
+    body = report()
+    assert exchange(hook.adapter, f'/webhooks/{foreign}', body, signed(rule, body))[0] == 401
+    replace_bot(hook.service)
+    assert post(hook.adapter, rule, body) == (410, {'error': 'the Bot was deleted'})
+    tails = {row['bot']: row['tail'] for row in hook.service.store.catalog()}
+    assert tails == {'heron': 0, 'crane': 0}
+    assert post(hook.adapter, foreign, body) == post(hook.adapter, worker_rule(hook), report('failed')) == (202, {'seq': 1})
+
+
+def test_a_replacement_between_the_checks_and_the_commit_gets_no_receipt(hook, monkeypatch):
+    pinned = hook.service.store.registration_id('heron')
+    monkeypatch.setattr(hook.service, 'require_owner', lambda bot: replace_bot(hook.service))
+    with pytest.raises(HostError, match='unknown binding'):
+        ask(hook.state / 'control.sock', ['worker-receipt', 'heron', 'chat', pinned, ITEM, 'completed', 'built'])
+    assert hook.tail() == 0
+
+
+def test_a_receipt_leaves_no_secret_and_grants_nothing(hook, capsys):
+    rule = worker_rule(hook)
+    hook.service.owners = Mock(check=lambda account: 'the Gateway answered 401')
+    assert post(hook.adapter, rule, report())[0] == 503 and hook.tail() == 0
+    hook.service.owners = None
+    assert post(hook.adapter, rule, report(text='private-text'))[0] == 202
+    output = ''.join(capsys.readouterr())
+    assert f'rule {rule}: 202' in output
+    for private in (SECRET, 'private-text', 'sha256=', ITEM):
+        assert private not in output
+    for path in hook.state.rglob('*'):
+        assert not path.is_file() or SECRET.encode() not in path.read_bytes(), path
+    for table in ('grants', 'intents', 'owners', 'alarms', 'crons', 'waits'):
+        assert hook.service.store.db.execute(f'SELECT count(*) FROM {table}').fetchone()[0] == 0
+
+
+def test_a_receipt_that_a_killed_host_accepted_is_delivered_once(state, adapter, secret_file):
+    """The first Host never delivers, so SIGKILL surely falls between the 202 and the delivery."""
+    program = '''
+import sys
+from pathlib import Path
+from host import Handler, Host, Server
+from test_im_host import Idle
+root = Path(sys.argv[1])
+with Server(str(root / 'control.sock'), Handler) as server:
+    server.host = Host(root, pump=Idle)
+    print('ready', flush=True)
+    server.serve_forever(.02)
+'''
+    environment = {name: value for name, value in os.environ.items() if not name.startswith('BOT_')}
+    with subprocess.Popen([sys.executable, '-c', program, state], cwd=Path(webhook.__file__).parent, env=environment,
+                          stdout=subprocess.PIPE, text=True) as first:
+        try:
+            assert first.stdout.readline() == 'ready\n'
+            ask(state / 'control.sock', ['register', 'heron', 'chat'])
+            rule = webhook.bind(state, 'heron', 'chat', str(secret_file), ITEM)['rule']
+            assert post(adapter, rule, report()) == (202, {'seq': 1})
+        finally:
+            first.kill()
+        assert first.wait(10) == -signal.SIGKILL
+    assert post(adapter, rule, report())[0] == 503
+    pinned = webhook.load(state / 'webhook', rule)['registration_id']
+    for boots in (1, 0):
+        later = Host(state, FakeUnit, idle=0, pump=Answers)
+        try:
+            until(lambda later=later: later.store.catalog()[0]['ack'] == 1)
+            assert later.ingress(['worker-receipt', 'heron', 'chat', pinned, ITEM, 'completed', 'built']) == {'bot': 'heron', 'seq': 1}
+            assert later.ingress(['worker-receipt', 'heron', 'chat', pinned, ITEM, 'failed', 'built']).keys() == {'conflict'}
+            assert later.ingress(['worker-receipt', 'heron', 'chat', pinned, 'd' * 32, 'done', 'built']).keys() == {'invalid'}
+            later.tick()
+            receipt = later.store.receipt('heron', 1)
+            assert (receipt['run_id'], receipt['attempt'], receipt['reply']) == ('run-heron-1', 1, 'ok')
+            assert later.store.catalog()[0]['tail'] == 1 and later.pumps['heron'].runtime.boots == boots
+        finally:
+            later.close()
 
 
 def test_the_example_sender_works_and_the_program_listens_on_loopback_only(hook, tmp_path):

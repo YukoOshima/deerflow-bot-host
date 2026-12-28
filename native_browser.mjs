@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
+import {createConnection} from 'node:net';
 import {join} from 'node:path';
 
 import {audit} from './native_browser_audit.mjs';
+import {isItemPath, itemsPanel, LOAD, REFUSED, RELOAD} from './native_browser_items.mjs';
 import {observe} from './native_browser_observe.mjs';
 
 const job = JSON.parse(readFileSync(0, 'utf8'));
@@ -14,7 +16,8 @@ const home = job.origin + '/workspace/bots';
 const scopes = {classic: []};
 const bots = {};
 const network = [];
-const recording = {calls: [], cache: [], storage: [], screens: []};
+const clicks = [];
+const recording = {calls: [], cache: [], storage: [], screens: [], clicks};
 const pageErrors = [];
 const failedRequests = [];
 const pageLoads = [];
@@ -30,7 +33,7 @@ const browser = await chromium.launch({headless: !job.headed});
 const context = await browser.newContext({locale: 'en-US', viewport: {width: 1440, height: 900}});
 context.setDefaultTimeout(15000);
 let calls = recording.calls;
-await context.exposeBinding('nativeBrowserCall', (source, entry) => { calls.push(entry); });
+await context.exposeBinding('nativeBrowserCall', (source, entry) => { calls.push({...entry, step}); });
 await context.addInitScript(observe);
 const page = await context.newPage();
 page.on('pageerror', error => pageErrors.push({at: Date.now() - began, step, message: error.message, url: page.url(), stack: error.stack?.slice(0, 1200)}));
@@ -217,6 +220,132 @@ async function open(target, thread) {
   switches.push({to: target, milliseconds: Date.now() - started});
 }
 
+const items = itemsPanel(page, clicks);
+const logOf = name => join(job.units, bots[name].bot + '.log');
+const itemCalls = () => network.filter(entry => job.desk && entry.url.startsWith(job.desk + '/') && isItemPath(entry.url)).length;
+const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+
+/** Ask the desk outside the page. The answer is not part of the recording, and `/bots` and `/history` wake nothing. */
+async function askDesk(path, body = {}) {
+  const response = await page.request.post(job.desk + path, {headers: {Origin: job.origin}, data: body});
+  assert.equal(response.status(), 200);
+  return response.json();
+}
+
+const phaseOf = async name => (await askDesk('/bots')).find(({bot}) => bot === bots[name].bot).phase;
+
+/** One command of the operator CLI, over the same control socket. */
+function operator(...command) {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(job.control, () => socket.write(JSON.stringify(command) + '\n'));
+    let answer = '';
+    socket.setEncoding('utf8').setTimeout(45000, () => socket.destroy(new Error('the host did not answer')));
+    socket.on('data', part => { answer += part; }).on('error', reject).on('end', () => resolve(JSON.parse(answer)));
+  });
+}
+
+function remember(name, ...changed) {
+  const known = new Map((bots[name].items ?? []).map(entry => [entry[0], entry]));
+  for (const {id, title, state, prompt, revision} of changed) {
+    known.set(id, [id, title, state, prompt, revision]);
+    if (!scopes[name].includes(id)) scopes[name].push(id);
+  }
+  bots[name].items = [...known.values()];
+}
+
+const stored = name => [...bots[name].items].sort();
+const listed = found => found.map(({id, title, state, prompt, revision}) => [id, title, state, prompt, revision]).sort();
+
+/** Open the panel of a Bot that never ran, wait through three polls of the page, and only then load. */
+async function firstItems(name) {
+  const asleep = {phase: await phaseOf(name), started: existsSync(logOf(name))};
+  assert.deepEqual(asleep, {phase: 'stopped', started: false});
+  const before = itemCalls();
+  await items.open();
+  for (let count = 0; count < 3; count += 1) await page.waitForResponse(response => response.url() === job.desk + '/bots');
+  const opened = {phase: await phaseOf(name), started: existsSync(logOf(name)), item_calls: itemCalls() - before};
+  assert.deepEqual(opened, {...asleep, item_calls: 0});
+  const {items: found, attempts} = await items.load(name);
+  const loaded = {phase: await phaseOf(name), started: existsSync(logOf(name)), attempts};
+  assert.ok(loaded.started && loaded.phase !== 'stopped' && !found.length, JSON.stringify(loaded));
+  remember(name, await items.create(name, name.toLowerCase() + '-item'));
+  return {opened, loaded};
+}
+
+/** Return to a Bot by clicks. Its panel must be closed, empty and silent until the drill loads it. */
+async function reopenItems(name) {
+  const before = itemCalls();
+  await items.open();
+  await pause(2500);
+  assert.equal(itemCalls(), before);
+  assert.equal(await items.rows(), 0);
+  const {items: found} = await items.load(name);
+  assert.deepEqual(listed(found), stored(name));
+  for (const [, title] of stored(name)) await items.row(title).waitFor();
+}
+
+async function itemsJourney(thread) {
+  const facts = phases.items;
+  await open('Alder', thread);
+  await reopenItems('Alder');
+  remember('Alder', await items.askOwner('Alder', 'alder-item', 'alder-question'));
+
+  const contested = await items.create('Alder', 'alder-contested');
+  const elsewhere = await operator('item', bots.Alder.bot, 'move', 'operator-1', contested.id, contested.revision, 'waiting');
+  assert.equal(elsewhere.revision, contested.revision + 1);
+  remember('Alder', elsewhere);
+  clicks.push({view: 'Alder', action: 'move'});
+  const reload = page.waitForResponse(response => response.url() === job.desk + '/items' && response.request().method() === 'POST');
+  const refusal = page.waitForResponse(response => response.url() === job.desk + '/item' && response.request().method() === 'POST');
+  await items.row('alder-contested').getByRole('button', {name: 'Start or resume', exact: true}).click();
+  const refused = await refusal;
+  const {revision: used} = JSON.parse(refused.request().postData());
+  clicks.push({view: 'Alder', action: 'items'});
+  const answer = await refused.json();
+  facts.stale_move = {revision_sent: used, revision_stored: elsewhere.revision, status: refused.status(), ...answer};
+  assert.ok(used === contested.revision && refused.status() === 409 && answer.error === 'refused' && answer.outcome === 'unchanged');
+  assert.deepEqual(listed((await (await reload).json()).items), stored('Alder'));
+  await items.region.getByText(REFUSED).waitFor();
+  await items.shows('alder-contested', 'Waiting');
+  const decided = await items.move('Alder', 'alder-contested', 'Start or resume');
+  assert.equal(decided.status, 200);
+  await items.shows('alder-contested', 'In progress');
+  remember('Alder', decided.item);
+  assert.equal(decided.item.revision, 3);
+
+  await load();
+  await reopenItems('Alder');
+  await items.shows('alder-item', 'Needs you', 'alder-question');
+  await items.shows('alder-contested', 'In progress');
+  facts.shown_after_page_reload = stored('Alder').map(([, title, state, , revision]) => [title, state, revision]);
+
+  const unit = join(job.units, bots.Alder.bot);
+  for (const name of ['release', 'waiting']) rmSync(join(unit, name), {force: true});
+  await tell('Alder', 'hold-alder-items');
+  await until(() => existsSync(join(unit, 'waiting')), 'the held Run of Alder');
+  clicks.push({view: 'Alder', action: 'items'});
+  const waiting = page.waitForRequest(request => request.url() === job.desk + '/items' && request.method() === 'POST');
+  await items.button(RELOAD).click();
+  const late = await waiting;
+  await items.region.getByRole('status').waitFor();
+  await open('Birch', thread);
+  await items.button('Items').waitFor();
+  const unanswered = await phaseOf('Alder');
+  writeFileSync(join(unit, 'release'), '');
+  await until(async () => (await askDesk('/history', {bot: bots.Alder.bot, route: bots.Alder.route})).at(-1).reply, 'the reply of Alder');
+  await pause(1500);
+  facts.switch_during_load = {phase_of_the_other_bot: unanswered, request: late.failure()?.errorText ?? 'answered'};
+  assert.ok(!(await main().textContent()).includes('alder-'));
+  await reopenItems('Birch');
+  assert.ok(!(await main().textContent()).includes('alder-'));
+  await open('Alder', thread);
+  await reopenItems('Alder');
+  await open('classic', thread);
+  assert.equal(await page.getByRole('button', {name: LOAD}).count(), 0);
+  await shown('Classic: classic-wait');
+  facts.finished = true;
+}
+
 async function returned(text) {
   const started = Date.now();
   const visible = await shown(text).then(() => true, () => false);
@@ -328,21 +457,23 @@ function named(list) {
 
 function judge(source, requests) {
   return audit({requests: [...requests, ...named(source.calls)], cache: named(source.cache), storage: named(source.storage),
-    screens: named(source.screens)}, {scopes, bots: Object.keys(bots), origin: job.origin, desk: job.desk ?? 'http://disabled.invalid'});
+    screens: named(source.screens), clicks: source.clicks}, {scopes, bots: Object.keys(bots), origin: job.origin, desk: job.desk ?? 'http://disabled.invalid'});
 }
 
-const INJECTED = ['bot-call-from-other-view', 'bot-data-to-classic', 'cache-foreign-data', 'foreign-text-on-screen', 'storage-bot-data'];
+const INJECTED = ['bot-call-from-other-view', 'bot-data-to-classic', 'cache-foreign-data', 'foreign-text-on-screen', 'item-call-without-click',
+  'storage-bot-data'];
 
 async function negativeControl(thread) {
   await open('Birch', thread);
   await collect();
   const start = network.length;
-  const part = {calls: [], cache: [], storage: [], screens: []};
+  const part = {calls: [], cache: [], storage: [], screens: [], clicks: []};
   calls = part.calls;
   await page.evaluate(async ([desk, alder, birch, chat]) => {
     const post = {method: 'POST', credentials: 'omit', headers: {'Content-Type': 'application/json'}};
     const stolen = await (await fetch(desk + '/history', {...post, body: JSON.stringify(alder)})).json();
     window.nativeBrowser.client.setQueryData(['bot-history', desk, birch.bot, birch.route], stolen);
+    await fetch(desk + '/items', {...post, body: JSON.stringify(alder)});
     await fetch(`/api/threads/bot-${alder.bot}/state`);
     sessionStorage.setItem('lg:stream:' + chat, alder.bot);
   }, [job.desk, {bot: bots.Alder.bot, route: bots.Alder.route}, {bot: bots.Birch.bot, route: bots.Birch.route}, thread]);
@@ -374,13 +505,17 @@ try {
   } else {
     assert.ok(links);
     step = 'create-bots';
+    if (job.variant === 'enabled') phases.items = {first_load: {}};
     for (const name of ['Alder', 'Birch']) {
       await views.list();
       await createBot(name);
+      if (phases.items) phases.items.first_load[name] = await firstItems(name);
       await tell(name, name.toLowerCase() + '-first');
       await shown(`${name}: ${name.toLowerCase()}-first`, 60000);
     }
     if (job.variant === 'enabled') {
+      step = 'items';
+      await itemsJourney(thread);
       step = 'away-bot';
       phases.return_via_bot = [];
       for (const crossings of [1, 2, 8]) phases.return_via_bot.push(await finishWhileAway(thread, crossings, 'Alder'));
@@ -408,6 +543,14 @@ for (const {url, body} of desk.filter(entry => entry.url.endsWith('/stream') && 
   if (!scopes[name].includes(run)) scopes[name].push(run);
 }
 report.violations = judge(recording, network);
+const known = entry => isApi(entry) || isDesk(entry);
+const sentKeys = network.filter(known).map(entry => `${entry.method} ${entry.url} ${entry.body}`);
+const neverSent = recording.calls.filter(entry => {
+  if (entry.unsent || !known(entry)) return false;
+  const place = sentKeys.indexOf(`${entry.method} ${entry.url} ${entry.body}`);
+  if (place >= 0) sentKeys.splice(place, 1);
+  return place < 0;
+}).map(entry => ({step: entry.step, method: entry.method, path: new URL(entry.url).pathname}));
 const paths = {};
 for (const entry of desk) {
   const key = `${entry.method} ${new URL(entry.url).pathname}`;
@@ -416,6 +559,7 @@ for (const entry of desk) {
 Object.assign(report, {classic, bots, switches, phases, page_errors: pageErrors, failed_requests: failedRequests, page_loads: pageLoads, counts: {
   requests: network.length, classic_api: network.filter(isApi).length, bot_host: desk.length, bot_host_paths: paths,
   observed_calls_api: recording.calls.filter(isApi).length, observed_calls_bot_host: recording.calls.filter(isDesk).length,
+  observed_but_not_in_network: neverSent, in_network_but_not_observed: sentKeys.length,
   aborted_before_send: recording.calls.filter(entry => entry.unsent && (isApi(entry) || isDesk(entry))).length,
   shell_feed_with_thread_cursor_from_other_views: recording.calls.filter(entry => !entry.unsent && entry.view !== 'classic'
     && new URL(entry.url).pathname === '/api/thread-activity' && scopes.classic.some(marker => decodeURIComponent(entry.url).includes(marker))).length,
