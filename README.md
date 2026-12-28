@@ -16,23 +16,33 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_control.py
 .venv/bin/python -u crash.py docker   # kill container PID 1, not the Docker client
 .venv/bin/python -u probe.py          # separate negative control for S1/S3
 .venv/bin/python -u passive.py        # S3: pending extraction at TERM vs KILL
-.venv/bin/python -u shutdown.py process P4  # smallest successful-Run memory loss
-.venv/bin/python -u shutdown.py process     # T1–3, P1–3, CT, CP, P4
-# Patched copy only (prepare as in RESULTS.md): .venv/bin/python -u "$copy/shutdown.py" process --drain-first
-.venv/bin/python -u shutdown.py docker      # T1, T2, P1, P2, P4
-.venv/bin/python -u shutdown.py docker T3 P3 CT CP  # timeout and idle controls
+.venv/bin/python -u shutdown.py process P4 --drain-first  # memory survives; fixed upstream by #9364
+.venv/bin/python -u shutdown.py process --drain-first  # T1–3, P1–3, CT, CP, P4
+.venv/bin/python -u shutdown.py docker --drain-first      # T1, T2, P1, P2, P4
+# Without --drain-first, shutdown.py asserts the old order and needs DEERFLOW_REV=41e7a836c…
 .venv/bin/ruff check --isolated *.py unit
 sh setup-browser.sh                  # S4 only: Node >=22, pnpm 10.26.2, Chromium
 .venv/bin/python -u browser.py        # real Next UI + receipt viewer; regenerates evidence/
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -qs test_cell.py test_control.py  # S5, Docker required
+docker pull enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:1.11.0  # S5, 12 GB
+CELL_TESTS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_cells.py  # S5
+.venv/bin/python -u demo.py cells     # A-D with the S5 backend
 git -C "$DEERFLOW_SRC" status --porcelain=v1
 ```
 
-`setup.sh` uses `git archive` at `41e7a836c246981df7ebd7d0ee2cc9156f782ae9` (must exist locally), not a working-copy install. The unchanged `backend` and `contracts` snapshot, uv environment and all runtime writes stay here, ignored by Git. `Dockerfile` uses the same locked backend dependencies and mounts only this repo's `unit/` read-only and one Bot's writable root. No Docker socket inside the unit. Run without Python `-O`: acceptance checks are assertions.
+`setup.sh` uses `git archive` at `64c63b17dd4e060f3cb8dbc69d5476f9439329d1` (must exist locally), not a working-copy install. The snapshot is current `main` on 2026-12-23. The dated S1-S4, K0-K3 and SIGTERM results were measured on `41e7a836c`; their line numbers refer to that revision. `DEERFLOW_REV=41e7a836c246981df7ebd7d0ee2cc9156f782ae9` restores it. The unchanged `backend` and `contracts` snapshot, uv environment and all runtime writes stay here, ignored by Git. `Dockerfile` uses the same locked backend dependencies and mounts only this repo's `unit/` read-only and one Bot's writable root. No Docker socket inside the unit. Run without Python `-O`: acceptance checks are assertions.
 
 Each demo prints the fresh `.state-demo-*` or `.state-crash-*` directory and leaves it for inspection. The drills use deterministic barriers, not races against arbitrary sleeps. See [local results, pre-fix reproduction and proposed host seams](RESULTS.md).
 
-The extra probes are independent of A–D. For S4 run `setup.sh` first, leave `NEXT_PUBLIC_BACKEND_BASE_URL` and `NEXT_PUBLIC_LANGGRAPH_BASE_URL` unset and allow loopback on `127.0.0.1` and `localhost`. The build uses the pinned frontend lockfile (including Playwright, SDK and esbuild) and archived examples needed for type checking. Browser logs contain synthetic IDs and paths, not cookies, query strings, credentials or response bodies. Keep `.state-*` private. S5 needs non-root Docker access, `bot-gateway:41e7a83` from `sh setup.sh docker`, and `python:3.12-slim-bookworm`. Only run the supplied isolation sample; this is not a production sandbox.
+The drain drill needs the revision of [DeerFlow #9463](https://github.com/bytedance/deer-flow/pull/9463) until that is merged:
+
+```sh
+git -C "$DEERFLOW_SRC" fetch https://github.com/bytedance/deer-flow pull/9463/head
+export DEERFLOW_RUNTIME=.runtime-s3
+DEERFLOW_REV=7ea1e916db2381fc8b7692efe7d10b538df2ea95 sh setup.sh
+.venv/bin/python -u drain.py
+```
+
+The extra probes are independent of A–D. For S4 run `setup.sh` first, leave `NEXT_PUBLIC_BACKEND_BASE_URL` and `NEXT_PUBLIC_LANGGRAPH_BASE_URL` unset and allow loopback on `127.0.0.1` and `localhost`. The build uses the pinned frontend lockfile (including Playwright, SDK and esbuild) and archived examples needed for type checking. Browser logs contain synthetic IDs and paths, not cookies, query strings, credentials or response bodies. Keep `.state-*` private. S5 needs non-root Docker access, `bot-gateway:64c63b1` from `sh setup.sh docker`, and the AIO sandbox image. Only run the supplied isolation sample; this is not a production sandbox.
 
 - **A**: send `remember <random value>`, let the idle timer expire, wait for process exit, verify the workspace bytes, then send only `recall`. The answer is built from the new Run's `memory_search` and `read_file` tool returns. Also check `GET /api/memory` after restart.
 - **B**: a barrier holds the host in `draining` with the Gateway still running. Submit an IM event twice with the same ID. Both receipts must say sequence 3, ACK must still be 2. Release the barrier, actually stop and wake, then require one Run and one human/AI pair for sequence 3.
@@ -78,7 +88,8 @@ bot receipt heron 3
 | `shutdown.py`, `unit/shutdown_model.py` | Native graceful stop and reboot matrix, including overlapping extractions. Each case uses a private plugin copy under `.state-shutdown-*`. |
 | `evidence/shutdown.jsonl`, `evidence/shutdown.patch` | Per-trial events and outcomes; proof-of-fix diff, not applied to the live snapshot. |
 | `browser.py`, `browser.mjs`, `hosted.html`, `hosted.js` | Production UI on two loopback origins, HTTP ingress, Playwright and a local SDK receipt viewer. |
-| `cell.py`, `test_cell.py` | Separate Docker execution with a single workspace bind and lifecycle tests. |
+| `cells.py`, `test_cells.py` | Cell broker: DeerFlow's provisioner API over one AIO sandbox container per (unit, thread), with isolation and lifecycle tests. |
+| `drain.py` | The S3 drain API in the idle path, against a DeerFlow revision that has it. |
 
 ```text
 .state*/control.db                         host only; mail and local replies
@@ -94,4 +105,4 @@ The only dispatch candidate is `ack+1`. `imported` means at least one Run ID was
 
 One consumer SIGKILL or transport failure with confirmed Gateway exit gets one replay of the **same** attempt. Only `error/orphan_recovered` permits a fresh attempt: `control.db` archives the old ID in `orphans`, increments `mail.attempt` and clears its current ID atomically. Three attempts total. Exhaustion, ambiguous failures and other terminal errors hold the queue in `blocked`; restarting does not reset the budget. Inspect `status`, `receipt` and `gateway.log` before operator reconciliation and service restart. Never infer failure from a timeout alone.
 
-Idle means no more managed work. The host closes its own dispatch path, stops the unit gracefully, waits for exit, then rechecks the durable queue. Arrivals during drain are never sent to the closing Gateway. The host cannot assert global quiescence. The CLI does not expose the browser or cell probes. No snapshots, HA, external credentials or autonomous host-loss recovery. Mail and replies are retained locally in plaintext. `destroy` is a runtime volume operation, not a catalog or backup erasure protocol. Do not manually replace an unreachable writer.
+Idle means no more managed work. The host closes its own dispatch path, calls the DeerFlow drain API when the revision has one, stops the unit gracefully, waits for exit, then rechecks the durable queue. Arrivals during drain are never sent to the closing Gateway. Without the drain API the host cannot assert global quiescence; `status` then shows `drained: null`. The CLI does not expose the browser or cell probes. No snapshots, HA, external credentials or autonomous host-loss recovery. Mail and replies are retained locally in plaintext. `destroy` is a runtime volume operation, not a catalog or backup erasure protocol. Do not manually replace an unreachable writer.
