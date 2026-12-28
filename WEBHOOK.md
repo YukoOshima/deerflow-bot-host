@@ -1,0 +1,144 @@
+# Signed webhooks
+
+`webhook.py` accepts signed HTTP requests from programs on this machine and queues their text for one Bot. It is a separate process, it is off until you start it, and it listens on `127.0.0.1` only. There is no option for another address.
+
+It covers the clause of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332) by which Web, IM, signed webhooks, Cron and Worker receipts get their `(bot, seq)` in one `control.db` transaction before the ACK. A webhook message joins the same order as the others, with source `webhook`.
+
+## Setup
+
+1. Create a secret for each sender, in its own file outside the state directory. The file must belong to you with mode 0600 and hold one value of at least 32 characters.
+
+```sh
+mkdir -p "$HOME/bot-webhooks" && chmod 700 "$HOME/bot-webhooks"
+(umask 077 && openssl rand -hex 32 > "$HOME/bot-webhooks/builds")
+```
+
+2. With the Host running and the Bot registered, bind the secret to the Bot. The command prints the rule and its path.
+
+```sh
+webhook() { .venv/bin/python webhook.py --root .state "$@"; }
+webhook bind heron chat-1 --secret-file "$HOME/bot-webhooks/builds"
+webhook serve --port 8788
+webhook list
+```
+
+In an installed release use `botctl call webhook bind …` and `botctl call webhook list`. Turn the adapter on in `config.toml`, then run `botctl start`:
+
+```toml
+[webhook]
+enabled = true
+port = 8788
+```
+
+`bind`, `unbind` and a new value in the secret file take effect at the next request, without a restart. In owner mode `bind` works only while the Host can verify the owner of the Bot.
+
+## Request
+
+```text
+POST /webhooks/<rule>
+Content-Length: <bytes of the body>
+X-Webhook-Timestamp: <Unix time in seconds, 10 digits>
+X-Webhook-Signature: sha256=<lowercase hexadecimal HMAC digest using SHA-256>
+
+{"id": "build-1742", "text": "Build 1742 failed"}
+```
+
+The key is the secret as text. The signed bytes are these four parts, joined by single line feeds:
+
+```text
+v1
+<rule>
+<timestamp>
+<exact bytes of the body>
+```
+
+The body has exactly the fields `id` and `text`. The ID has 1 to 128 characters of `A-Z a-z 0-9 . _ : -`. The body has at most 60,000 bytes. The text can be refused below that, because the limit also covers its escaped form for the Host socket, in which most characters outside ASCII take six bytes. `Transfer-Encoding` is not supported.
+
+A sender with the Python standard library. It reads the secret from its file and the text from standard input, so neither is on the command line:
+
+```python
+import hashlib
+import hmac
+import http.client
+import json
+import sys
+import time
+from pathlib import Path
+
+port, rule, secret_file, event_id = sys.argv[1:]
+secret = Path(secret_file).read_text().strip().encode()
+body = json.dumps({'id': event_id, 'text': sys.stdin.read()}).encode()
+timestamp = str(int(time.time()))
+signed = b'\n'.join([b'v1', rule.encode(), timestamp.encode(), body])
+headers = {
+    'X-Webhook-Timestamp': timestamp,
+    'X-Webhook-Signature': 'sha256=' + hmac.new(secret, signed, hashlib.sha256).hexdigest(),
+}
+connection = http.client.HTTPConnection('127.0.0.1', int(port), timeout=30)
+connection.request('POST', f'/webhooks/{rule}', body, headers)
+response = connection.getresponse()
+print(response.status, response.read().decode())
+sys.exit(response.status != 202)
+```
+
+```sh
+echo 'Build 1742 failed' | python3 -I send.py 8788 RULE "$HOME/bot-webhooks/builds" build-1742
+```
+
+## Answers
+
+| Status | Meaning | What the sender does |
+| --- | --- | --- |
+| 202 `{"seq": n}` | The Host has committed the message. | Done |
+| 400, 411, 413 | Malformed, without a length, or too large | Correct the request |
+| 401 | Unknown rule, wrong signature, or a timestamp more than 300 seconds from the clock of this machine. The answer does not say which. | Check the secret, the rule and the clock |
+| 404 | Not a webhook path | Correct the path |
+| 409 | This rule already used the ID with another text. The first message stays. | Use a new ID for a new event |
+| 410 | The Bot was deleted. | Stop. The operator removes the rule. |
+| 503 | Not accepted for now: the Host is stopped, the owner is not verified, or the secret file or rule is unusable. | Repeat it later |
+| No answer | Unknown | Repeat it |
+
+To repeat a request, keep the ID and the text and sign it again with the current time. If the Host already has the message, the answer is the same sequence number, also after a restart, and the Bot gets it once. The adapter stores no message, so a request without a 202 is the responsibility of its sender.
+
+Event IDs belong to their rule. Two rules can use the same ID, and a webhook ID never collides with one from Web, IM or Cron.
+
+## Rules
+
+- A rule pins the Bot, the route and the `registration_id` that the Host had at `bind`. Nothing refreshes it, and no command changes it.
+- If the Bot is deleted, the rule stays refused, also when a Bot is registered again under the same names. The new Bot needs a new `bind`. The random rule is part of the signature, so a request for the old rule is not valid for the new one, even with the same secret.
+- `webhook unbind <rule>` ends a rule. Messages that the Host already accepted stay in its queue. `webhook list` shows each rule with the state of its registration, `live`, `deleted` or `unknown`.
+- Rules are in `<root>/webhook/`, so `botctl backup` includes them. They hold the path of the secret file, not the secret.
+- To replace a secret, write a new private file and rename it over the old one. Only the new value is valid from then on.
+
+## Trust
+
+- The Host socket gets the text and the event ID. It gets neither the secret nor its path, and neither does `control.db` or a unit. The adapter logs a rule and a status for each request, and no ID, text, signature or secret.
+- A webhook message grants nothing. It waits for the same owner check, order and grants as every other message, and external writes still need a grant.
+- Everybody who holds the secret can write to the Bot as if they were its user. The text can contain instructions, so give a secret only to a sender that you trust with the tools and memory of that Bot.
+
+## Limits
+
+- Senders must run on this machine. Requests in the format of another service, such as GitHub, are not accepted. A public address, TLS and a forwarder are not part of this adapter; do not tunnel it to a network.
+- Unlike the example, a real sender needs its own retry schedule and must keep an event until it gets a 202.
+- The model sees webhook text with the prefix `IM: `, like Cron messages, because the unit only distinguishes Web. The host history and receipts show the source `webhook`.
+- The reply stays in the Host. The adapter does not send it back.
+- There is no rate limit per rule and no limit on waiting messages. At most 16 requests run at once, further connections are closed, and a request must arrive within 10 seconds. A local program can occupy these places without a secret.
+- On the `process` backend a unit runs as your account and could read the secret file. Use an isolated backend with real secrets.
+
+## What the Host must provide
+
+The adapter uses `im-binding` and `im-registrations` from [IM.md](IM.md#what-the-host-must-provide) and one command of its own on `control.sock`:
+
+| Command | Answer |
+| --- | --- |
+| `["webhook-send", bot, route, registration_id, event_id, text]` | `{"bot": str, "seq": int}`, the same answer for a repeat, or `{"conflict": str}` for an ID with another text |
+
+It checks the registration and the owner like `im-send`, and checks the registration again in the transaction that assigns the sequence number.
+
+## Tests
+
+```sh
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -I -m pytest -q test_webhook.py
+```
+
+The suite is offline. It uses the real Host socket, `control.db` and loopback HTTP, with synthetic secrets and without a unit.

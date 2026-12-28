@@ -1,4 +1,4 @@
-"""Operate one Bot Host instance: its edge (host.py), which holds Sentinel and starts the units, the desk and the IM bridge."""
+"""Operate one Bot Host instance: its edge (host.py), which holds Sentinel and starts the units, the desk, the IM bridge and the webhook adapter."""
 import argparse
 import contextlib
 import fcntl
@@ -23,8 +23,8 @@ from pathlib import Path
 RELEASE = Path(__file__).resolve().parent.parent
 PLATFORM = sys.platform
 BACKENDS = ('docker', 'process', 'cells', 'kubernetes')
-COMPONENTS = ('edge', 'desk', 'im')
-TOOLS = {'host': 'host.py', 'im': 'im_bridge.py', 'recover': 'cloud_recovery.py'}
+COMPONENTS = ('edge', 'desk', 'im', 'webhook')
+TOOLS = {'host': 'host.py', 'im': 'im_bridge.py', 'webhook': 'webhook.py', 'recover': 'cloud_recovery.py'}
 SOCKET_LIMIT = 103
 CLEANUP_SECONDS = 600
 INHERITED = ('PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'SSL_CERT_FILE',
@@ -34,7 +34,7 @@ LOADER = re.compile('(PYTHON|LD_|DYLD_).*|DEERFLOW_RUNTIME')
 CREDENTIAL = re.compile('.*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL).*')
 PLAIN_PATH = re.compile(r'/[A-Za-z0-9/._+-]*')
 SCHEMA = {'edge': {'backend': str, 'idle_seconds': int, 'owner_gateway': str}, 'desk': {'enabled': bool, 'port': int, 'workspace_origin': str},
-          'im': {'enabled': bool, 'config': str}, 'environment': None, 'secret_files': None}
+          'im': {'enabled': bool, 'config': str}, 'webhook': {'enabled': bool, 'port': int}, 'environment': None, 'secret_files': None}
 TEMPLATE = '''[edge]
 backend = "{backend}"
 idle_seconds = 300
@@ -48,6 +48,10 @@ workspace_origin = ""
 [im]
 enabled = false
 config = "im.json"
+
+[webhook]
+enabled = false
+port = 8788
 
 [environment]
 
@@ -89,7 +93,7 @@ class Instance:
                 valid = values.keys() == fields.keys() and all(type(values[name]) is kind for name, kind in fields.items())
             if not valid:
                 raise DeployError(f'invalid names or types in [{table}]')
-        self.edge, self.desk, self.im = config['edge'], config['desk'], config['im']
+        self.edge, self.desk, self.im, self.webhook = config['edge'], config['desk'], config['im'], config['webhook']
         self.variables, self.secret_files = config['environment'], config['secret_files']
         self.check()
 
@@ -98,6 +102,10 @@ class Instance:
             raise DeployError(f'[edge] needs a backend of {", ".join(BACKENDS)} and a positive idle_seconds')
         if not 0 < self.desk['port'] < 65536:
             raise DeployError('[desk] port must be between 1 and 65535')
+        if not 0 < self.webhook['port'] < 65536:
+            raise DeployError('[webhook] port must be between 1 and 65535')
+        if self.desk['enabled'] and self.webhook['enabled'] and self.desk['port'] == self.webhook['port']:
+            raise DeployError('the desk and the webhook adapter need different ports')
         if self.desk['enabled'] and self.edge['owner_gateway'] and not self.desk['workspace_origin']:
             raise DeployError('in owner mode the desk needs a workspace_origin')
         if not self.im['config'] or Path(self.im['config']).name != self.im['config']:
@@ -224,7 +232,7 @@ def answers(instance, component):
             return request(instance, ['status'])
         if component == 'im':
             return [] if holder(instance, component) else None
-        socket.create_connection(('127.0.0.1', instance.desk['port']), timeout=2).close()
+        socket.create_connection(('127.0.0.1', getattr(instance, component)['port']), timeout=2).close()
         return []
     except (OSError, ValueError):
         return None
@@ -310,7 +318,7 @@ def serve(instance, component):
     if component == 'edge':
         instance.supported()
     arguments = ['--root', instance.state]
-    if component != 'im' and instance.edge['owner_gateway']:
+    if component in ('edge', 'desk') and instance.edge['owner_gateway']:
         arguments += ['--owner-gateway', instance.edge['owner_gateway']]
     if component == 'edge':
         script = 'host.py'
@@ -320,6 +328,9 @@ def serve(instance, component):
         arguments += ['--port', instance.desk['port']]
         if instance.desk['workspace_origin']:
             arguments += ['--workspace-origin', instance.desk['workspace_origin']]
+    elif component == 'webhook':
+        script = 'webhook.py'
+        arguments += ['serve', '--port', instance.webhook['port']]
     else:
         script = 'im_bridge.py'
         arguments += ['--config', instance.bridge_config(), 'serve']
@@ -400,6 +411,7 @@ def terminate(instance, component, timeout):
 
 
 def stop(instance, timeout):
+    terminate(instance, 'webhook', 30)
     terminate(instance, 'im', 60)
     terminate(instance, 'desk', 30)
     terminate(instance, 'edge', timeout or instance.stop_seconds())
@@ -493,7 +505,7 @@ def command_line():
     commands.add_parser('status', help='exit 0: running, 1: needs attention, 3: stopped')
     serving = commands.add_parser('serve', help='run one component in the foreground, for a service manager')
     serving.add_argument('component', choices=COMPONENTS)
-    calling = commands.add_parser('call', help='run an operator command of host.py, im_bridge.py or cloud_recovery.py')
+    calling = commands.add_parser('call', help='run an operator command of host.py, im_bridge.py, webhook.py or cloud_recovery.py')
     calling.add_argument('tool', choices=TOOLS)
     calling.add_argument('arguments', nargs=argparse.REMAINDER)
     saving = commands.add_parser('backup', help='archive the state of a stopped instance')

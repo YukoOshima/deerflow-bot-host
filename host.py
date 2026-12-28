@@ -23,7 +23,7 @@ import owner
 import sentinel
 from catalog import Catalog, needs_catalog
 from consumer import turn_timeout
-from control import TOOLS, Control, StaleProfile, validate_policy
+from control import TOOLS, Control, EventConflict, StaleProfile, validate_policy
 from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
 
 BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime}
@@ -713,6 +713,13 @@ class Host:
                 self.store.check_binding(bot, route, registration_id)
                 self.require_owner(bot)
                 return self.store.accept(route, event_id, text, expected_bot=bot, registration_id=registration_id)
+            case ['webhook-send', str() as bot, str() as route, str() as registration_id, str() as event_id, str() as text]:
+                self.store.check_binding(bot, route, registration_id)
+                self.require_owner(bot)
+                try:
+                    return self.store.accept(route, event_id, text, source='webhook', expected_bot=bot, registration_id=registration_id)
+                except EventConflict as error:
+                    return {'conflict': str(error)}
             case ['im-receipt', str() as bot, str() as route, str() as registration_id, int() | str() as seq]:
                 self.store.check_binding(bot, route, registration_id)
                 self.require_owner(bot)
@@ -863,7 +870,7 @@ class Handler(socketserver.StreamRequestHandler):
 
     def run(self, command):
         host = self.server.host
-        if isinstance(command, list) and command[:1] and command[0] in ('enroll-owner', 'im-binding', 'im-registrations', 'im-send', 'im-receipt'):
+        if isinstance(command, list) and command[:1] and command[0] in ('enroll-owner', 'im-binding', 'im-registrations', 'im-send', 'im-receipt', 'webhook-send'):
             with self.server.commands:
                 if self.server.closing:
                     raise ValueError('host stopping')
