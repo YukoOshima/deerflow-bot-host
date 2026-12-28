@@ -52,6 +52,21 @@ def test_long_running_block_reply_reaches_receipt(tmp_path, monkeypatch):
         store.close()
 
 
+@pytest.mark.parametrize(('event', 'route'), [({}, 'admit'), ({'external': True}, 'admit-external')])
+def test_an_external_message_never_uses_the_admission_of_the_owner(monkeypatch, event, route):
+    asked = []
+
+    def request(req):
+        asked.append(req.url.path)
+        return httpx.Response(404, json={'detail': 'Not Found'})
+
+    client = httpx.Client(base_url='http://unit', transport=httpx.MockTransport(request))
+    monkeypatch.setattr(consumer, 'httpx', SimpleNamespace(Client=lambda **kwargs: client))
+    with pytest.raises(RuntimeError, match='404'):  # what a unit from before external conversations answers
+        consumer.deliver({'url': 'http://unit', 'headers': {}, 'cookies': {}, 'event': {'thread': 'x', 'run_id': None, **event}})
+    assert asked == ['/api/bot-unit/' + route]
+
+
 @pytest.mark.parametrize('content', [None, {'text': 'secret'}, [{'type': 'thinking', 'text': 'private'}]])
 def test_invalid_reply_never_falls_back_to_earlier_text(content):
     with pytest.raises(RuntimeError, match='missing visible text'):

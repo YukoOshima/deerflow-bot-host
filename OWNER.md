@@ -80,7 +80,7 @@ The adapter runs as the service user and talks to `<root>/control.sock` (mode 06
 - Only `deleted` for that ID authorizes automatic retirement. Neither `live` nor `unknown` permits rebinding. See [Deleted Bots](IM.md#deleted-bots) for retries and manual cleanup after an upgrade.
 - In owner mode `im-binding`, `im-send` and `im-receipt` verify the owner on the Gateway first. A refusal answers `{"error": "owner not verified: …", "denied": true}` and stores nothing. The cause can be a short Gateway outage, so keep the event and retry. The local registration lookup needs no Gateway authorization and does not grant message access.
 - `im-send` returns after the message is durable. Acknowledge the provider only then. Repeat it with the same `event_id` after a lost answer: the same text returns the same `seq`, and another text is an error.
-- **The adapter must authenticate the sender.** The host knows the owner of a Bot, not who typed an IM message. Bind one provider account and sender to one registration, and refuse all others.
+- **The adapter must authenticate the sender.** The host knows the owner of a Bot, not who typed an IM message. Bind one provider account and sender to one registration, and refuse all others. Never send a message of a group or of another person to the owner's route; the operator adds an [external route](README.md#owner-and-external-conversations) for each such conversation.
 
 The older operator command `send ROUTE EVENT_ID TEXT` still queues a message for an unverified owner. The Bot stays asleep until the owner is verified. Adapters should use `im-send`.
 

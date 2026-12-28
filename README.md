@@ -1,6 +1,6 @@
 # A sleeping DeerFlow Bot, with no core patch
 
-Local experiment for [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332). The controller, not the Gateway, stays awake. One managed route is a private conversation with one Bot. The fixture replaces the model provider and IM network only: the native Gateway, `lead_agent`, LangGraph execution, tools, checkpoints, run journal, local auth and DeerMem are real. No model or IM key required. **Use synthetic data on a trusted single-user development machine only.**
+Local experiment for [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332). The controller, not the Gateway, stays awake. One managed route is the private conversation of the owner with one Bot. Groups and other people get [routes of their own](#owner-and-external-conversations). The fixture replaces the model provider and IM network only: the native Gateway, `lead_agent`, LangGraph execution, tools, checkpoints, run journal, local auth and DeerMem are real. No model or IM key required. **Use synthetic data on a trusted single-user development machine only.**
 
 **Quickstart:** [DEPLOY.md](DEPLOY.md) builds, installs and runs a packaged Host.
 
@@ -312,6 +312,44 @@ Messages from Telegram and Feishu private chats arrive through the separate brid
 
 `web.py` needs Chromium and Playwright from `setup-browser.sh`. Alternatively set `DEERFLOW_FRONTEND` to an existing DeerFlow frontend directory with Playwright and its Chromium installed. The drill serves a temporary loopback page for one route. Chromium queues a beacon and immediately closes the tab. The drill checks both messages are durable before it restarts the host, retries the Web event and checks dispatch order against the previous acknowledgement. The local HTTP fixture is only active during the drill.
 
+## Owner and external conversations
+
+A Bot has one route for its owner. The operator can add a route for each external conversation, which is a group or a private chat with somebody else:
+
+```sh
+bot external heron group-1        # prints the route and its thread; repeating it changes nothing
+bot externals heron               # every external route of the Bot
+bot send group-1 msg-1 'hello'    # a message from that conversation
+```
+
+This is for two clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332): section 5, "non-Owner / group chats run in isolated threads with memory writes disabled by default", and "isolated non-Owner group threads" of Milestone 2. The Telegram and Feishu bridge still [ignores groups](IM.md#limits). An adapter can use an external route with the same `im-*` commands.
+
+**What people see.** The owner notices no change. In an external conversation the Bot answers from that conversation only. It knows its display name and the date. It does not know the owner's memory, chats, files or instructions, and it has no tools.
+
+- **Audience.** The route decides it. The Host stores the audience in the `control.db` transaction that assigns the sequence number, and nothing changes it later. Text, a sender's claim and the model have no influence. A stored audience that the Host does not know is never the owner's: such a message runs in an isolated thread of its own, and no conversation gets the reply.
+- **Threads.** The owner keeps `bot-<bot>`. Each external route has a thread `ext-` with 128 random bits, which stays the same after a restart, a wake or a retry. Event IDs belong to their route, so two chats can use the same one.
+- **Order.** All conversations share one queue, one order and one unit. An external message that blocks the queue therefore also holds the owner's messages, and external messages use the same model budget. There is no limit per conversation.
+- **Replies.** `im-receipt` answers for messages of the asking route only. `history`, the desk and its stream show the owner's conversation only. The operator can read every message with `bot receipt`.
+- **Refused.** An external route takes IM messages only. Web, handoff, webhook events, Worker receipts and waits are refused there, and alarms and crons always go to the owner. A turn from outside cannot use a grant for [external writes](#external-writes): the Host refuses the write even if the unit asks for it. No conversation can change an [Item](#items), and nothing outside the Host can add a route.
+
+**In the unit.** Two barriers work independently of the prompt:
+
+1. DeerFlow runs the message as the native Agent `external`, whose definition sets `memory_enabled: false`. It then registers no memory tool, puts no memory into the context, and starts no extraction. By its code it also skips the memory flush before a summary. The definition allows no tool group, skill, MCP plugin or subagent, and the unit writes it again before every Run. It then reads it back and refuses the Run if this DeerFlow revision dropped a restriction. DeerFlow still offers its built-in tools to such an Agent, among them `update_agent`, which could change this definition. So the second barrier is needed as well.
+2. The `Persona` middleware removes every tool from the model request and refuses every tool call, whatever the policy of the Bot allows. It uses a short prompt without the owner's instructions and skill texts. If the thread and the Agent of a Run do not fit together, the Run ends before the model is called.
+
+**Beyond the RFC.** The RFC names memory writes only. Reading is closed too, because DeerMem and the files belong to one DeerFlow user per unit. A separate thread alone would still inject the owner's memory summary, offer `memory_search`, and let `present_shared_artifact` fetch an output file of the owner's thread. Private instructions can hold secrets and are left out for the same reason. No tools at all is the simplest rule that cannot leak through a tool added later.
+
+**Limits.**
+
+- There is no switch that allows memory or tools for a group. The RFC says "by default" and names no way to change it.
+- An external route is one conversation. The Host cannot tell the members of a group apart, and the adapter must authenticate the chat.
+- An external route cannot be removed or turned into the owner's route. `delete` removes all of them with the Bot, and a Bot registered again under the same name inherits none.
+- The threads are in the volume of the unit, so snapshots and restores include them. The routes are in `control.db`; keep both together, as for the queue.
+- **Upgrade.** At the first start every stored message is marked as the owner's, because a Bot had no other route before. If an older Host ran in between, the messages that it queued are isolated, and a bridge that waits for such a reply never gets it. Rebuild the cloud image first: an older unit answers 404 to an external message, which then blocks the queue. Do not go back to an older Host while an external message is queued, because it would run it in the owner's thread.
+- Tested with `process` units, not with Docker, cells or Kubernetes.
+
+The tests are in `test_control.py`, `test_host.py`, `test_runtime_policy.py`, `test_sentinel.py`, `test_consumer.py`, `test_im_host.py` and `test_idle_snapshot.py`. Those in `test_host.py` use a real Gateway.
+
 ## External writes
 
 A unit holds no credential of an external system. It proposes a write with the `external_write` tool, and the host sends it. The token of the target stays in a file on the host.
@@ -324,7 +362,7 @@ bot intents heron        # every write with its state
 
 A grant pre-authorizes one Bot for one target. The resource of a write is `<grant>/<key>`, and the key separates what can conflict, for example one issue. The target gets a POST with `intent`, `resource` and `content` as JSON, `Authorization: Bearer <token>` and the intent as `Idempotency-Key`. The URL must use https, except on loopback.
 
-Before a request leaves, one `control.db` transaction checks that the request comes from the unit that is admitted now, that the Bot is not being deleted and is in a turn, that a grant covers the resource, and that no earlier write to the resource is unsettled. The same transaction marks the write `sending`.
+Before a request leaves, one `control.db` transaction checks that the request comes from the unit that is admitted now, that the Bot is not being deleted and is in a turn of its [owner](#owner-and-external-conversations), that a grant covers the resource, and that no earlier write to the resource is unsettled. The same transaction marks the write `sending`.
 
 The intent ID is a digest of the immutable registration ID, the sequence number, the resource and the content. A Bot that is deleted and registered again under the same name starts again at sequence 1, so an ID made from the name would repeat. With the registration in it, the target gets a new `Idempotency-Key`, and an answer that arrives late for the deleted Bot settles nothing of its replacement. The registration ID itself goes neither to the unit nor to the target.
 
@@ -391,7 +429,7 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 .state*/units/<bot>/home/                  DEER_FLOW_HOME including DeerMem and workspace
 ```
 
-The host returns ingress ACK only **after** `BEGIN IMMEDIATE` commits the new tail and envelope together. `(bot, source, event_id)` deduplicates upstream retries. Expired alarms enter through the same helper in the transaction deleting the due pointer; for a cron, that transaction moves the pointer to the next match instead. The deadline of a [one-shot wait](#one-shot-waits) is an alarm too, and a matching webhook event deletes it in the transaction that accepts the event. An alarm is scheduled work, not a turn until it fires. Each tick gives every registration one worker. A delete can end on the thread of its worker during a tick, so the host reads the registration ID before and after it builds a worker and drops one whose registration has ended. The next tick starts the worker of a replacement, once the earlier worker has ended. Admission uses `require_agent_runs(request).for_plugin('bot-unit')`, stable thread `bot-<bot>`, and key `<bot>/<seq>/<attempt>` starting at 1. Upgraded rows use attempt 0 for the legacy `<bot>/<seq>` key, even if import never committed; it counts as the first attempt. The host registers the first account of a unit, which is its administrator, and registration is off. No auth-disabled mode. Units from before 2026-12-24 have an open administrator claim: delete and register those Bots again. Readiness is polled, not guessed from a fixed delay.
+The host returns ingress ACK only **after** `BEGIN IMMEDIATE` commits the new tail and envelope together. `(bot, source, event_id)` deduplicates upstream retries. Expired alarms enter through the same helper in the transaction deleting the due pointer; for a cron, that transaction moves the pointer to the next match instead. The deadline of a [one-shot wait](#one-shot-waits) is an alarm too, and a matching webhook event deletes it in the transaction that accepts the event. An alarm is scheduled work, not a turn until it fires. Each tick gives every registration one worker. A delete can end on the thread of its worker during a tick, so the host reads the registration ID before and after it builds a worker and drops one whose registration has ended. The next tick starts the worker of a replacement, once the earlier worker has ended. Admission uses `require_agent_runs(request).for_plugin('bot-unit')`, stable thread `bot-<bot>` (`ext-…` for an [external conversation](#owner-and-external-conversations)), and key `<bot>/<seq>/<attempt>` starting at 1. Upgraded rows use attempt 0 for the legacy `<bot>/<seq>` key, even if import never committed; it counts as the first attempt. The host registers the first account of a unit, which is its administrator, and registration is off. No auth-disabled mode. Units from before 2026-12-24 have an open administrator claim: delete and register those Bots again. Readiness is polled, not guessed from a fixed delay.
 
 The unit config sets `database.sqlite_synchronous: full`. The pinned Gateway enforces it at connection open. Before dispatch on every boot the host requires a `wal/full` report for application, synchronous agent, checkpointer and Store writers, including every additional reported connection. An absent, malformed, late or weaker report blocks delivery. Inspect `status` → `sqlite` while running. This checks the configuration of cooperating units, not hostile code. The check covers `deerflow.db`, not separate search caches, DeerMem files or the workspace.
 

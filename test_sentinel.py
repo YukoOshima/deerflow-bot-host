@@ -133,6 +133,19 @@ def test_a_write_without_a_grant_or_from_a_fenced_bot_is_not_sent(broker, target
         broker.store.grant('heron', 'tracker', target.url)
 
 
+def test_a_turn_of_an_external_conversation_uses_no_grant_of_the_owner(broker, target):
+    store = broker.store
+    finish(store, 'heron')
+    store.add_external('heron', 'group')
+    store.accept('group', 'm2', 'post tracker/issue-7 done')
+    store.record_import('heron', 2, 'run-heron-2')
+    assert propose(broker, 'heron', 'tracker/issue-7', 'done') == {'status': 'rejected', 'detail': 'an external conversation has no grant'}
+    assert not target.seen and states(broker) == []
+    assert store.send_once('heron', 2, 'group', 'ok', run_id='run-heron-2', status='success').status == 'accepted'
+    in_turn(store, 'heron', 3)
+    assert propose(broker, 'heron', 'tracker/issue-7', 'done')['status'] == 'accepted' and len(target.seen) == 1
+
+
 @pytest.mark.parametrize(('outcome', 'detail'), [(502, 'HTTP 502'), (302, 'HTTP 302'), ('hold', 'RemoteProtocolError')])
 def test_an_unknown_outcome_fences_only_its_resource(broker, target, outcome, detail):
     broker.store.register('crane', 'other')

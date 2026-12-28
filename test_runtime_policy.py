@@ -1,6 +1,8 @@
 import asyncio
 import importlib.util
 import json
+import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -66,11 +68,15 @@ def test_required_model_fails_closed(tmp_path, monkeypatch):
     assert unit._brokered({}) == ()
 
 
+def running(thread='bot-heron', **context):
+    return SimpleNamespace(context={'thread_id': thread, **context})
+
+
 def test_model_schemas_skills_and_execution(monkeypatch):
     bot = load_unit(monkeypatch, ['read_file'])
     persona = bot.Persona()
     read = SimpleNamespace(name='read_file')
-    request = SimpleNamespace(system_message=bot.SystemMessage(content='base'), override=SimpleNamespace,
+    request = SimpleNamespace(system_message=bot.SystemMessage(content='base'), override=SimpleNamespace, runtime=running(),
                               tools=[read, SimpleNamespace(name='bash'), object()])
     handler = AsyncMock()
     asyncio.run(persona.awrap_model_call(request, handler))
@@ -78,7 +84,7 @@ def test_model_schemas_skills_and_execution(monkeypatch):
     assert prepared.tools == [read]
     for skill, instruction in bot.SKILLS.items():
         assert (instruction in prepared.system_message.text) == (skill in ('plan', 'translate'))
-    call = SimpleNamespace(tool_call={'id': 'call-1', 'name': 'bash'})
+    call = SimpleNamespace(tool_call={'id': 'call-1', 'name': 'bash'}, runtime=running())
     executor = AsyncMock()
     denied = asyncio.run(persona.awrap_tool_call(call, executor))
     assert denied.status == 'error' and denied.tool_call_id == 'call-1'
@@ -87,6 +93,53 @@ def test_model_schemas_skills_and_execution(monkeypatch):
     call.tool_call['name'] = 'read_file'
     asyncio.run(persona.awrap_tool_call(call, executor))
     executor.assert_awaited_once_with(call)
+
+
+@pytest.mark.parametrize('policy', [None, ['read_file', 'write_file', 'memory_add', 'memory_search', 'external_write', 'bash']])
+def test_an_external_run_gets_no_tool_and_no_private_instruction(monkeypatch, policy):
+    monkeypatch.setenv('BOT_INSTRUCTIONS', 'Our margin is sycamore')
+    bot = load_unit(monkeypatch, policy)
+    persona, handler = bot.Persona(), Mock()
+    names = ['read_file', 'memory_search', 'memory_get', 'memory_add', 'memory_update', 'memory_delete', 'external_write', 'bash',
+             'task', 'update_agent', 'present_shared_artifact', 'read_conversation', 'a_later_tool']
+    request = SimpleNamespace(system_message=bot.SystemMessage(content='base'), override=SimpleNamespace,
+                              tools=[SimpleNamespace(name=name) for name in names], runtime=running('ext-1', agent_name='external'))
+    persona.wrap_model_call(request, handler)
+    prepared = handler.call_args.args[0]
+    assert prepared.tools == [] and bot.EXTERNAL_PERSONA in prepared.system_message.text
+    assert 'sycamore' not in prepared.system_message.text and bot.SKILLS['plan'] not in prepared.system_message.text
+    execute = Mock()
+    for name in names:
+        denied = persona.wrap_tool_call(SimpleNamespace(tool_call={'id': 'call-1', 'name': name}, runtime=request.runtime), execute)
+        assert (denied.status, denied.text) == ('error', f'Tool disabled: {name}')
+    execute.assert_not_called()
+
+
+@pytest.mark.parametrize(('dropped', 'refused'), [(None, False), ('memory_enabled', True), ('allowed_subagents', True)])
+def test_an_external_run_needs_a_deerflow_that_keeps_every_restriction(monkeypatch, dropped, refused):
+    bot = load_unit(monkeypatch, None)
+    kept = {}
+
+    def update(name, config, soul, user_id):
+        kept[name, user_id] = {key: value for key, value in config.items() if key != dropped}
+
+    store = SimpleNamespace(update=update, get=lambda name, user_id: SimpleNamespace(model_dump=lambda: kept[name, user_id]))
+    monkeypatch.setitem(sys.modules, 'deerflow.persistence.agents', SimpleNamespace(get_agent_store=lambda: store))
+    with pytest.raises(bot.HTTPException, match='cannot restrict') if refused else nullcontext():
+        bot.define_external('user-1')
+
+
+@pytest.mark.parametrize('runtime', [running('ext-1'), running('bot-heron', agent_name='external'), running(None), running(''),
+                                     running('ext-1', agent_name='other'), SimpleNamespace(context={})])
+def test_a_run_without_a_known_audience_reaches_neither_the_model_nor_a_tool(monkeypatch, runtime):
+    bot = load_unit(monkeypatch, None)
+    reached = Mock()
+    request = SimpleNamespace(system_message=bot.SystemMessage(content='base'), override=SimpleNamespace, tools=[], runtime=runtime,
+                              tool_call={'id': 'call-1', 'name': 'read_file'})
+    for step in (bot.Persona().wrap_model_call, bot.Persona().wrap_tool_call):
+        with pytest.raises(RuntimeError, match='no known audience'):
+            step(request, reached)
+    reached.assert_not_called()
 
 
 @pytest.mark.parametrize('tools, expected', [(None, ['memory_add']), ([], []), (['write_file'], ['write_file'])])
