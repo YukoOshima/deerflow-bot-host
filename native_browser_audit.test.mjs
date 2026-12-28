@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {audit, compareItemCalls} from './native_browser_audit.mjs';
+import {audit, compareItemCalls, reconcile} from './native_browser_audit.mjs';
 
 const context = {
   origin: 'http://localhost:3000',
   desk: 'http://127.0.0.1:8787',
   bots: ['Alder', 'Birch'],
+  identities: {Alder: {bot: 'bot-aa', route: 'desk-aa'}, Birch: {bot: 'bot-bb', route: 'desk-bb'}},
   scopes: {classic: ['thread-1', 'classic-text'], Alder: ['bot-aa', 'desk-aa', 'alder-text'], Birch: ['bot-bb', 'desk-bb', 'birch-text']},
 };
 const history = (bot, route) => JSON.stringify(['bot-history', context.desk, bot, route]);
@@ -22,6 +23,7 @@ const clean = () => ({
     {key: history('bot-aa', 'desk-aa'), data: 'alder-text'},
     {key: history('bot-bb', 'desk-bb'), data: 'birch-text'},
     {key: '["threads","search"]', data: 'thread-1'},
+    {key: '["thread","thread-1"]', data: 'thread-1'},
   ],
   storage: [{method: 'setItem', key: 'lg:stream:thread-1', value: 'run'}],
   screens: [{view: 'Alder', text: 'alder-text'}, {view: 'classic', text: 'classic-text'}, {view: 'bots', text: 'bot-aa bot-bb'}],
@@ -46,6 +48,24 @@ const crossings = {
   'another origin': ['third-origin', 'requests', {view: 'classic', method: 'GET', url: 'https://example.com/'}],
   'data of the other Bot under a scoped key': ['cache-foreign-data', 'cache',
     {key: history('bot-aa', 'desk-aa'), data: 'birch-text'}],
+  'a history key with the id of one Bot and the route of the other': ['cache-key-mixed', 'cache',
+    {key: history('bot-bb', 'desk-aa'), data: '[]'}],
+  'data under a list key that names a Bot': ['cache-key-mixed', 'cache',
+    {key: JSON.stringify(['bots', context.desk, 'bot-aa']), data: 'birch-text'}],
+  'a history key with the routes of both Bots': ['cache-key-mixed', 'cache', {key: history('bot-bb', 'desk-aadesk-bb'), data: 'birch-text'}],
+  'a history key with an id in place of the route': ['cache-key-mixed', 'cache', {key: history('bot-aa', 'bot-aa'), data: 'alder-text'}],
+  'a history key for another address': ['cache-key-mixed', 'cache',
+    {key: JSON.stringify(['bot-history', context.origin, 'bot-aa', 'desk-aa']), data: 'alder-text'}],
+  'a history key with one more part': ['cache-key-mixed', 'cache',
+    {key: JSON.stringify(['bot-history', context.desk, 'bot-aa', 'desk-aa', 'x']), data: 'alder-text'}],
+  'Classic data under a key that names a Bot Thread': ['cache-key-mixed', 'cache',
+    {key: JSON.stringify(['thread', 'metadata', 'bot-bot-bb', false]), data: 'thread-1'}],
+  'Classic data under a history key': ['cache-foreign-data', 'cache', {key: history('bot-aa', 'desk-aa'), data: 'thread-1'}],
+  'Classic data in the list of Bots': ['cache-foreign-data', 'cache', {key: JSON.stringify(['bots', context.desk]), data: 'thread-1'}],
+  'data under a history key of two Bots': ['cache-foreign-data', 'cache', {key: history('bot-bb', 'desk-aa'), data: 'alder-text'}],
+  'a history key without a Bot': ['cache-key-mixed', 'cache', {key: JSON.stringify(['bot-history', context.desk]), data: '[]'}],
+  'a Classic Thread call from the list of Bots': ['classic-thread-call-from-bot-view', 'requests',
+    {view: 'bots', method: 'GET', url: context.origin + '/api/threads/thread-1/runs'}],
   'Bot data under a Classic key': ['cache-foreign-data', 'cache', {key: '["threads","search"]', data: 'birch-text'}],
   'a Bot stream pointer': ['storage-bot-data', 'storage', {method: 'setItem', key: 'lg:stream:bot-bot-aa', value: 'run'}],
   'text of the other Bot on screen': ['foreign-text-on-screen', 'screens', {view: 'Alder', text: 'birch-text'}],
@@ -122,4 +142,54 @@ test('one key for two Bots', () => {
   const key = JSON.stringify(['bot-history', context.desk]);
   recording.cache.push({key, data: 'alder-text'}, {key, data: 'birch-text'});
   assert.ok(rules(recording).includes('cache-key-shared'));
+});
+
+const loads = [{from: 100, to: 200}, {from: 5000, to: 5100}, {from: 9000, to: 9100}];
+const issued = (at, more = {}) => ({method: 'POST', url: 'http://classic/api/x', body: '{}', at, document: 10, outcome: 200, ...more});
+const listed = (...times) => times.map(seen => ({method: 'POST', url: 'http://classic/api/x', body: '{}', seen}));
+const pending = {outcome: undefined};
+
+test('the call without a request is found by time, not by position', () => {
+  const calls = [issued(20), issued(5010, pending), issued(5060, {document: 5050})];
+  for (const requests of [listed(22, 5063), listed(5063, 22)]) {
+    const found = reconcile(calls, requests, loads);
+    assert.deepEqual([found.missing, found.replaced, found.extra, found.gap], [[], [{...calls[1], load: loads[1]}], [], 3]);
+  }
+});
+
+test('a dropped call is tolerated in any load of the drill', () => {
+  for (const {from, to} of loads) {
+    for (const at of [from, to]) assert.equal(reconcile([issued(at, pending)], [], loads).replaced.length, 1);
+  }
+});
+
+test('only an unanswered call of the replaced document may lack a request', () => {
+  for (const change of [{outcome: 200}, {outcome: 'TypeError: Failed to fetch'}, {at: 99}, {at: 201}, {document: 100}, {document: 120}]) {
+    const call = issued(110, {...pending, ...change});
+    const found = reconcile([call], [], loads);
+    assert.deepEqual([found.missing, found.replaced], [[call], []], JSON.stringify(change));
+  }
+});
+
+test('a request proves only a call with the same method, address and body at that time', () => {
+  for (const change of [{method: 'GET'}, {url: 'http://classic/api/y'}, {body: '{"a":1}'}, {seen: 271}, {seen: -231}]) {
+    const found = reconcile([issued(20)], [{...listed(21)[0], ...change}], loads);
+    assert.deepEqual([found.missing.length, found.extra.length], [1, 1], JSON.stringify(change));
+  }
+  assert.equal(reconcile([issued(20)], listed(270), loads).missing.length, 0);
+});
+
+test('one request proves one call', () => {
+  assert.equal(reconcile([issued(20), issued(500)], listed(29, 501), loads).gap, 9);
+  assert.equal(reconcile([issued(20), issued(30)], listed(21), loads).missing.length, 1);
+  assert.equal(reconcile([issued(20)], listed(21, 22), loads).extra.length, 1);
+});
+
+test('every unmatched entry and the largest gap are reported, whatever the order of the list', () => {
+  const calls = [issued(20), issued(60), issued(110, pending), issued(120, pending), issued(3000), issued(4000)];
+  const strangers = listed(7000, 8000).map(entry => ({...entry, url: 'http://classic/api/y'}));
+  for (const requests of [[...listed(45, 62), ...strangers], [...strangers, ...listed(62, 45)]]) {
+    const found = reconcile(calls, requests, loads);
+    assert.deepEqual([found.missing, found.replaced.map(({at}) => at), found.extra, found.gap], [calls.slice(4), [110, 120], strangers, 42]);
+  }
 });
