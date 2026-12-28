@@ -350,7 +350,7 @@ Before both, `AudienceGuard` ends a new Run whose thread and Agent do not fit to
 - There is no switch that allows memory or tools for a group. The RFC says "by default" and names no way to change it.
 - A chat that outgrew the context window, or whose history the model refuses, gets the failure text for every further message. Nothing resets its thread.
 - If a model answers with text and an unasked tool call together, the chat gets the failure text, and the thread keeps that text instead of the answer. In the messages of the thread, a later Run sees each settled answer as the chat got it, not the text of a provider error or a note that DeerFlow added. After a retry, by `bot retry` or after a crash, the thread can also keep the answer of the attempt that was given up, which the chat did not get.
-- A tool call that cannot be parsed counts as no call. It does not run, and the chat gets the text that came with it.
+- If the only tool calls in an answer cannot be parsed, none runs, and the chat gets the visible text that came with them.
 - A model provider that accepts a request and then stays silent usually reaches `BOT_TURN_TIMEOUT` before the Run ends. That holds the queue, also for the owner, and there is no command that skips an external message.
 - An external route is one conversation. The Host cannot tell the members of a group apart, and the adapter must authenticate the chat.
 - An external route cannot be removed or turned into the owner's route. `delete` removes all of them with the Bot, and a Bot registered again under the same name inherits none.
