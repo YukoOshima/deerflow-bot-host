@@ -10,7 +10,9 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -573,6 +575,288 @@ def test_catalog_selections_require_operator_admission(service):
     assert service.execute('personas', 'heron') == []
 
 
+CATALOG_POLICY = {'avatar': 'bot', 'model': 'deerflow:custom', 'skills': [], 'tools': []}
+
+
+class SlowCatalog:
+    """A catalog whose calls wait until the test releases them."""
+
+    def __init__(self):
+        self.entered, self.release = threading.Event(), threading.Event()
+        self.calls, self.refusal = [], None
+        self.mcp = SimpleNamespace(revoke=lambda root: None)
+
+    def wait(self, call):
+        self.calls.append(call)
+        self.entered.set()
+        assert self.release.wait(20)
+        if self.refusal:
+            raise ValueError(self.refusal)
+
+    def options(self):
+        self.wait('options')
+        return {'models': [{'id': 'custom'}]}
+
+    def resolve(self, policy):
+        self.wait('resolve')
+        return {}
+
+    def close(self):
+        self.release.set()
+
+
+@pytest.fixture
+def slow():
+    """A served host with the stopped Bots heron and crane. `slow.ask` sends a command in its own thread."""
+    with tempfile.TemporaryDirectory(dir='/tmp') as state:
+        control = str(Path(state) / 'control.sock')
+        with host.Server(control, host.Handler) as server:
+            service = server.host = Host(Path(state), FakeUnit, idle=0, pump=Answers)
+            catalog = service.catalog = SlowCatalog()
+            service.execute('register', 'heron', 'chat', 'Heron', '')
+            service.execute('register', 'crane', 'other')
+            thread = threading.Thread(target=server.serve_forever, args=(.01,))
+            thread.start()
+
+            def request(*command):
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(10)
+                    client.connect(control)
+                    client.sendall(json.dumps(command).encode() + b'\n')
+                    return json.loads(client.makefile().readline())
+
+            with ThreadPoolExecutor() as pool:
+                def ask(*command):
+                    answer = pool.submit(request, *command)
+                    until(lambda: catalog.entered.is_set() or answer.done(), timeout=5)
+                    return answer
+
+                try:
+                    yield SimpleNamespace(server=server, service=service, catalog=catalog, request=request, ask=ask)
+                finally:
+                    with server.commands:
+                        server.closing = True
+                    catalog.release.set()
+                    server.shutdown()
+                    thread.join()
+                    service.close()
+
+
+def heron(service):
+    return next(row for row in service.execute('status') if row['bot'] == 'heron')
+
+
+@pytest.mark.parametrize('command', [
+    ['options'], ['desk', None, ['options']], ['register', 'new', 'third', 'New', '', CATALOG_POLICY],
+    ['desk', None, ['register', 'new', 'third', 'New', '', CATALOG_POLICY]],
+    ['update', 'heron', 'chat', 'Edit', '', CATALOG_POLICY], ['desk', None, ['update', 'heron', 'chat', 'Edit', '', CATALOG_POLICY]]])
+def test_a_slow_catalog_holds_up_only_its_own_command(slow, monkeypatch, command):
+    if command[:1] == ['desk'] and command[2][0] == 'update':
+        command = ['desk', None, [*command[2], heron(slow.service)['config_version']]]
+    ticks, tick = [], slow.service.tick
+    monkeypatch.setattr(slow.service, 'tick', lambda: (ticks.append(1), tick()))
+    answer = slow.ask(*command)
+    assert slow.catalog.entered.is_set()
+    seen = len(ticks)
+    until(lambda: len(ticks) > seen + 2, timeout=5)
+    assert slow.request('send', 'other', '1', 'hi')['seq'] == 1
+    until(lambda: slow.request('receipt', 'crane', 1)['reply'] == 'ok', timeout=5)
+    assert {row['bot'] for row in slow.request('status')} == {'heron', 'crane'} and not answer.done()
+    slow.catalog.release.set()
+    result = answer.result(timeout=5)
+    assert 'error' not in result and len(slow.catalog.calls) == 1
+    if 'update' in str(command):
+        worker = slow.service.pumps['heron']
+        assert heron(slow.service)['policy'] == worker.runtime.policy == CATALOG_POLICY and type(worker.runtime.policy) is dict
+    elif 'register' in str(command):
+        assert slow.service.pumps['new'].runtime.policy == CATALOG_POLICY
+    else:
+        assert result['models'] == [{'id': 'custom'}]
+
+
+def replace_heron(slow):
+    slow.request('delete', 'heron', 'chat')
+    until(lambda: 'heron' not in slow.service.pumps, timeout=5)
+    assert 'error' not in slow.request('register', 'heron', 'chat', 'Second', '')
+
+
+@pytest.mark.parametrize('desk', [False, True])
+@pytest.mark.parametrize('change', ['profile', 'registration', 'mail', 'busy', 'delete'])
+def test_an_update_is_checked_again_after_a_slow_catalog(slow, monkeypatch, change, desk):
+    command = ['update', 'heron', 'chat', 'Late', '', CATALOG_POLICY]
+    if desk or change == 'profile':
+        command.append(heron(slow.service)['config_version'])
+    answer = slow.ask(*(['desk', None, command] if desk else command))
+    assert slow.catalog.entered.is_set()
+    if change == 'profile':
+        assert 'error' not in slow.request('update', 'heron', 'chat', 'First', '', {**CATALOG_POLICY, 'model': 'fixture'})
+    elif change == 'registration':
+        replace_heron(slow)
+    elif change == 'mail':
+        monkeypatch.setattr(slow.service.pumps['heron'], 'refusal', lambda: 'not verified')
+        assert slow.request('send', 'chat', '1', 'hi')['seq'] == 1
+    elif change == 'busy':
+        monkeypatch.setattr(slow.service.pumps['heron'], 'phase', 'busy')
+    else:
+        slow.request('delete', 'heron', 'chat')
+    slow.catalog.release.set()
+    result = answer.result(timeout=5)
+    assert result['error']
+    if desk and change in ('profile', 'registration'):
+        assert result['stale']
+    assert slow.catalog.calls == ['resolve']
+    assert 'Late' not in [row['display_name'] for row in slow.service.execute('status')]
+
+
+@pytest.mark.parametrize('desk', [False, True])
+def test_a_catalog_update_does_not_read_the_policy_of_another_bot(service, desk):
+    service.catalog = SlowCatalog()
+    service.catalog.release.set()
+    service.execute('register', 'crane', 'other', 'Crane', '')
+    command = ['update', 'heron', 'chat', 'Edit', '', CATALOG_POLICY]
+    if desk:
+        command = ['desk', None, [*command, service.store.config_versions()['heron']]]
+    service.store.db.execute("UPDATE profiles SET policy='{' WHERE bot='crane'")
+    with pytest.raises(json.JSONDecodeError):
+        service.store.catalog()
+    finish = service.prepare(command)()
+    assert finish() == {'bot': 'heron', 'route': 'chat'}
+    assert service.catalog.calls == ['resolve'] and service.pumps['heron'].runtime.policy == CATALOG_POLICY
+    assert service.registration_id('heron') == service.pumps['heron'].registration_id
+    assert service.registration_id('crane') == service.pumps['crane'].registration_id
+    assert service.registration_id('unknown') is None
+
+
+def test_a_malformed_policy_of_one_running_bot_does_not_end_the_server_loop(slow, monkeypatch):
+    service, policy = slow.service, {**CATALOG_POLICY, 'model': 'fixture'}
+    assert 'error' not in slow.request('update', 'crane', 'other', 'Crane', '', policy)
+    ticks, tick, pumps = [], service.tick, dict(service.pumps)
+    monkeypatch.setattr(service, 'tick', lambda: (tick(), ticks.append(1)))
+    with service.store.lock:
+        assert service.store.db.execute("UPDATE profiles SET policy='{' WHERE bot='crane'").rowcount == 1
+    with pytest.raises(json.JSONDecodeError):
+        service.store.catalog()
+    seen = len(ticks)
+    until(lambda: len(ticks) > seen + 2, timeout=5)
+    slow.catalog.release.set()
+    assert slow.request('update', 'heron', 'chat', 'Edit', '', CATALOG_POLICY) == {'bot': 'heron', 'route': 'chat'}
+    assert slow.catalog.calls == ['resolve'] and pumps['heron'].runtime.policy == CATALOG_POLICY
+    assert slow.request('alarm', 'heron', 'due', 0, 'wake') == {'scheduled': 'due'}
+    until(lambda: slow.request('receipt', 'heron', 1).get('reply') == 'ok', timeout=5)
+    receipt = slow.request('receipt', 'heron', 1)
+    assert (receipt['source'], receipt['event_id'], receipt['text']) == ('alarm', 'due', 'wake')
+    assert slow.request('send', 'other', '1', 'hi') == {'bot': 'crane', 'seq': 1}
+    until(lambda: slow.request('receipt', 'crane', 1).get('reply') == 'ok', timeout=5)
+    with pytest.raises(json.JSONDecodeError):
+        service.build(pumps['crane'].registration_id)
+    assert pumps['crane'].runtime.policy == policy
+    seen = len(ticks)
+    until(lambda: len(ticks) > seen + 2, timeout=5)
+    assert service.pumps == pumps and all(worker.is_alive() for worker in pumps.values())
+
+
+def test_a_retry_that_cannot_build_its_worker_changes_nothing_until_the_profile_is_repaired(slow, monkeypatch):
+    service, policy = slow.service, {**CATALOG_POLICY, 'model': 'fixture'}
+    blocked, crane = service.pumps['heron'], service.pumps['crane']
+
+    def fail(event):
+        service.store.record_import('heron', event['seq'], 'failed-run')
+        raise RuntimeError('failed run')
+
+    def orphans():
+        with service.store.lock:
+            return [tuple(row) for row in service.store.db.execute('SELECT bot,seq,attempt,run_id FROM orphans')]
+
+    monkeypatch.setattr(blocked, 'attempt', fail)
+    slow.request('send', 'chat', '1', 'first')
+    slow.request('send', 'chat', '2', 'second')
+    blocked.join(5)
+    token = heron(service)['retry_token']
+    held, receipt = dict(service.store.pending('heron')), service.store.receipt('heron', 1)
+    assert held['run_id'] == 'failed-run'
+    ticks, tick = [], service.tick
+    monkeypatch.setattr(service, 'tick', lambda: (tick(), ticks.append(1)))
+    with service.store.lock:
+        assert service.store.db.execute("UPDATE profiles SET policy='{' WHERE bot='heron'").rowcount == 1
+    for command in (['retry', 'heron', 'chat', token], ['desk', None, ['retry', 'heron', 'chat', token]]):
+        assert 'property name' in slow.request(*command)['error']
+        assert service.pumps == {'heron': blocked, 'crane': crane}
+        assert blocked.recoverable() and blocked.retry_token == token
+        assert dict(service.store.pending('heron')) == held and service.store.receipt('heron', 1) == receipt
+        assert orphans() == []
+    seen = len(ticks)
+    until(lambda: len(ticks) > seen + 2, timeout=5)
+    assert slow.request('send', 'other', '1', 'hi') == {'bot': 'crane', 'seq': 1}
+    until(lambda: slow.request('receipt', 'crane', 1).get('reply') == 'ok', timeout=5)
+
+    assert slow.request('update', 'heron', 'chat', 'Heron', '', policy) == {'bot': 'heron', 'route': 'chat'}
+    assert 'error' in slow.request('retry', 'heron', 'wrong', token)
+    assert service.pumps['heron'] is blocked and dict(service.store.pending('heron')) == held and orphans() == []
+    assert slow.request('retry', 'heron', 'chat', token) == {'retrying': 'heron'}
+    assert 'stale retry' in slow.request('retry', 'heron', 'chat', token)['error']
+    until(lambda: slow.request('receipt', 'heron', 2).get('reply') == 'ok', timeout=5)
+    assert [service.store.receipt('heron', seq)['attempt'] for seq in (1, 2)] == [held['attempt'] + 1, 1]
+    assert orphans() == [('heron', 1, held['attempt'], 'failed-run')]
+    replacement = service.pumps['heron']
+    assert replacement.runtime is not blocked.runtime and replacement.runtime.policy == policy
+    assert replacement.registration_id == blocked.registration_id and service.pumps['crane'] is crane
+
+
+def test_a_malformed_policy_stops_a_starting_host_before_any_worker(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'chat', 'Heron', '', CATALOG_POLICY)
+    store.register('crane', 'other', 'Crane', '', CATALOG_POLICY)
+    store.db.execute("UPDATE profiles SET policy='{' WHERE bot='crane'")
+    store.close()
+    started = []
+
+    class Recorded(Answers):
+        def start(self):
+            started.append(self.bot)
+
+    with pytest.raises(json.JSONDecodeError):
+        Host(tmp_path, FakeUnit, idle=0, pump=Recorded)
+    assert started == []
+
+
+@pytest.mark.parametrize('command', [
+    ['register', 'new', 'third', 'New', '', CATALOG_POLICY], ['update', 'heron', 'chat', 'Late', '', CATALOG_POLICY], ['options']])
+def test_a_host_that_stops_during_a_slow_catalog_call_commits_nothing(slow, command):
+    answer = slow.ask(*command)
+    assert slow.catalog.entered.is_set()
+    with slow.server.commands:
+        slow.server.closing = True
+    slow.catalog.release.set()
+    assert answer.result(timeout=5) == {'error': 'host stopping'}
+    assert {row['bot']: row['display_name'] for row in slow.service.execute('status')} == {'heron': 'Heron', 'crane': ''}
+
+
+def test_concurrent_registrations_of_one_name_commit_once(slow):
+    command = ['register', 'new', 'third', 'New', '', CATALOG_POLICY]
+    answers = [slow.ask(*command), slow.ask(*command)]
+    until(lambda: len(slow.catalog.calls) == 2, timeout=5)
+    slow.catalog.release.set()
+    results = [answer.result(timeout=5) for answer in answers]
+    assert sorted('error' in result for result in results) == [False, True]
+
+
+def test_a_refused_command_makes_no_catalog_call_and_a_refused_selection_commits_nothing(slow, monkeypatch):
+    late = ['update', 'heron', 'chat', 'Late', '', CATALOG_POLICY]
+    for command in (['desk', 'account', ['options']], ['desk', 'account', ['register', 'new', 'third', 'New', '', CATALOG_POLICY]],
+                    ['desk', None, late], ['desk', None, ['register-for', 'account', *late[1:]]],
+                    ['register', 'new', 'third', 'New', '', {'model': 'deerflow:custom'}],
+                    ['update', 'heron', 'chat', 'Late', '', {**CATALOG_POLICY, 'tools': ['bash']}]):
+        assert slow.request(*command)['error']
+    with monkeypatch.context() as owned:
+        owned.setattr(slow.service, 'owners', object())
+        assert slow.request('desk', 'account', [*late, 'version']) == {'error': 'unknown bot'}
+    assert slow.catalog.calls == []
+    slow.catalog.refusal = 'unknown DeerFlow model'
+    slow.catalog.release.set()
+    assert slow.request(*late) == {'error': 'unknown DeerFlow model'}
+    assert slow.catalog.calls == ['resolve'] and heron(slow.service)['display_name'] == 'Heron'
+
+
 def test_host_model_policy_survives_restart(tmp_path, monkeypatch):
     monkeypatch.setenv('BOT_MODEL_API_KEY', 'key')
     monkeypatch.setenv('BOT_MODEL_BASE_URL', 'http://127.0.0.1:9/v1')
@@ -795,6 +1079,158 @@ def test_an_operator_can_retry_a_blocked_delete(service, monkeypatch):
     service.execute('register', 'heron', 'chat')
     service.execute('send', 'chat', '1', 'hi')
     until(lambda: service.tick() or service.store.catalog()[0]['ack'] == 1, timeout=5)  # the server ticks as well
+
+
+@pytest.fixture(params=['local', 'cloud'])
+def built(request, tmp_path):
+    """A host with the Bot heron that lists the units it builds. `during` runs once, inside the next construction."""
+    service = Host(tmp_path, idle=600, pump=Answers)
+    service.built, service.during = [], None
+
+    def enter(unit):
+        service.built.append(unit)
+        action, service.during = service.during, None
+        if action:
+            action()
+
+    if request.param == 'cloud':
+        cloud = pytest.importorskip('cloud')
+
+        class CloudUnit(FakeUnit, cloud.KubernetesRuntime):
+            def __init__(self, root, cluster, store):
+                enter(self)
+                cloud.KubernetesRuntime.__init__(self, root, cluster, store)
+
+        cluster = SimpleNamespace(namespace='bots', bucket=None, endpoint=None, close=lambda: None)
+        cluster.runtime = lambda root, store: CloudUnit(root, cluster, store)
+        service.cloud, service.store.cloud = cluster, 'target'
+    else:
+        class LocalUnit(FakeUnit):
+            def __init__(self, root):
+                enter(self)
+                super().__init__(root)
+
+        service.backend = LocalUnit
+    try:
+        service.execute('register', 'heron', 'chat', 'Old', 'old instructions')
+        yield service
+    finally:
+        service.close()
+
+
+def forget(service, replace):
+    service.store.begin_delete('heron')
+    service.store.finish_delete('heron')
+    if replace:
+        service.store.register('heron', 'chat', 'New', 'new instructions')
+
+
+def assert_only_the_catalog_runs(service, replaced):
+    """After the next tick: the worker of the replacement with its own profile, or no worker at all."""
+    until(lambda: service.tick() or all(worker.registration_id in {row['registration_id'] for row in service.store.catalog()}
+                                        for worker in service.pumps.values()), timeout=5)
+    service.tick()
+    assert list(service.pumps) == (['heron'] if replaced else [])
+    if replaced:
+        worker, row = service.pumps['heron'], service.store.catalog()[0]
+        assert worker.registration_id == row['registration_id'] and worker.is_alive()
+        assert (worker.runtime.display_name, worker.runtime.instructions) == ('New', 'new instructions')
+        assert not service.cloud or worker.runtime.unit == service.store.cloud_unit('heron')['unit']
+        service.execute('send', 'chat', '1', 'hi')
+        until(lambda: service.store.receipt('heron', 1)['reply'] == 'ok', timeout=5)
+
+
+@pytest.mark.parametrize('replaced', [False, True])
+def test_a_delete_that_ends_during_a_tick_is_not_undone(built, monkeypatch, replaced):
+    ended, read = built.pumps['heron'], built.store.roster
+
+    def stale():
+        rows = read()
+        monkeypatch.setattr(built.store, 'roster', read)
+        built.execute('delete', 'heron')
+        ended.join(5)
+        assert ended.phase == 'deleted'
+        if replaced:
+            built.store.register('heron', 'chat', 'New', 'new instructions')
+        return rows
+
+    monkeypatch.setattr(built.store, 'roster', stale)
+    built.tick()
+    assert ended.phase == 'deleted' and len(built.built) == 1 and built.pumps.get('heron') in (None, ended)
+    assert_only_the_catalog_runs(built, replaced)
+
+
+@pytest.mark.parametrize('replaced', [False, True])
+@pytest.mark.parametrize('moment', ['before the unit', 'inside the unit', 'after the unit'])
+def test_a_registration_that_ends_while_its_worker_is_built_is_not_started(built, monkeypatch, moment, replaced):
+    ended = built.pumps.pop('heron')
+    ended.shutdown.set()
+    ended.join(5)
+    if moment == 'inside the unit':
+        built.during = lambda: forget(built, replaced)
+    else:
+        owner, name = (built.store, 'roster') if moment == 'before the unit' else (built, 'worker')
+        original = getattr(owner, name)
+
+        def interrupted(*arguments):
+            result = original(*arguments)
+            monkeypatch.setattr(owner, name, original)
+            forget(built, replaced)
+            return result
+
+        monkeypatch.setattr(owner, name, interrupted)
+    built.tick()
+    assert not built.pumps
+    assert_only_the_catalog_runs(built, replaced)
+
+
+def test_a_worker_that_failed_after_its_bot_was_forgotten_does_not_hold_the_name(built, monkeypatch):
+    ended, truncate, outcomes = built.pumps['heron'], built.store._truncate_wal, iter([True, False])
+
+    def fail_last():
+        if next(outcomes, True):
+            return truncate()
+        raise sqlite3.OperationalError('disk')
+
+    monkeypatch.setattr(built.store, '_truncate_wal', fail_last)
+    built.execute('delete', 'heron')
+    ended.join(5)
+    assert ended.phase == 'blocked' and not built.store.catalog()
+    built.store.register('heron', 'chat', 'New', 'new instructions')
+    assert_only_the_catalog_runs(built, True)
+
+
+def test_a_retry_does_not_reach_the_mail_of_a_later_registration(built, monkeypatch):
+    blocked = built.pumps['heron']
+
+    def fail(event):
+        raise RuntimeError('failed run')
+
+    monkeypatch.setattr(blocked, 'attempt', fail)
+    built.execute('send', 'chat', '1', 'old')
+    blocked.join(5)
+    token = blocked.retry_token
+    assert blocked.recoverable()
+    forget(built, replace=True)
+    built.execute('send', 'chat', '1', 'hi')
+    queued = dict(built.store.pending('heron'))
+    with pytest.raises(ValueError, match='stale retry'):
+        built.execute('retry', 'heron', 'chat', token)
+    assert dict(built.store.pending('heron')) == queued and built.pumps['heron'] is blocked
+    assert_only_the_catalog_runs(built, True)
+
+
+def test_a_unit_that_cannot_be_built_for_a_registered_bot_is_still_an_error(built):
+    ended = built.pumps.pop('heron')
+    ended.shutdown.set()
+    ended.join(5)
+
+    def fail():
+        raise TypeError('broken backend')
+
+    built.during = fail
+    with pytest.raises(TypeError, match='broken backend'):
+        built.tick()
 
 
 def test_a_stuck_kill_does_not_stall_other_bots(service, monkeypatch):

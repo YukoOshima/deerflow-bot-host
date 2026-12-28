@@ -24,7 +24,60 @@ Before each boot the host requires all of these, and a denied or incomplete answ
 
 - The claim and the volume are `ReadWriteOncePod`, bound to each other, with the `Delete` reclaim policy and the CSI deletion finalizer.
 - The `CSIDriver` object exists and reports `attachRequired: true`. Without an attach step the cluster has no record that shows a detached volume.
-- No `VolumeAttachment` names the volume. The host waits up to two minutes for the last one to go.
+- The claim and the volume have the [recorded identity](#volume-identity), also after the wait for the detach.
+- No `VolumeAttachment` leads to the volume, by its name or inline by its driver and handle. The host waits up to two minutes for the last one to go. An attachment of any volume that does not have exactly one valid source, such as `source: {}`, blocks the boot, because it could be the one of this volume.
+
+## Volume identity
+
+A name does not identify a disk: someone can delete a claim or a volume and create another one with the same name. So `control.db` keeps five values for each registration, in `cloud_units`:
+
+| Column | Source |
+| --- | --- |
+| `volume` | `spec.volumeName` of the claim |
+| `claim_uid` | `metadata.uid` of the claim, which `spec.claimRef.uid` of the volume must repeat |
+| `volume_uid` | `metadata.uid` of the volume |
+| `csi_driver`, `csi_handle` | `spec.csi.driver` and `spec.csi.volumeHandle` of the volume |
+
+The first bind writes all five in one transaction, before the first Pod. After that only a [restore](SNAPSHOTS.md#restore-a-lost-kubernetes-volume) replaces them, also all at once. A missing, partial or malformed identity is refused, never completed.
+
+| When | What a mismatch prevents |
+| --- | --- |
+| Before a boot or a snapshot, and again right before the Gateway Pod is requested | Nothing is created in the cluster |
+| When the Gateway or maintenance Pod runs | The host sends no message and fetches no archive. It ends the Pod |
+| Before a delete removes the claim | The claim and the volume stay. The Pod of this unit is stopped first, because that is a fence and touches no volume |
+| Before a restore uploads, and before it registers | See [the steps of the restore](SNAPSHOTS.md#steps-of-the-restore) |
+
+`cloud volume identity changed` in `status` means that the cluster has another claim, volume or disk under the registered names. **Do not edit `control.db` to accept it.** Compare `identity` and `observed` in `cloud_recovery.py inspect`, find out who replaced the object, and look for the original disk at the storage provider. If the registered claim and volume are really lost, remove the replacement yourself and use a restore.
+
+### Volumes without a recorded identity
+
+Releases before this one registered only the volume name. The first start of this release adds the empty columns and changes nothing else. **It never fills them from the cluster**, because it cannot know whether the present claim is still the original one. Such a Bot is `blocked` at its next wake, snapshot or delete with `has no recorded identity`. Its messages wait, and its claim and volume stay as they are. Reconcile each Bot by hand:
+
+1. Stop the host, and run `inspect` with the same `BOT_KUBE_*` and `BOT_SNAPSHOT_*` settings as the host. If `record`, `pod` or `secret` is not empty, settle it first, as [after a host loss](#recover-after-host-loss); `stop` and `release` need no identity.
+
+   ```sh
+   .venv/bin/python cloud_recovery.py --root .state/cloud inspect heron
+   ```
+2. **Prove that `observed` is the original.** `observed` is only what the cluster has now. Use sources that a replacement would not share:
+   - `volume` must be the registered name. The usual external provisioner names a volume `pvc-<UID of its claim>`, so the name that was registered at the first boot then repeats `observed.claim_uid`. With another naming scheme this check says nothing.
+   - The creation times of the claim and the volume must fit the first boot of the Bot, not a later date: `kubectl -n <namespace> get pvc bot-<unit> -o yaml` and `kubectl get pv <volume> -o yaml`.
+   - The disk `observed.handle` must exist at the storage provider with a matching creation time and without a restore or a copy in its history. Check the audit log of the cluster for deletes of either object, if you have one.
+3. Repeat the values to the tool:
+
+   ```sh
+   .venv/bin/python cloud_recovery.py --root .state/cloud reconcile-volume heron \
+     --volume <observed.volume> --claim-uid <observed.claim_uid> --volume-uid <observed.volume_uid> \
+     --driver <observed.driver> --handle <observed.handle> --volume-verified
+   ```
+4. Start the host.
+
+`--volume-verified` is your statement for step 2. **If it is wrong, the Bot runs on the disk of someone else or on an old copy.** The boot guard on the volume refuses many wrong disks by its generation, but not a copy of the right one. If you cannot prove the origin, do not reconcile.
+
+The command changes only `control.db`. It refuses values that differ from the cluster, a claim that is not bound, a volume that is being deleted, a second volume with the same claim or disk, any attachment, an open boot and an unfinished restore. It never replaces an identity that is already recorded, and it has no override. With a release, use `botctl call recover reconcile-volume` with the same arguments. For a host in owner mode, add `--owner-mode` before the command; `botctl` does that itself.
+
+**If the claim and the volume are already gone,** there is nothing to reconcile. A wake is refused with `registered cloud volume missing` as before, and a [restore](SNAPSHOTS.md#restore-a-lost-kubernetes-volume) or a delete works without an identity. The checks can then look for the lost volume by its name and its claim only, not by its disk.
+
+A partial or malformed identity comes from a damaged or edited ledger. No command repairs it. Return to a [backup](DEPLOY.md) of the whole state.
 
 ## Permissions
 
@@ -42,7 +95,9 @@ Bold entries are new. The acceptance run also needs `list` on `pods`, `secrets` 
 
 `list` on `persistentvolumes` lets the controller read the metadata of every volume in the cluster, because Kubernetes cannot limit it to one claim. Every delete needs it, also for a Bot that never started. The controller never deletes a `PersistentVolume` and needs no such right.
 
-**Upgrade:** let every Bot go idle before you replace the host code. A Pod from the earlier version has no finalizer, so its end can be missed and then needs the manual release. Grant the new rights first. Without them boots or deletes block until you grant them and retry.
+**Upgrade:** let every Bot go idle before you replace the host code. A Pod from the earlier version has no finalizer, so its end can be missed and then needs the manual release. Grant the new rights first. Without them boots or deletes block until you grant them and retry. Then [reconcile every Bot that already has a volume](#volumes-without-a-recorded-identity).
+
+**Downgrade:** an earlier release ignores the identity and checks the volume name only. A volume that it registers has no identity, and one that it restores contradicts the recorded one. This release refuses both.
 
 ## Recover after host loss
 
@@ -70,7 +125,7 @@ If the node does not answer:
 
 1. Power the node off, or cut it from the storage, at the infrastructure provider. Confirm this there, not in Kubernetes.
 2. Have the cluster administrator follow [non-graceful node shutdown](https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/#non-graceful-node-shutdown). The cluster then ends the Pod and detaches the volume.
-3. Run `inspect` again. `attached` must be empty.
+3. Run `inspect` again. `attached` must be empty. It covers the registered volume, its disk, the volume that the claim names now and the one of an unfinished restore. One malformed attachment in the cluster fails the command.
 4. Release exactly the boot and node that `inspect` shows, then start the host:
 
 ```sh
@@ -112,7 +167,7 @@ Delete ends the recorded boot first, then waits until the Pod, Secret, claim, vo
 
 RFC gate 4 asks for a delete of an unreachable Bot. Here the route is closed at once, but the volume stays until the writer is proven stopped or released by hand. Removing a volume under a writer that may still run could not be verified.
 
-The host registers a volume name only after claim and volume prove that they match. If the claim vanishes before that, the host knows no name. So a missing claim or registered volume does not finish a delete. The host also lists all volumes and requires that no `claimRef` names the namespace and claim `bot-<cloud_unit>` of this registration. A denied, partial or malformed listing blocks the delete. Volumes of other claims are ignored.
+The host registers a volume only after claim and volume prove that they match, and deletes the claim only while both have the [registered identity](#volume-identity). If the claim vanishes before that, the host knows no name. So a missing claim or registered volume does not finish a delete. The host also lists all volumes and requires that no `claimRef` names the namespace and claim `bot-<cloud_unit>` of this registration and that no volume of any name has the registered disk. A denied, partial or malformed listing blocks the delete, and so does another volume under the registered name. Other volumes are ignored.
 
 ### A volume is left without its claim
 
@@ -181,6 +236,9 @@ These need changes outside the cloud modules:
 - While the host is down, a deleted Pod stays `Terminating` because of the finalizer. This also holds up `kubectl drain`. Start the host or run `stop`.
 - The proof trusts the kubelet, the Kubernetes API and its administrators. Someone who edits Pod status or finalizers can forge it.
 - The storage provider, not this code, must refuse writes from a detached node. Check that for your driver.
+- The identity is as good as the API. A driver that gives a new disk the handle of an old one, or a provider that restores other data into the same disk, is not detected.
+- The first bind trusts the claim named after the random `cloud_unit`. No data of the Bot exists before it.
+- A Pod names its claim, not a UID. A claim that is replaced between the last check and the start of the Pod is noticed only when the Pod runs. The boot guard on the volume is the only check before that.
 - Losing the host state directory loses the record. The volume generation marker still rejects another registration, but nothing here can release the old one.
 - Absence is what the APIs show. It does not cover provider backups, replicas or physical erasure.
 - The volume listing shows one moment. If someone else deletes a claim while its volume is still being created, or a claim request without an answer lands late, a volume can appear after the check.

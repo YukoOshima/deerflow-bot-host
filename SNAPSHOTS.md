@@ -89,7 +89,7 @@ docker build -f Dockerfile.cloud --build-arg BASE=bot-gateway:f9eb28d -t "$BOT_K
 What differs from the [order above](#order):
 
 1. A quiet stop means that the drain ended with `drained`, that the kubelet [proved the stop](CLOUD.md#what-counts-as-a-stopped-writer), and that it reported exit code 0 or 143 for the Gateway container. An operator's word, a Pod that never ran and any other exit code are not enough.
-2. After the plan, the host checks the cluster conditions of the [manual snapshot](#steps): the unit and epoch of the plan are the recorded ones, no restore is unfinished, no Pod, Secret or open boot is left, and the volume is the registered one, exclusive and detached. Then the bucket must answer a read. A failure up to here has requested no Pod.
+2. After the plan, the host checks the cluster conditions of the [manual snapshot](#steps): the unit and epoch of the plan are the recorded ones, no restore is unfinished, no Pod, Secret or open boot is left, and the volume has the [registered identity](CLOUD.md#volume-identity) and is exclusive and detached. Then the bucket must answer a read. A failure up to here has requested no Pod.
 3. The maintenance Pod builds the archive, and the host fetches it and **ends the Pod with proof before anything is uploaded**. The Pod gets no storage credential.
 4. A child process of the host checks the archive as a restore would, and publishes it. It holds the lock of the unit, so the next host waits for it.
 
@@ -212,7 +212,7 @@ The command prints the manifest. `recorded` says whether `control.db` now names 
 | The namespace has the recorded UID; bucket, endpoint and storage class are those of the registration | host |
 | `--unit` and `--epoch` are the recorded unit and the last epoch issued, and that epoch was confirmed | host |
 | No Pod or Secret of the unit exists, and no recorded boot may still run | host |
-| The claim is bound to the recorded volume, both are exclusive, and no `VolumeAttachment` is left | host |
+| The claim and the volume have the [recorded identity](CLOUD.md#volume-identity), are bound and exclusive, and no `VolumeAttachment` is left. The identity is checked again when the Pod runs, before the transfer | host |
 | Every message is answered, no alarm is due, and the Bot is not being deleted | host |
 | `control.db` holds no open boot of the Bot (`bots.boot`) | host |
 | The bucket answers a read | host |
@@ -275,7 +275,8 @@ Exit code 0 and `"verified": true` mean that every check passed. Anything else i
 | `<bot>.login` is readable. Its content is not compared with the snapshot | host disk |
 | No boot is recorded in `units/<bot>.boot`, not even a settled one | host disk |
 | The namespace UID, storage class, bucket and endpoint are those of the registration | cluster, settings |
-| No Pod, Secret or claim of the unit, no registered volume, no other volume whose `claimRef` names the claim, and no `VolumeAttachment` of the volume | cluster |
+| The recorded [identity of the volume](CLOUD.md#volume-identity) is complete, or completely empty as an earlier release left it | `control.db` |
+| No Pod, Secret or claim of the unit, no registered volume, no other volume whose `claimRef` names the claim or that has the registered disk, and no `VolumeAttachment` of the volume or its disk | cluster |
 | `MANIFEST` is exactly the recorded one, no object of a later epoch exists, and nothing foreign is under the prefix | bucket |
 | The payload has the recorded size and SHA-256, the archive passes the checks of a [restore](#restore-into-a-staging-directory), and the database its integrity check | bucket |
 
@@ -292,13 +293,13 @@ A pass says that these conditions held while the command ran. Nothing records it
 
 It does not show either:
 
-- that the old disk is erased, or that no node or provider snapshot still has it. The cluster knows only its own objects, and a disk that was imported under another volume name is not found;
+- that the old disk is erased, or that no node or provider snapshot still has it. The cluster knows only its own objects. A disk that was imported under another volume name is found only if its driver and handle were recorded, so not for a volume [without a recorded identity](CLOUD.md#volumes-without-a-recorded-identity);
 - that `control.db` is current. Objects of later epochs reveal an old ledger, but later boots that published nothing do not. Never use it on a restored backup of the state;
 - that a new volume can be created, that the image starts, or that the Gateway accepts the data and the login.
 
 ### What it touches
 
-It sends only reads to the cluster and the bucket, opens `control.db` read-only and does not run the recovery of a host start. It can create an empty `<bot>.lock` or `.control.lock`, and SQLite can leave its `-wal` and `-shm` files beside `control.db`.
+It sends only reads to the cluster and the bucket, opens `control.db` read-only, also one that an earlier release left, and does not run the recovery of a host start. It can create an empty `<bot>.lock` or `.control.lock`, and SQLite can leave its `-wal` and `-shm` files beside `control.db`.
 
 The archive and its database are plain text in `<bot>.snapshot`, open to your account only, and are removed at the end, also after an error, Ctrl-C, SIGTERM or a closed terminal. After a `kill -9` or a power loss they stay until the next start of the host. The command needs room for both copies and does not check it first. The other files in the archive are not unpacked. The credentials need `s3:GetObject` and the three list rights of a [cleanup](README.md#kubernetes-sandbox), and the cluster rights that the host has.
 
@@ -330,14 +331,14 @@ The command holds the locks of the ledger and of the unit from the first check t
 
 1. It does everything that [`verify-restore`](#check-a-snapshot-against-a-lost-kubernetes-volume) does, and keeps the verified archive.
 2. It lists every volume of the cluster by name, UID and disk.
-3. It opens a **record of the restore** in `control.db`, with a random operation ID. From here on the Bot can neither wake nor be deleted, and a snapshot, a check or another restore is refused.
+3. It opens a **record of the restore** in `control.db`, with a random operation ID. A ledger of an earlier release gets its missing columns in the same transaction. From here on the Bot can neither wake nor be deleted, and a snapshot, a check or another restore is refused.
 4. It creates the claim `bot-<unit>` with the annotation `deerflow.io/restore: <operation>`, and goes on only with the answer to this request. The UIDs of the claim and its volume go into the record.
-5. It requires a new volume: not in the list of step 2 by name, UID or disk, provisioned by its CSI driver, the only one of the claim, exclusive, and attached nowhere.
+5. It requires a new volume: neither in the list of step 2 nor the lost one by name, UID or disk, provisioned by its CSI driver, the only one of the claim, exclusive, and attached nowhere.
 6. It records a boot and starts the maintenance Pod with the name, finalizer and record of a Gateway Pod. The boot record names the lost volume, because that one is still registered.
-7. It checks the claim and the volume again and uploads the archive, up to three times. **Only the status `restored` with the values of this job counts**, never the answer to the upload.
+7. It checks the whole [identity](CLOUD.md#volume-identity) of the claim and the volume again and uploads the archive, up to three times. **Only the status `restored` with the values of this job counts**, never the answer to the upload.
 8. It ends the Pod, waits for the [proof of a stopped writer](CLOUD.md#what-counts-as-a-stopped-writer), and waits until the new volume is detached.
-9. It checks again: the login, `MANIFEST` and later epochs, the namespace, the UIDs of the claim and the volume, no Pod, Secret or boot record, no lost volume, and no attachment of either one.
-10. In one transaction it compares the whole ledger entry of the Bot with the one from step 1, replaces the lost volume by the new one, and ends the record. No epoch, message or snapshot entry changes.
+9. It checks again: the login, `MANIFEST` and later epochs, the namespace, the identity of the claim and the volume, no Pod, Secret or boot record, no lost volume, and no attachment of either one.
+10. In one transaction it compares the whole ledger entry of the Bot with the one from step 1, replaces the lost volume by the new one with its name, both UIDs, driver and handle, and ends the record. There is no moment with a new name and an old identity. No epoch, message or snapshot entry changes.
 
 ### If the restore fails
 
@@ -378,7 +379,8 @@ After a `kill -9`, the archive in `<bot>.snapshot` stays until the next start of
 - It works for the last recorded snapshot only, and refuses whenever `verify-restore` does, for example after a failed boot.
 - What the archive leaves out is new or gone, as for a [staging restore](#restore-into-a-staging-directory). Cluster and storage rights are those of a snapshot and a normal wake.
 - The time limits of a [snapshot](#limits-of-the-cloud-snapshot) apply to the upload and the installation.
-- An older release does not know the record. Do not downgrade while a restore is unfinished.
+- An older release does not know the record. Do not downgrade while a restore is unfinished. A restore that an older release left unfinished can be discarded with this one.
+- A lost volume without a recorded identity can be restored. The new volume then gets a complete identity, but the lost disk is not searched for under another name.
 
 ## Restore into a fresh volume, in the Pod
 

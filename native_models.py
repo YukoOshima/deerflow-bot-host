@@ -14,6 +14,8 @@ from pathlib import Path
 import model_proxy
 from runtime import SOURCE
 
+REQUEST_TIMEOUT = 30
+
 
 @contextmanager
 def provider_boundary():
@@ -29,8 +31,18 @@ class Models:
         root = root.resolve(strict=True)
         if not (root / 'config.yaml').is_file():
             raise ValueError('missing DeerFlow config.yaml')
+        self.root = root
         self.lock = threading.Lock()
-        self.channel, child = Pipe()
+        self.closed = False
+        self._start()
+        try:
+            self.options()
+        except Exception:
+            self.close()
+            raise
+
+    def _start(self):
+        root = self.root
         paths = [SOURCE, SOURCE / 'packages/harness', SOURCE / 'packages/extension-api']
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, paths)), DEER_FLOW_PROJECT_ROOT=str(root),
                    DEER_FLOW_CONFIG_PATH=str(root / 'config.yaml'))
@@ -39,28 +51,50 @@ class Models:
         else:
             env.pop('DEER_FLOW_ENV_FILE', None)
             env['PYTHON_DOTENV_DISABLED'] = '1'
-        with child:
-            self.worker = subprocess.Popen([sys.executable, __file__, str(child.fileno())], env=env, cwd=root,
-                                           pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL, start_new_session=True)
+        channel, child = Pipe()
         try:
-            self.options()
-        except Exception:
-            self.close()
+            with child:
+                self.worker = subprocess.Popen([sys.executable, __file__, str(child.fileno())], env=env, cwd=root,
+                                               pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            channel.close()
             raise
+        self.channel = channel
 
-    def _request(self, *args):
-        with self.lock:
-            try:
-                self.channel.send_bytes(json.dumps(args).encode())
-                if not self.channel.poll(30):
-                    self.worker.kill()
-                    raise RuntimeError('DeerFlow model broker timed out')
-                result = json.loads(self.channel.recv_bytes())
-            except (EOFError, OSError):
-                raise RuntimeError('DeerFlow model broker unavailable') from None
+    def _running(self):
+        return not self.channel.closed and self.worker.poll() is None
+
+    def _end(self):
+        """End the worker and with it every grant that it holds. The next request starts another one without grants."""
+        self.worker.kill()
+        self.channel.close()
+        try:
+            self.worker.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            print('DeerFlow model broker did not exit after SIGKILL', file=sys.stderr)
+
+    def _exchange(self, *args):
+        try:
+            self.channel.send_bytes(json.dumps(args).encode())
+            if not self.channel.poll(REQUEST_TIMEOUT):
+                self._end()
+                raise RuntimeError('DeerFlow model broker timed out')
+            result = json.loads(self.channel.recv_bytes())
+        except (EOFError, OSError):
+            self._end()
+            raise RuntimeError('DeerFlow model broker unavailable') from None
         if result is None:
             raise ValueError('DeerFlow model or configuration unavailable')
         return result
+
+    def _request(self, *args):
+        with self.lock:
+            if self.closed:
+                raise RuntimeError('DeerFlow model broker closed')
+            if not self._running():
+                self._end()
+                self._start()
+            return self._exchange(*args)
 
     def options(self):
         return self._request('options')
@@ -70,21 +104,27 @@ class Models:
         return {'BOT_NATIVE_URL': f'http://{address}:{port}/invoke', 'BOT_NATIVE_KEY': key}
 
     def revoke(self, root):
-        if self.worker.poll() is not None:
-            return
-        try:
-            self._request('revoke', str(root))
-        except (RuntimeError, ValueError):
-            self.worker.kill()
-            self.worker.wait(timeout=5)
+        with self.lock:
+            if not self._running():
+                return
+            try:
+                self._exchange('revoke', str(root))
+            except (RuntimeError, ValueError):
+                self._end()
 
     def close(self):
-        self.channel.close()
-        try:
-            self.worker.wait(timeout=5)
-        except subprocess.TimeoutExpired:
+        """End the worker. A request that still waits for it fails, and no later request starts another one."""
+        self.closed = True
+        while not self.lock.acquire(timeout=.1):
             self.worker.kill()
-            self.worker.wait()
+        try:
+            self.channel.close()
+            try:
+                self.worker.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self._end()
+        finally:
+            self.lock.release()
 
 
 def encode_answer(answer, sent=None):

@@ -1,6 +1,7 @@
 """Exercise the desk over HTTP: local mode with the host command boundary stubbed, and owner mode against a host."""
 import argparse
 import base64
+import contextlib
 import re
 import subprocess
 import sys
@@ -17,6 +18,7 @@ import pytest
 import desk
 import host
 import owner
+from control import Control, StaleProfile
 from fake_classic import ALICE, BOB, FakeClassic, write_token
 from fake_provider import FakeProvider
 from fixtures import until
@@ -162,9 +164,9 @@ def test_workspace_policy_and_guarded_delete(api):
     request.assert_called_with(server.control, ['register', created['bot'], created['route'], 'Reader', 'Read', policy])
     request.side_effect = None
     request.return_value = created
-    edited = {**created, **profile, 'display_name': 'Notes', 'policy': {**policy, 'tools': []}}
+    edited = {**created, **profile, 'display_name': 'Notes', 'policy': {**policy, 'tools': []}, 'config_version': 'opened'}
     assert client.post('/update', json=edited).json() == created
-    request.assert_called_with(server.control, ['update', created['bot'], created['route'], 'Notes', 'Read', edited['policy']])
+    request.assert_called_with(server.control, ['update', created['bot'], created['route'], 'Notes', 'Read', edited['policy'], 'opened'])
     active = {**edited, 'phase': 'stopped', 'deleting': False}
     request.return_value = [active]
     assert client.post('/bots', json={}).json() == [active]
@@ -184,7 +186,10 @@ def test_policy_validation_and_stale_route(api):
     client.headers['Origin'] = WORKSPACE
     target = {'bot': 'reader', 'route': 'old'}
     policy = {'avatar': 'bot', 'model': 'fixture', 'skills': [], 'tools': []}
-    edit = {**target, 'display_name': 'Reader', 'instructions': '', 'policy': policy}
+    edit = {**target, 'display_name': 'Reader', 'instructions': '', 'policy': policy, 'config_version': 'opened'}
+    for version in (None, 7, ['opened']):
+        assert client.post('/update', json={**edit, 'config_version': version}).status_code == 400
+    assert client.post('/update', json={key: value for key, value in edit.items() if key != 'config_version'}).status_code == 400
     for invalid in (None, {}, {**policy, 'avatar': 42}, {**policy, 'skills': 'plan'}, {**policy, 'tools': [1]},
                     {**policy, 'other': 'unexpected'}):
         assert client.post('/update', json={**edit, 'policy': invalid}).status_code == 400
@@ -196,6 +201,10 @@ def test_policy_validation_and_stale_route(api):
     for path, data in (('/update', edit), ('/delete', target)):
         response = client.post(path, json=data)
         assert response.status_code == 409 and 'route changed' not in response.text
+    request.return_value = {'error': 'host details', 'stale': True}
+    response = client.post('/update', json=edit)
+    assert response.status_code == 412 and response.headers['Access-Control-Allow-Origin'] == WORKSPACE
+    assert 'host details' not in response.text
 
 
 def test_only_profile_writes_allow_large_avatar_payloads(api):
@@ -205,8 +214,8 @@ def test_only_profile_writes_allow_large_avatar_payloads(api):
     policy = {'avatar': avatar, 'model': 'fixture', 'skills': [], 'tools': []}
     profile = {'display_name': 'Reader', 'instructions': '', 'policy': policy}
     assert client.post('/create', json=profile).status_code == 200
-    assert client.post('/update', json={**profile, 'bot': 'reader', 'route': 'desk'}).status_code == 200
-    assert request.call_args.args[1][-1] == policy
+    assert client.post('/update', json={**profile, 'bot': 'reader', 'route': 'desk', 'config_version': 'opened'}).status_code == 200
+    assert request.call_args.args[1][-2:] == [policy, 'opened']
     assert client.post('/send', json={'text': avatar}).status_code == 413
     assert client.post('/create', json={'display_name': avatar * 2}).status_code == 413
 
@@ -333,8 +342,10 @@ def test_owner_desk_isolates_accounts_and_ends_streams_with_the_session(owned, m
         until(lambda: provider.seen, timeout=90)
         turn = until(lambda: alice.post('/history', json=target).json()[0].get('run_id'))
         request = {**target, 'seq': 1, 'run_id': turn}
+        version = alice.post('/bots', json={}).json()[0]['config_version']
         for route, body in {'/history': target, '/send': {**target, 'id': 'steal', 'text': 'x'}, '/delete': target, '/stream': request,
-                            '/update': {**target, 'display_name': 'Taken', 'instructions': '', 'policy': policy},
+                            '/update': {**target, 'display_name': 'Taken', 'instructions': '', 'policy': policy,
+                                        'config_version': version},
                             '/handoff': {**target, 'id': 'steal', 'text': 'x', 'display_name': 'Reader'},
                             '/retry': {**target, 'retry_token': 'x'}}.items():
             assert bob.post(route, json=body).status_code == 409, route
@@ -356,7 +367,224 @@ def test_owner_desk_isolates_accounts_and_ends_streams_with_the_session(owned, m
         until(lambda: service.store.receipt(target['bot'], 1)['reply'], timeout=30)
 
 
-@pytest.mark.parametrize('arguments', [['--owner-gateway', 'http://gateway.example', '--workspace-origin', 'https://deerflow.example'],
+@pytest.fixture(params=['local', 'owner'])
+def editor(request, monkeypatch):
+    """An HTTP client of the desk, the control socket of a real host, and the account of the client."""
+    for name in ('BOT_MODEL_API_KEY', 'BOT_MODEL_BASE_URL', 'BOT_MODEL', 'BOT_DEERFLOW_ROOT'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(host.model_proxy, '_shared', None)
+    classic = FakeClassic() if request.param == 'owner' else None
+    with (tempfile.TemporaryDirectory(dir='/tmp') as state, ThreadingHTTPServer(('127.0.0.1', 0), desk.Desk) as server):
+        root = Path(state)
+        server.control, server.address = str(root / 'control.sock'), f'127.0.0.1:{server.server_port}'
+        server.workspace_origin = 'https://deerflow.example' if classic else WORKSPACE
+        server.gateway = owner.Gateway(classic.url) if classic else None
+        with host.Server(server.control, host.Handler) as commands:
+            service = commands.host = host.Host(root, owner_gateway=classic.url if classic else None)
+            threads = [threading.Thread(target=running.serve_forever, args=(.01,)) for running in (server, commands)]
+            for thread in threads:
+                thread.start()
+            try:
+                if classic:
+                    service.ingress(['enroll-owner', write_token(root, 'alice')])
+                with (browser(server, 'alice', ALICE) if classic else
+                      httpx.Client(base_url='http://' + server.address, trust_env=False, headers={'Origin': WORKSPACE})) as client:
+                    yield client, server.control, ALICE if classic else None
+            finally:
+                server.shutdown()
+                commands.shutdown()
+                for thread in threads:
+                    thread.join()
+                service.close()
+                if classic:
+                    classic.close()
+
+
+GRANTED = {'avatar': 'bot', 'model': 'default', 'skills': [], 'tools': ['read_file', 'external_write']}
+REVOKED = {**GRANTED, 'tools': ['read_file']}
+
+
+def opened(client):
+    row, = client.post('/bots', json={}).json()
+    assert 'registration_id' not in row and re.fullmatch('[a-f0-9]{64}', row['config_version'])
+    return {key: row[key] for key in ('bot', 'route', 'display_name', 'instructions', 'policy', 'config_version')}
+
+
+def stored(client):
+    return {key: value for key, value in opened(client).items() if key != 'config_version'}
+
+
+def test_a_stale_editor_never_restores_a_revoked_tool(editor):
+    client, _, _ = editor
+    client.post('/create', json={'display_name': 'Reader', 'policy': GRANTED}).raise_for_status()
+    first, second = opened(client), opened(client)
+    assert first == second
+    assert client.post('/update', json={**first, 'policy': REVOKED}).status_code == 200
+    kept = stored(client)
+    assert kept['policy'] == REVOKED
+    for _ in range(2):
+        assert client.post('/update', json={**second, 'display_name': 'Renamed'}).status_code == 412
+        assert stored(client) == kept
+    assert client.post('/update', json={**opened(client), 'display_name': 'Renamed'}).status_code == 200
+    assert stored(client) == {**kept, 'display_name': 'Renamed'}
+
+
+def test_a_profile_that_returns_to_its_old_content_is_a_new_version(editor):
+    client, _, _ = editor
+    client.post('/create', json={'display_name': 'Reader', 'policy': GRANTED}).raise_for_status()
+    draft = opened(client)
+    for policy in (REVOKED, GRANTED):
+        assert client.post('/update', json={**opened(client), 'policy': policy}).status_code == 200
+    current = opened(client)
+    assert {**current, 'config_version': ''} == {**draft, 'config_version': ''}
+    assert client.post('/update', json=draft).status_code == 412
+    assert opened(client) == current
+
+
+def test_a_draft_never_reaches_a_bot_registered_again_under_the_same_name(editor):
+    client, control, account = editor
+    register = ['register-for', account] if account else ['register']
+    profile = ['heron', 'room', 'Reader', '', GRANTED]
+    assert host.request_host(control, [*register, *profile]) == {'bot': 'heron', 'route': 'room'}
+    draft = opened(client)
+    assert client.post('/delete', json={'bot': 'heron', 'route': 'room'}).status_code == 200
+    until(lambda: not host.request_host(control, ['status']))
+    assert host.request_host(control, [*register, *profile]) == {'bot': 'heron', 'route': 'room'}
+    current = opened(client)
+    assert client.post('/update', json=draft).status_code == 412
+    assert opened(client) == current
+
+
+def test_a_desk_must_name_the_version_and_the_operator_need_not(editor):
+    client, control, account = editor
+    client.post('/create', json={'display_name': 'Reader', 'policy': GRANTED}).raise_for_status()
+    draft = opened(client)
+    update = ['update', draft['bot'], draft['route'], 'Reader', '', REVOKED]
+    for command in (update, [*update, None], [*update, 7], [*update, draft['config_version'], 'more']):
+        assert 'must name the profile version' in host.request_host(control, ['desk', account, command])['error']
+    assert host.request_host(control, ['desk', account, [*update, '']])['stale'] is True
+    assert opened(client) == draft
+    assert host.request_host(control, update) == {'bot': draft['bot'], 'route': draft['route']}
+    assert stored(client)['policy'] == REVOKED
+    assert client.post('/update', json=draft).status_code == 412
+
+
+def test_only_one_of_two_simultaneous_editors_wins(editor):
+    client, _, _ = editor
+    client.post('/create', json={'display_name': 'Reader', 'policy': GRANTED}).raise_for_status()
+    draft, barrier, answers = opened(client), threading.Barrier(2), {}
+
+    def save(name):
+        barrier.wait()
+        answers[name] = client.post('/update', json={**draft, 'display_name': name}).status_code
+
+    threads = [threading.Thread(target=save, args=(name,)) for name in ('First', 'Second')]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(answers.values()) == [200, 412]
+    assert answers[stored(client)['display_name']] == 200
+
+
+def test_a_version_binds_the_registration_and_covers_old_rows(tmp_path):
+    with contextlib.closing(Control(tmp_path)) as store:
+        store.register('heron', 'room', 'Reader', '', GRANTED)
+        store.register('crane', 'other', 'Reader', '', GRANTED)
+        store.register('plain', 'third')
+        store.db.execute("UPDATE profiles SET version='same'")
+        assert len(set(store.config_versions().values())) == 3
+        store.db.execute('ALTER TABLE profiles DROP COLUMN version')
+    with contextlib.closing(Control(tmp_path)) as store:
+        before = store.config_versions()
+        assert len(set(before.values())) == 3
+        for bot, route in (('heron', 'room'), ('plain', 'third')):
+            store.update(bot, route, 'Reader', '', REVOKED, version=before[bot])
+            with pytest.raises(StaleProfile):
+                store.update(bot, route, 'Reader', '', GRANTED, version=before[bot])
+        assert store.config_versions()['crane'] == before['crane']
+        store.begin_delete('crane')
+        with pytest.raises(StaleProfile):
+            store.update('crane', 'other', 'Reader', '', GRANTED, version=before['crane'])
+    with contextlib.closing(Control(tmp_path)) as store:
+        assert store.config_versions()['heron'] != before['heron']
+
+
+class QuietPump(host.Pump):
+    def run(self):
+        """A worker that does nothing, so only the command under test uses the store."""
+
+
+@contextlib.contextmanager
+def fleet(root, monkeypatch, accounts, size):
+    """A host with `size` Bots for each account, whose workers stay quiet."""
+    for name in ('BOT_MODEL_API_KEY', 'BOT_MODEL_BASE_URL', 'BOT_MODEL', 'BOT_DEERFLOW_ROOT'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(host.model_proxy, '_shared', None)
+    service = host.Host(root, pump=QuietPump, owner_gateway=None if accounts == [None] else 'http://127.0.0.1:9')
+    try:
+        for account in accounts:
+            prefix = {None: 'local', ALICE: 'alice', BOB: 'bob'}[account]
+            if account:
+                service.store.enroll(account, f'/unused/{prefix}')
+            for number in range(size):
+                service.store.register(f'{prefix}-{number}', f'{prefix}-room-{number}', f'{prefix} reader', f'{prefix} notes', GRANTED,
+                                       account=account)
+        service.tick()
+        yield service
+    finally:
+        service.close()
+
+
+def traced(service, ask):
+    """The answer, and every SQL statement that this thread ran for it."""
+    statements, caller = [], threading.get_ident()
+    service.store.db.set_trace_callback(lambda text: statements.append(text) if threading.get_ident() == caller else None)
+    try:
+        return ask(), statements
+    finally:
+        service.store.db.set_trace_callback(None)
+
+
+@pytest.mark.parametrize('account', [None, ALICE])
+def test_the_number_of_status_queries_does_not_depend_on_the_number_of_bots(tmp_path, monkeypatch, account):
+    counts = {}
+    for size in (1, 120):
+        with fleet(tmp_path / str(size), monkeypatch, [account], size) as service:
+            service.store.db.execute("INSERT INTO intents SELECT bot,'write',1,'tracker/' || bot,'text','unknown',NULL FROM bots")
+            desk_rows, desk_queries = traced(service, lambda service=service: service.as_desk(account, ['status']))
+            rows, queries = traced(service, lambda service=service: service.execute('status'))
+            assert len(desk_rows) == len(rows) == size
+            assert all(row['fenced'] == ['tracker/' + row['bot']] for row in rows)
+            assert {row['bot']: row['config_version'] for row in desk_rows} == service.store.config_versions()
+            counts[size] = len(desk_queries), len(queries)
+    assert counts == {1: (1, 3), 120: (1, 3)}
+
+
+def test_an_owner_status_never_reads_the_bots_of_another_owner(tmp_path, monkeypatch):
+    with fleet(tmp_path, monkeypatch, [ALICE, BOB], 60) as service:
+        service.store.db.execute("UPDATE profiles SET policy='not json' WHERE bot GLOB 'bob-*'")
+        rows, _ = traced(service, lambda: service.as_desk(ALICE, ['status']))
+        assert {row['bot'] for row in rows} == {f'alice-{number}' for number in range(60)}
+        assert {row['account'] for row in rows} == {ALICE}
+        shown = str(rows)
+        assert 'bob' not in shown and BOB not in shown
+        assert not any(row['registration_id'] in shown for row in service.store.db.execute('SELECT registration_id FROM bots'))
+        assert not {'registration_id', 'alarm_rev', 'version', 'fenced', 'snapshot'} & rows[0].keys()
+        with pytest.raises(ValueError, match='Expecting value'):
+            service.as_desk(BOB, ['status'])
+
+
+def test_status_masks_the_profile_of_a_bot_that_is_being_deleted(tmp_path, monkeypatch):
+    with fleet(tmp_path, monkeypatch, [None], 2) as service:
+        service.store.db.execute("UPDATE bots SET deleting=1 WHERE bot='local-0'")
+        for rows in (service.as_desk(None, ['status']), service.execute('status')):
+            masked, live = sorted(rows, key=lambda row: row['bot'])
+            assert masked['deleting'] and [masked[key] for key in ('display_name', 'instructions', 'policy', 'config_version')] == ['', '', None, None]
+            assert live['display_name'] == 'local reader' and live['policy'] == GRANTED and live['config_version']
+
+
+@pytest.mark.parametrize('arguments', [['--owner-gateway', 'http://gateway.example','--workspace-origin', 'https://deerflow.example'],
                                        ['--owner-gateway', 'https://gateway.example'], ['--owner-gateway', ''],
                                        ['--owner-gateway', 'https://gateway.example', '--workspace-origin', 'http://deerflow.example'],
                                        ['--workspace-origin', 'https://deerflow.example']])

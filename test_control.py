@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 import pytest
 
 import cron
-from control import MAX_ATTEMPTS, MAX_CRONS, Control, Delivery
+from control import MAX_ATTEMPTS, MAX_CRONS, Control, Delivery, StaleProfile
 from host import Pump
 from runtime import CellRuntime, DockerRuntime, ProcessRuntime, exclusive
 
@@ -760,6 +760,57 @@ def test_profile_edits_require_matching_route_and_quiescent_bot(store):
     with pytest.raises(ValueError):
         store.update('heron', 'new-room', 'New', '', policy)
     assert store.catalog()[0]['policy'] is None
+
+
+def test_a_versioned_edit_computes_the_version_of_its_own_bot_only(store, monkeypatch):
+    policy = {'avatar': 'fox', 'model': 'fixture', 'skills': [], 'tools': []}
+    for number in range(120):
+        store.register(f'crane-{number}', f'room-{number}', 'Reader', '', policy)
+    versions, compute, computed = store.config_versions(), Control._config_version, []
+
+    def observe(row):
+        computed.append(row['registration_id'])
+        return compute(row)
+
+    monkeypatch.setattr(Control, '_config_version', staticmethod(observe))
+    for bot, route in (('heron', 'room'), ('crane-7', 'room-7')):
+        registration_id = store.binding(bot, route)['registration_id']
+        store.update(bot, route, 'New', '', policy, version=versions[bot])
+        with pytest.raises(StaleProfile):
+            store.update(bot, route, 'Late', '', policy, version=versions[bot])
+        assert computed == [registration_id] * 2
+        computed.clear()
+    with pytest.raises(StaleProfile):
+        store.update('unknown', 'room', 'New', '', policy, version=versions['heron'])
+    assert not computed
+
+
+def test_status_tells_a_snapshot_target_without_an_epoch_from_no_target(store):
+    store.register('crane', 'other')
+    store.db.execute("INSERT INTO snapshots(bot,unit,bucket) VALUES('heron','unit','bucket')")
+    store.db.executemany("INSERT INTO intents VALUES('heron',?,?,?,'text',?,NULL)", [
+        ('later', 2, 'tracker/2', 'unknown'), ('first', 1, 'tracker/1', 'unknown'), ('done', 1, 'tracker/3', 'accepted')])
+    rows, epochs = store.status()
+    assert epochs == {'heron': None}
+    assert {row['bot']: row['fenced'] for row in rows} == {'heron': ['tracker/1', 'tracker/2'], 'crane': []}
+    for row, known in zip(rows, store.catalog(), strict=True):
+        assert {key: value for key, value in row.items() if key not in ('fenced', 'config_version')} == known
+
+
+def test_the_roster_lists_every_registration_with_its_next_alarm_and_reads_no_profile(store):
+    policy = {'avatar': 'fox', 'model': 'fixture', 'skills': [], 'tools': []}
+    store.register('crane', 'other', 'Crane', '', policy)
+    store.register('finch', 'third')
+    store.schedule('crane', 'later', 200, 'later')
+    store.schedule('crane', 'sooner', 100, 'sooner')
+    store.schedule('finch', 'never', 50, 'never')
+    store.begin_delete('finch')
+    known = [{key: row[key] for key in ('bot', 'registration_id', 'alarm')} for row in store.catalog()]
+    assert {row['bot']: row['alarm'] for row in known} == {'heron': None, 'crane': 100, 'finch': None}
+    assert store.db.execute("UPDATE profiles SET policy='{' WHERE bot='crane'").rowcount == 1
+    assert store.roster() == known
+    store.finish_delete('finch')
+    assert [row['bot'] for row in store.roster()] == ['heron', 'crane']
 
 
 def test_delete_fences_then_forgets(tmp_path):

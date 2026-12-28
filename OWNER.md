@@ -57,6 +57,8 @@ On a refusal while awake the host ends the unit's write key, the stream and the 
 
 The owner can now create Bots at `/workspace/bots`. An operator can also run `register-for ACCOUNT BOT ROUTE`. In `status`, `held` states why a Bot is not verified. "the Gateway does not require authentication" means that the anonymous request got a `200` with a JSON body. "the Gateway check failed: …" means that the Gateway gave no usable verdict. It ends with the HTTP status, the error type such as `ConnectError`, or `deadline`, and never contains a credential.
 
+The desk reads its Bot list with one query that selects the account in SQL, so the host never loads a Bot of another owner for it. That list has no `registration_id`, and no `fenced`, `snapshot` or cloud boot details. Only the operator's `status` shows those. A Bot that is being deleted stays in both lists without its profile.
+
 To end an authorization, disable the account, or revoke the PAT with `DELETE /api/v1/auth/pats/{id}`. Removing the token file has the same effect.
 
 ## Interface for a trusted local IM adapter
@@ -66,12 +68,14 @@ The adapter runs as the service user and talks to `<root>/control.sock` (mode 06
 | Command | Answer |
 | --- | --- |
 | `["im-binding", bot, route]` | `{"registration_id": "…"}` |
+| `["im-registrations", registration_id, …]` | `{"registrations": {"…": "live"}}` with one state per ID (1–100 IDs) |
 | `["im-send", bot, route, registration_id, event_id, text]` | `{"bot": "…", "seq": 1}`, the same as `send` |
 | `["im-receipt", bot, route, registration_id, seq]` | The same as `receipt`; `reply` is `null` until the turn is done |
 
 - `registration_id` is 256 random bits, created with the Bot and never changed. Rows from before this version get one at the next host start. Bot IDs and routes can be used again after a deletion, but a new registration has another ID. Store the binding once, when the user connects, and never refresh it automatically.
-- Bot, route and ID are compared in the transaction that stores the message, and under the lock that reads the receipt. A mismatch or a deletion in progress answers `{"error": "unknown binding"}`. Drop that binding.
-- In owner mode all three commands verify the owner on the Gateway first. A refusal answers `{"error": "owner not verified: …", "denied": true}` and stores nothing. The cause can be a short Gateway outage, so keep the event and retry. In local mode there is no owner to verify.
+- Bot, route and ID are compared in the transaction that stores the message, and under the lock that reads the receipt. A mismatch or a deletion in progress answers `{"error": "unknown binding"}`. Check the pinned ID with `im-registrations` instead of assuming deletion.
+- Only `deleted` for that ID authorizes automatic retirement. Neither `live` nor `unknown` permits rebinding. See [Deleted Bots](IM.md#deleted-bots) for retries and manual cleanup after an upgrade.
+- In owner mode `im-binding`, `im-send` and `im-receipt` verify the owner on the Gateway first. A refusal answers `{"error": "owner not verified: …", "denied": true}` and stores nothing. The cause can be a short Gateway outage, so keep the event and retry. The local registration lookup needs no Gateway authorization and does not grant message access.
 - `im-send` returns after the message is durable. Acknowledge the provider only then. Repeat it with the same `event_id` after a lost answer: the same text returns the same `seq`, and another text is an error.
 - **The adapter must authenticate the sender.** The host knows the owner of a Bot, not who typed an IM message. Bind one provider account and sender to one registration, and refuse all others.
 
