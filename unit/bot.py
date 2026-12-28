@@ -228,6 +228,30 @@ async def admit(request: Request, event: dict):
         raise HTTPException(error.status_code, str(error)) from error
 
 
+@router.get('/items')
+async def list_items(request: Request):
+    this_boot(request)
+    from deerflow.persistence import engine
+    from items import listing
+
+    async with engine.get_engine().connect() as conn:
+        return await conn.run_sync(listing)
+
+
+@router.post('/items')
+async def change_item(request: Request, change: dict):
+    """Create or move one Item, through the application writer whose level the host checks at every boot."""
+    this_boot(request)
+    from deerflow.persistence import engine
+    from items import Refused, apply
+
+    try:
+        async with engine.get_engine().begin() as conn:
+            return await conn.run_sync(apply, change)
+    except Refused as refusal:
+        raise HTTPException(refusal.status, str(refusal)) from refusal
+
+
 @extension(api='0.2.14', name='bot-unit')
 def install(registry, config):
     registry.routers((router,))
