@@ -307,7 +307,6 @@ def test_binding_is_explicit_private_and_never_refreshed(hook, monkeypatch, caps
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     asked = []
     monkeypatch.setattr(webhook, 'ask', lambda control, command, **options: asked.append(command[0]) or ask(control, command, **options))
-    monkeypatch.setattr(webhook, 'registration', Mock(side_effect=AssertionError))
     assert post(hook.adapter, hook.rule, encoded())[0] == 202
     replace_bot(hook.service)
     assert post(hook.adapter, hook.rule, encoded())[0] == 410
@@ -565,3 +564,18 @@ def test_the_example_sender_works_and_the_program_listens_on_loopback_only(hook,
     assert hook.adapter.server_address[0] == '127.0.0.1' and hook.service.store.receipt('heron', 1)['text'] == 'Build failed'
     with pytest.raises(SystemExit):
         webhook.main(['--root', str(hook.state), 'serve', '--host', '0.0.0.0'])
+
+
+@pytest.mark.parametrize('answer', [{}, {'registration_id': None}, {'registration_id': ''}, {'registration_id': 5}])
+def test_a_rule_needs_a_registration_in_the_answer_of_the_host(monkeypatch, tmp_path, secret_file, answer):
+    monkeypatch.setattr(webhook, 'ask', lambda *command, **options: answer)
+    with pytest.raises(ValueError, match='no registration ID'):
+        webhook.bind(tmp_path / 'root', 'heron', 'chat', str(secret_file))
+    assert not (tmp_path / 'root').exists()
+
+
+def test_a_rule_cannot_be_bound_to_an_external_conversation(service, state, secret_file):
+    service.execute('external', 'heron', 'group')
+    with pytest.raises(ValueError, match='takes no webhook'):
+        webhook.bind(state, 'heron', 'group', str(secret_file))
+    assert not (state / 'webhook').exists()

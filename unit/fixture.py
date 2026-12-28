@@ -3,8 +3,8 @@ import json
 import time
 from pathlib import Path
 
-from bot import PERSONA, OfflineModel
-from langchain_core.messages import AIMessage, AIMessageChunk, SystemMessage
+from bot import OfflineModel, has_persona
+from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 
 
@@ -19,10 +19,12 @@ def wait_for_release():
 
 class ProbeModel(OfflineModel):
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
-        if any(isinstance(msg, SystemMessage) and PERSONA in msg.text for msg in messages):
+        if has_persona(messages):
             return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
         prompt = '\n'.join(msg.text for msg in messages)
-        assert 'newFacts' in prompt and 'prefer cedar notebooks' in prompt
+        if 'ACTIVE USER REQUIREMENTS' in prompt:  # the prompt of a summary
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content='Summary of the chat'))])
+        assert 'prefer cedar notebooks' in prompt
         fact = {'content': 'User prefers cedar notebooks', 'confidence': 1, 'category': 'preference',
                 'scope': 'user', 'durability': 'durable', 'authority': 'descriptive'}
         answer = AIMessage(content=json.dumps({'user': {}, 'history': {}, 'newFacts': [fact]}))

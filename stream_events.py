@@ -2,6 +2,8 @@
 import json
 import re
 
+from unit.answers import hidden, visible_text
+
 MAX_FRAME = 1024 * 1024
 
 
@@ -42,30 +44,6 @@ def frames(response):
                 yield b'heartbeat', None, None
             line.clear()
             overflow = False
-
-
-def hidden(fields):
-    if not isinstance(fields, dict):
-        return True
-    if any(fields.get(key) for key in ('hidden', 'hide_from_ui', 'is_hidden', 'nostream', 'tool_calls', 'function_call')):
-        return True
-    tags = fields.get('tags') or []
-    return not isinstance(tags, list) or any(tag in tags for tag in ('langsmith:hidden', 'langsmith:nostream', 'nostream', 'middleware:summarize'))
-
-
-def visible_text(content):
-    if isinstance(content, str):
-        return content
-    if not isinstance(content, list):
-        return ''
-    parts = []
-    for block in content:
-        if isinstance(block, str):
-            parts.append(block)
-        elif (isinstance(block, dict) and block.get('type') in ('text', 'output_text')
-              and not hidden(block) and isinstance(block.get('text'), str)):
-            parts.append(block['text'])
-    return ''.join(parts)
 
 
 def visible(payload):
