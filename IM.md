@@ -68,7 +68,7 @@ A part of a reply that already passed its check can still arrive in the chat aft
 
 - A new bridge with an older Host prints `deleted Bots are not detected` and ends nothing. An older bridge with a new Host works as before. Automatic cleanup needs both.
 - The Host has no record of a Bot that an older release deleted completely. Such a binding shows the problem `the Host has no record of this registration`. It is held, because a wrong or restored `control.db` looks the same. If you know that the Bot was deleted, run `unbind`. If a Bot was registered again under the same names, the binding becomes `stale` at its next message; run `unbind` then too.
-- After a rollback the older Host ignores the table and records none of its deletes. Run `unbind` for those Bots.
+- An older release opens `control.db` only after you [restore the backup](DEPLOY.md#back-up-upgrade-and-roll-back) from before the upgrade. It then records none of its deletes. Run `unbind` for those Bots.
 - Back up and restore `control.db` and `im.db` together, as [`botctl backup`](DEPLOY.md#back-up-upgrade-and-roll-back) does. If only `control.db` goes back to a time before a delete, the Bot returns but its binding does not. Run `bind` again.
 
 ## Delivery

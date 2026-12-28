@@ -97,7 +97,9 @@ Bold entries are new. The acceptance run also needs `list` on `pods`, `secrets` 
 
 **Upgrade:** let every Bot go idle before you replace the host code. A Pod from the earlier version has no finalizer, so its end can be missed and then needs the manual release. Grant the new rights first. Without them boots or deletes block until you grant them and retry. Then [reconcile every Bot that already has a volume](#volumes-without-a-recorded-identity).
 
-**Downgrade:** an earlier release ignores the identity and checks the volume name only. A volume that it registers has no identity, and one that it restores contradicts the recorded one. This release refuses both.
+**Downgrade:** there is no supported way back on Kubernetes. A release from before [external conversations](README.md#owner-and-external-conversations) refuses the upgraded `control.db`, and `botctl backup` [does not cover the volumes in the cluster](DEPLOY.md#back-up-upgrade-and-roll-back).
+
+An older `control.db` can still reach this release later. A release without volume identities checks the volume name only. A volume that it registers has no identity, and one that it restores contradicts the recorded one. This release refuses both.
 
 ## Recover after host loss
 

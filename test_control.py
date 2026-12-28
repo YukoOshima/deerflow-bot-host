@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from datetime import UTC, datetime
 
 import pytest
@@ -1330,8 +1330,14 @@ def test_an_upgraded_ledger_keeps_the_owner_and_isolates_what_it_cannot_place(tm
     store.accept('room', 'b', 'started')
     store.record_import('heron', 2, 'run-b')
     store.schedule('heron', 'tick', 0, 'due')
-    store.db.executescript('ALTER TABLE mail DROP COLUMN audience; DROP TABLE externals;')
+    store.db.executescript('''ALTER TABLE mail DROP COLUMN audience; ALTER TABLE mail DROP COLUMN failure; DROP TABLE externals;
+        CREATE TRIGGER stop BEFORE UPDATE ON mail BEGIN SELECT RAISE(ABORT, 'stopped'); END;''')
     store.close()
+    with pytest.raises(sqlite3.IntegrityError, match='stopped'):  # between the new column and its values
+        Control(tmp_path)
+    with closing(sqlite3.connect(tmp_path / 'control.db')) as db:
+        assert 'audience' not in {row[1] for row in db.execute('PRAGMA table_info(mail)')}
+        db.execute('DROP TRIGGER stop')
     store = Control(tmp_path)
     try:
         event = store.pending('heron')
@@ -1365,6 +1371,7 @@ def test_delete_forgets_external_conversations_and_a_new_bot_inherits_none(tmp_p
         with pytest.raises(ValueError):
             refused()
     assert store.pending('heron') is None and store.externals('heron') == []
+    assert not store.db.execute('SELECT * FROM externals').fetchall()
     store.finish_delete('heron')
     assert not any(word in path.read_bytes() for path in tmp_path.iterdir() for word in (b'sycamore', old.encode(), b'private-group'))
     store.register('heron', 'room')

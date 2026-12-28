@@ -1704,7 +1704,8 @@ def test_external_conversations_and_an_upgraded_owner_share_a_real_gateway_but_n
         first.close()
     old = Control(tmp_path)
     old.accept('chat', '2', 'recall')
-    old.db.executescript('ALTER TABLE mail DROP COLUMN audience; DROP TABLE externals;')  # the ledger before audiences
+    old.db.executescript('''ALTER TABLE mail DROP COLUMN audience; ALTER TABLE mail DROP COLUMN failure;
+        DROP TABLE externals;''')  # the ledger before audiences
     old.close()
 
     second = Host(tmp_path)
