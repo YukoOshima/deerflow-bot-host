@@ -40,7 +40,7 @@ from control import Control
 from fixtures import until
 from host import Host, Pump
 from object_store import SnapshotConflict, Snapshots
-from runtime import PLUGIN, ProcessRuntime, exclusive
+from runtime import PLUGIN, SOURCE, ProcessRuntime, checked, exclusive
 from test_idle_snapshot import Bridge
 from unit.launch import advance
 from unit_snapshot import SnapshotRefused, restore_unit
@@ -3365,10 +3365,26 @@ class IdleNodes:
 
 
 @pytest.fixture
-def idling(cluster, tmp_path, monkeypatch):
-    """A host with snapshots at idle and one publisher. The upload runs in the real child process against a loopback S3."""
+def publishing(cluster, monkeypatch):
+    """The settings of a host with snapshots at idle and one publisher, whose real child process reaches S3 over loopback."""
     moto = pytest.importorskip('moto')
     monkeypatch.delenv('BOT_DEERFLOW_ROOT', raising=False)
+    with moto.mock_aws():
+        for key, value in {**CREDENTIALS, 'AWS_DEFAULT_REGION': 'us-east-1'}.items():
+            monkeypatch.setenv(key, value)
+        Snapshots(BUCKET, 'bots/').client.create_bucket(Bucket=BUCKET)
+        bridge = Bridge()
+        for key, value in {'ON_IDLE': '1', 'BUCKET': BUCKET, 'ENDPOINT': bridge.url, 'PUBLISHERS': '1'}.items():
+            monkeypatch.setenv('BOT_SNAPSHOT_' + key, value)
+        try:
+            yield bridge
+        finally:
+            bridge.close()
+
+
+@pytest.fixture
+def idling(cluster, publishing, tmp_path, monkeypatch):
+    """A host with snapshots at idle, whose Gateway conversation, drain and exit code are chosen by the test."""
     for name, value in {'idle_snapshot.SETTLE': 0, 'idle_snapshot.SWEEP_POLL': .02, 'idle_snapshot.SWEEP_FIRST': .1,
                         'idle_snapshot.SWEEP_LAST': .4, 'owner.INTERVAL': .1, 'host.HELD_RETRY': .05, 'host.REVOKE_GRACE': .1}.items():
         monkeypatch.setattr(name, value)
@@ -3378,25 +3394,17 @@ def idling(cluster, tmp_path, monkeypatch):
     monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=nodes.patience))
     monkeypatch.setattr(cloud.KubernetesRuntime, '_forward', lambda runtime, log: nodes.forward(runtime, log))
     monkeypatch.setattr(cloud.KubernetesRuntime, 'drain', lambda runtime: nodes.drain(runtime))
-    with moto.mock_aws():
-        for key, value in {**CREDENTIALS, 'AWS_DEFAULT_REGION': 'us-east-1'}.items():
-            monkeypatch.setenv(key, value)
-        Snapshots(BUCKET, 'bots/').client.create_bucket(Bucket=BUCKET)
-        bridge = Bridge()
-        for key, value in {'ON_IDLE': '1', 'BUCKET': BUCKET, 'ENDPOINT': bridge.url, 'PUBLISHERS': '1'}.items():
-            monkeypatch.setenv('BOT_SNAPSHOT_' + key, value)
-        host = Host(tmp_path / 'state', 'kubernetes', idle=0, pump=RehearsedPump)
-        try:
-            host.execute('register', 'heron', 'chat')
-            yield SimpleNamespace(host=host, nodes=nodes, bridge=bridge, state=tmp_path / 'state', pump=host.pumps['heron'])
-        finally:
-            bridge.gate = lambda method, path: None
-            for release in bridge.releases:
-                release.set()
-            host.close()
-            for node, _ in nodes.units.values():
-                node.end()
-            bridge.close()
+    host = Host(tmp_path / 'state', 'kubernetes', idle=0, pump=RehearsedPump)
+    try:
+        host.execute('register', 'heron', 'chat')
+        yield SimpleNamespace(host=host, nodes=nodes, bridge=publishing, state=tmp_path / 'state', pump=host.pumps['heron'])
+    finally:
+        publishing.gate = lambda method, path: None
+        for release in publishing.releases:
+            release.set()
+        host.close()
+        for node, _ in nodes.units.values():
+            node.end()
     assert nodes.overlaps == []
 
 
@@ -3694,6 +3702,177 @@ def test_one_publisher_runs_one_maintenance_pod_and_holds_up_no_other_bot(cluste
     reaches(idling, 'stored', 1)
     reaches(idling, 'stored', 2, 'crane')
     assert idling.nodes.maintained() == ['heron', 'crane']
+
+
+class NativeNode(MaintenanceNode):
+    """The node of both kinds of Pod: the native Gateway or the maintenance program runs on a local directory in place of the volume."""
+
+    def __init__(self, cluster, root):
+        super().__init__(cluster, root)
+        (self.volume / 'lost+found').mkdir(parents=True)
+        self.root, self.passive = root, False
+        self.gateway, self.started, self.ended = None, [], []
+        cluster.end_containers = self.stop
+
+    def configure(self):
+        """The config of the image, with local token counting. A passive Gateway extracts memory long after the turn, or in a drain."""
+        config = (PLUGIN / 'config.yaml').read_text()
+        memory = 'mode: tool, backend_config: {token_counting: char}'
+        if self.passive:
+            memory = 'mode: middleware, backend_config: {token_counting: char, debounce_seconds: 300}'
+            config = config.replace('bot:OfflineModel', 'fixture:ProbeModel')
+        assert config.count('mode: tool') == 1
+        path = self.root / 'config.yaml'
+        path.write_text(config.replace('mode: tool', memory))
+        return str(path)
+
+    def forward(self, unit, log):
+        secret = self.cluster.resources[f'{unit.base}/secrets/{unit.name}']['stringData']
+        container, = self.cluster.resources[pod_path(unit)]['spec']['containers']
+        assert not any(value in json.dumps(self.cluster.resources) for value in (*CREDENTIALS.values(), BUCKET, 'AWS_'))
+        assert self.gateway is None
+        if container['name'] == 'maintenance':
+            if not self.process:
+                self.started.append('maintenance')
+            return super().forward(unit, log)
+        assert self.process is None and container['args'] == ['127.0.0.1', '8001']
+        assert container['env'] == [{'name': 'BOT_PERMIT_FILE', 'value': '/boot/BOOT_PERMIT'}]
+        permit = self.root / 'BOOT_PERMIT'
+        permit.write_text(secret['BOOT_PERMIT'])
+        refused = 'http://127.0.0.1:9'
+        env = {**secret, 'PATH': os.environ['PATH'], 'BOT_PERMIT_FILE': str(permit), 'DEER_FLOW_CONFIG_PATH': self.configure(),
+               'HTTP_PROXY': refused, 'HTTPS_PROXY': refused, 'NO_PROXY': '127.0.0.1,localhost'}
+        self.started.append('gateway')
+        with self.log.open('a') as output:
+            self.gateway = ProcessRuntime(self.volume)._launch(env, unit.forward_port, output)
+        return Mock(poll=self.gateway.poll, wait=Mock(return_value=0))
+
+    def stop(self, pod):
+        """What the kubelet does with a deleted Pod: SIGTERM, then a report of how the container really ended."""
+        if pod['spec']['containers'][0]['name'] == 'maintenance':
+            return self.end()
+        gateway, self.gateway = self.gateway, None
+        gateway.terminate()
+        try:
+            code = gateway.wait(timeout=25)
+        finally:
+            self.clear(gateway)
+        self.ended.append(code if code >= 0 else 128 - code)
+        return self.ended[-1]
+
+    @staticmethod
+    def clear(gateway):
+        """The end of a container takes every process in it."""
+        try:
+            os.killpg(gateway.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        gateway.wait(timeout=10)
+
+    def close(self):
+        if self.gateway:
+            self.clear(self.gateway)
+        self.end()
+
+
+@pytest.fixture
+def native(cluster, publishing, tmp_path, monkeypatch):
+    """The parts around a cloud host that sleeps with real Gateways: its node, and what every drain found and left."""
+    cluster.renewed = True
+    node, drains, drain = NativeNode(cluster, tmp_path), [], cloud.KubernetesRuntime.drain
+
+    def facts(runtime):
+        return [fact['content'] for fact in checked(runtime.client.get('/api/memory'))['facts']]
+
+    def observed(runtime):
+        before, outcome = facts(runtime), drain(runtime)
+        gate = checked(runtime.client.get('/api/lifecycle/drain', headers=runtime.control))
+        late = {'bot': 'heron', 'thread': 'bot-heron', 'seq': 99, 'text': 'late', 'attempt': 1}
+        refused = runtime.client.post('/api/bot-unit/admit', json=late, headers=runtime.headers)
+        drains.append({'before': before, 'outcome': outcome, 'after': facts(runtime), 'accepting': gate['accepting'],
+                       'late': refused.status_code, 'uploads': stored()})
+        return outcome
+
+    monkeypatch.setattr(cloud.KubernetesRuntime, 'drain', observed)
+    monkeypatch.setattr(cloud.KubernetesRuntime, '_forward', lambda runtime, log: node.forward(runtime, log))
+    try:
+        yield SimpleNamespace(node=node, drains=drains, state=tmp_path / 'state')
+    finally:
+        node.close()
+
+
+@contextmanager
+def sleeper(native):
+    host = Host(native.state, 'kubernetes', idle=.2)
+    try:
+        yield host
+    finally:
+        host.close()
+
+
+def slept_after(host, seq):
+    """The receipt of a turn, once the idle stop after it has stored its epoch."""
+    worker = host.pumps['heron']
+    until(lambda: host.store.receipt('heron', seq)['reply'] or worker.error, timeout=90)
+    until(lambda: worker.error or worker.snapshot in ('failed', 'skipped')
+          or snapshot_of(SimpleNamespace(host=host)) == {'state': 'stored', 'epoch': seq}, timeout=60)
+    assert snapshot_of(SimpleNamespace(host=host)) == {'state': 'stored', 'epoch': seq}, host.execute('status')
+    until(lambda: worker.phase == 'stopped')
+    return host.store.receipt('heron', seq)
+
+
+@pytest.mark.skipif('DEERFLOW_RUNTIME' not in os.environ or not (SOURCE / 'app/gateway/routers/lifecycle.py').is_file(),
+                    reason='needs DEERFLOW_RUNTIME with a DeerFlow that has /api/lifecycle, see SNAPSHOTS.md')
+def test_a_native_cloud_bot_keeps_its_memory_and_files_through_drain_snapshot_loss_and_restore(cluster, native, monkeypatch, capsys):
+    node, drains, state = native.node, native.drains, native.state
+    texts = {1: 'I prefer cedar notebooks', 2: 'remember birch', 3: 'recall'}
+    extracted, noted = 'User prefers cedar notebooks', 'Notebook preference: birch'
+    with sleeper(native) as host:
+        host.execute('register', 'heron', 'chat')
+        node.passive = True
+        host.execute('send', 'chat', '1', texts[1])
+        receipts = [slept_after(host, 1)]
+        node.passive = False
+        host.execute('send', 'chat', '2', texts[2])
+        receipts.append(slept_after(host, 2))
+        assert 'write_file: OK' in receipts[1]['reply']
+        assert [(drain['before'], drain['after']) for drain in drains] == [([], [extracted]), ([extracted, noted],) * 2]
+        assert drains[0]['uploads'] == [] and node.started == ['gateway', 'maintenance'] * 2
+        assert_no_boot(cluster, native)
+
+        unit, lost = host.pumps['heron'].runtime.unit, registered(state)
+        remove_claim(cluster)
+        shutil.rmtree(node.volume)
+        assert kinds(cluster) == set()
+        host.execute('send', 'chat', '3', texts[3])
+        assert 'registered cloud volume missing' in blocked(host)['error']
+        assert len(node.started) == 4 and host.store.generation('heron') == {'unit': unit, 'issued': 2, 'confirmed': 2}
+
+    capsys.readouterr()
+    command(monkeypatch, state, 'restore', 'heron', '--unit', unit, '--epoch', '2', '--lost-volume', lost,
+            '--writer-fenced', '--ledger-current')
+    result = json.loads(capsys.readouterr().out)
+    assert (result['restored'], result['epoch'], result['waiting']) == (True, 2, 1)
+    assert registered(state) == result['volume'] != lost and record(state) is None
+    assert not (node.volume / 'home/.jwt_secret').exists() and node.started[4:] == ['maintenance']
+
+    with sleeper(native) as host:
+        receipts.append(slept_after(host, 3))
+        assert noted in receipts[2]['reply'] and 'File entry: birch' in receipts[2]['reply']
+        assert host.store.generation('heron') == {'unit': unit, 'issued': 3, 'confirmed': 3}
+        assert host.pumps['heron'].runtime.volume == result['volume']
+        assert [host.execute('send', 'chat', str(seq), text)['seq'] for seq, text in texts.items()] == [1, 2, 3]
+        row, = host.execute('status')
+        assert (row['tail'], row['imported'], row['ack']) == (3, 3, 3) and host.pumps['heron'].runtime.boots == 1
+        assert [host.store.receipt('heron', seq) for seq in texts] == receipts
+    assert [receipt['attempt'] for receipt in receipts] == [1, 1, 1]
+    assert (drains[2]['before'], drains[2]['after']) == ([extracted, noted],) * 2
+    assert [(drain['outcome'], drain['accepting'], drain['late']) for drain in drains] == [('drained', False, 503)] * 3
+    assert node.started[5:] == ['gateway', 'maintenance'] and set(node.ended) <= {0, 128 + signal.SIGTERM} and len(node.ended) == 3
+    with closing(sqlite3.connect(node.volume / 'db/deerflow.db')) as connection:
+        runs = connection.execute('SELECT run_id,status FROM runs ORDER BY created_at').fetchall()
+    assert runs == [(receipt['run_id'], 'success') for receipt in receipts]
+    assert_no_boot(cluster, native)
 
 
 def test_a_discard_needs_the_exact_operation_and_an_empty_cluster(cluster, lost, monkeypatch, capsys):
