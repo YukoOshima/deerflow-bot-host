@@ -1,7 +1,9 @@
 import fcntl
 import hashlib
+import itertools
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -22,6 +24,7 @@ ROOT = Path(__file__).resolve().parent
 PLUGIN = ROOT / 'unit'
 SOURCE = ROOT / os.environ.get('DEERFLOW_RUNTIME', '.runtime') / 'backend'
 HOST_FILES = ('.login', '.log', '.lock')
+LEVEL = re.compile('[a-z0-9/-]{1,32}', re.ASCII)
 
 
 class BotSandboxRuntime(Protocol):
@@ -108,7 +111,7 @@ class ProcessRuntime:
 
     def __init__(self, root: Path):
         self.root = root.resolve()
-        self.lease = self.child = self.client = None
+        self.lease = self.child = self.client = self.sqlite = None
         self.boots = 0
         self.log = self._beside('.log')
 
@@ -157,6 +160,7 @@ class ProcessRuntime:
     def resume(self):
         if self.child or not self.lease:
             raise RuntimeError('resume requires an attached stopped unit')
+        self.sqlite = None  # what an earlier boot reported says nothing about this one
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
@@ -181,6 +185,25 @@ class ProcessRuntime:
         self.headers = {'x-boot': env['BOT_SESSION'], 'x-csrf-token': self.client.cookies['csrf_token']}
         self.control = {'x-csrf-token': self.client.cookies['csrf_token'],
                         'x-deerflow-internal-token': env['DEER_FLOW_INTERNAL_AUTH_TOKEN']}
+        self.sqlite = None
+        threading.Thread(target=self._read_sqlite, args=(self.client, self.headers), name=self.root.name + '-sqlite', daemon=True).start()
+
+    def _read_sqlite(self, client, headers):
+        """Record the level of the connections that write the unit database, as the unit reads it from them.
+
+        The unit config asks for FULL. DeerFlow checks that at every open when it knows the setting; an older one
+        ignores it. This only shows the result, so it runs beside the pump: a unit that answers slowly or not at all
+        holds nobody, and the stop of the unit ends the read.
+        """
+        try:
+            with client.stream('GET', '/api/bot-unit/sqlite', headers=headers) as response:
+                levels = json.loads(b''.join(itertools.islice(response.iter_bytes(1024), 4))) if response.is_success else None
+        except (httpx.HTTPError, ValueError, RecursionError, RuntimeError):  # RuntimeError: the client closed with the unit
+            return
+        # The answer goes into `status` for every Bot, so only short plain names and levels are kept.
+        if client is self.client and not client.is_closed and isinstance(levels, dict) and all(
+                isinstance(level, str) and LEVEL.fullmatch(name) and LEVEL.fullmatch(level) for name, level in levels.items()):
+            self.sqlite = levels
 
     @contextmanager
     def _limit(self, seconds):
@@ -248,6 +271,7 @@ class ProcessRuntime:
         self.child.wait(timeout=10)
 
     def pause(self):
+        self.sqlite = None
         if self.child:
             try:
                 if self.status() == 'running':
