@@ -401,3 +401,19 @@ An independent review of this branch assumed that a unit or a cell is compromise
 `test_host.py` and `test_model_proxy.py` cover these offline. Twenty-two single-change reverts of these fixes each make a test fail.
 
 Boundary: on Docker Desktop a unit still reaches the published port of another unit through `host.docker.internal`, and gets 403 and 409 there. Each unit needs a Docker network, two with cells, and Docker's default address pools allow about 30. On a Linux host, files that a cell creates under another user ID can still block a delete.
+
+### External writes through the host (2026-12-24)
+
+`outbound.py` on the process and Docker backends, DeerFlow `64c63b17d`, fixture model, a local HTTP server as the target.
+
+| Step | Result |
+| --- | --- |
+| A granted write in a turn | `accepted`. The target got the token of the host. The Gateway environment has `WRITE_KEY` and not the token. |
+| `SIGKILL` of the host while the target holds the second request | After the restart the write is `unknown` and `status` lists its resource as fenced. |
+| The interrupted turn is replayed (attempt 2) | The Bot proposes the same write, gets `unknown`, and the target still has two requests. |
+| Another write to the fenced resource | `fenced`, no request. |
+| A write to another resource, then a chat message | `accepted`, and a normal reply. |
+| The operator settles the write as `rejected` | The next write to that resource is `accepted`. |
+| Token in the state directory | In no file. |
+
+The target saw four requests: `issue-7 shipped`, `issue-7 second`, `issue-8 other`, `issue-7 fourth`. Not measured: the cells backend, a real external service, and a target that is slow instead of silent. After the kill the drill ends the Gateway that outlived the host, as an operator would; the host does not recover from its own loss.
