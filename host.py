@@ -70,16 +70,33 @@ class Pump(threading.Thread):
 
     def run(self):
         try:
-            self.loop()
+            if not self.store.deleting(self.bot):
+                self.loop()
         except (OSError, ValueError, RuntimeError, KeyError, sqlite3.Error, httpx.HTTPError, subprocess.SubprocessError) as error:
-            self.error = str(error)
-            traceback.print_exc()
+            if not self.store.deleting(self.bot):
+                self.error = str(error)
+                traceback.print_exc()
         finally:
             try:
                 self.runtime.pause()
             except (OSError, subprocess.SubprocessError) as error:
                 self.error = f'stop not confirmed: {error}'
             self.phase = 'blocked' if self.error else 'stopped'
+            if self.store.deleting(self.bot):
+                self.delete()
+
+    def delete(self):
+        self.phase = 'deleting'
+        try:
+            self.runtime.destroy()
+            if left := self.runtime.residue():
+                raise RuntimeError(f'delete left {left}')
+            self.store.finish_delete(self.bot)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
+            self.phase, self.error = 'blocked', f'delete incomplete: {error}'
+            traceback.print_exc()
+        else:
+            self.phase, self.error = 'deleted', None
 
     def loop(self):
         last = time.monotonic()
@@ -87,11 +104,15 @@ class Pump(threading.Thread):
             event = self.store.pending(self.bot)
             if event:
                 for _ in range(2):
+                    if self.shutdown.is_set() or not event:
+                        return
                     if self.phase == 'stopped':
                         self.phase = 'starting'
                         self.runtime.provision()
                         self.runtime.attach_volume()
                         self.runtime.resume()
+                        if self.shutdown.is_set():
+                            return
                     self.phase = 'busy'
                     if self.attempt(event):
                         break
@@ -124,6 +145,7 @@ class Host:
         catalog = self.store.catalog()
         if any(row['alarm'] is not None and row['alarm'] <= time.time() for row in catalog):
             self.store.fire_due()
+        self.pumps = {bot: worker for bot, worker in self.pumps.items() if worker.phase != 'deleted'}
         for row in catalog:
             bot = row['bot']
             if bot not in self.pumps:
@@ -150,14 +172,23 @@ class Host:
             case 'alarm', (bot, event_id, seconds, text):
                 self.store.schedule(bot, event_id, time.time()+int(seconds), text)
                 return {'scheduled': event_id}
+            case 'delete', (bot,):
+                self.store.begin_delete(bot)
+                worker = self.pumps.get(bot)
+                if worker and worker.is_alive():
+                    worker.shutdown.set()
+                    worker.runtime.kill()
+                elif worker:  # blocked earlier: a new worker resumes the delete
+                    del self.pumps[bot]
+                    self.tick()
+                return {'deleting': bot}
             case 'receipt', (bot, seq):
                 return self.store.receipt(bot, int(seq))
             case 'status', ():
-                return [dict(row, phase=self.pumps[row['bot']].phase, error=self.pumps[row['bot']].error,
-                             drained=self.pumps[row['bot']].drained)
-                        for row in self.store.catalog()]
+                return [dict(row, phase=pump.phase, error=pump.error, drained=pump.drained)
+                        for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected register, send, alarm, receipt or status; see README')
+                raise ValueError('expected register, send, alarm, receipt, status or delete; see README')
 
 
 class Handler(socketserver.StreamRequestHandler):

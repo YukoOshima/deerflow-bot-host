@@ -10,6 +10,8 @@ def main():
     root = Path.cwd()
     with open('.writer', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock.truncate(0)
+        print(os.getpid(), file=lock, flush=True)  # names the holder; exec keeps the PID
         permit = root / '.permit'
         if not secrets.compare_digest(permit.read_text(), os.environ.pop('BOOT_PERMIT')):
             raise SystemExit('invalid boot permit')
