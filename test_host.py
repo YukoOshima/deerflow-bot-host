@@ -683,6 +683,63 @@ def test_a_failed_drain_does_not_block_the_next_message(service):
     assert pump.drained == 'failed: ConnectError' and pump.runtime.boots == 2 and pump.is_alive()
 
 
+def fall_due(service, name, due):
+    service.store.db.execute('UPDATE alarms SET due=? WHERE event_id=(SELECT rule FROM crons WHERE name=?)', (due, name))
+
+
+def test_a_cron_wakes_a_stopped_bot_each_time_and_not_after_a_restart(tmp_path):
+    service = Host(tmp_path, FakeUnit, idle=0, pump=Answers)
+    try:
+        service.execute('register', 'heron', 'chat')
+        added = service.execute('cron', 'heron', 'daily', '0 9 * * *', 'brief')
+        assert service.execute('crons', 'heron') == [added] and added['next'].endswith('T09:00Z')
+        pump = service.pumps['heron']
+        for boot in (1, 2):
+            assert pump.phase == 'stopped'
+            fall_due(service, 'daily', 60 * boot)
+            service.tick()
+            service.tick()
+            until(lambda boot=boot: pump.phase == 'stopped' and service.store.catalog()[0]['ack'] == boot, timeout=5)
+            receipt = service.store.receipt('heron', boot)
+            assert (receipt['source'], receipt['text'], receipt['reply']) == ('cron', 'brief', 'ok') and pump.runtime.boots == boot
+    finally:
+        service.close()
+    resumed = Host(tmp_path, FakeUnit, idle=0, pump=Answers)
+    try:
+        resumed.tick()
+        row, = resumed.execute('status')
+        assert (row['tail'], row['ack']) == (2, 2) and row['alarm'] > time.time() and resumed.execute('crons', 'heron') == [added]
+        assert resumed.execute('cancel-cron', 'heron', 'daily') == {'cancelled': 'daily'}
+        assert resumed.execute('crons', 'heron') == [] and resumed.execute('status')[0]['alarm'] is None
+        assert resumed.pumps['heron'].runtime.boots == 0
+    finally:
+        resumed.close()
+
+
+def test_a_cron_does_not_wake_a_bot_whose_owner_is_refused(service):
+    pump = service.pumps['heron']
+    pump.refusal = lambda: 'not verified'
+    service.execute('cron', 'heron', 'often', '* * * * *', 'tick')
+    for due in (60, 120):
+        fall_due(service, 'often', due)
+        service.tick()
+    until(lambda: pump.held, timeout=5)
+    assert pump.runtime.boots == 0 and service.store.catalog()[0]['tail'] == 1 and service.store.pending('heron')['run_id'] is None
+
+
+def test_only_the_operator_manages_crons(service):
+    service.execute('cron', 'heron', 'daily', '0 9 * * *', 'brief')
+    for command in (['cron', 'heron', 'other', '0 9 * * *', 'brief'], ['crons', 'heron'], ['cancel-cron', 'heron', 'daily']):
+        with pytest.raises(ValueError, match='not a desk command'):
+            service.as_desk(None, command)
+        with pytest.raises(ValueError, match='bad ingress command'):
+            service.ingress(command)
+    for command in (['cron', 'heron', 'other', '0 9 * * *'], ['cron', 'heron', 'other', ['*'] * 5, 'brief'], ['crons'], ['cancel-cron', 'heron']):
+        with pytest.raises(ValueError, match='expected options'):
+            service.execute(*command)
+    assert [rule['name'] for rule in service.execute('crons', 'heron')] == ['daily']
+
+
 def test_idle_stop_recovers_after_confirmed_second_pause(service):
     pump = service.pumps['heron']
     pump.runtime.fail_pause = 1

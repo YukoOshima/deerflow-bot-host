@@ -5,10 +5,12 @@ import shutil
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 
 import pytest
 
-from control import MAX_ATTEMPTS, Control, Delivery
+import cron
+from control import MAX_ATTEMPTS, MAX_CRONS, Control, Delivery
 from host import Pump
 from runtime import CellRuntime, DockerRuntime, ProcessRuntime, exclusive
 
@@ -196,6 +198,208 @@ def test_earliest_alarm_atomic_and_namespaced(store):
     assert store.receipt('heron', 2)['text'] == 'tick'
     with pytest.raises(ValueError):
         store.schedule('heron', 'a', 0, 'changed')
+
+
+def moment(text):
+    return datetime.fromisoformat(text).replace(tzinfo=UTC).timestamp()
+
+
+@pytest.mark.parametrize(('expression', 'after', 'expected'), [
+    ('* * * * *', '2026-12-28T09:00:59', '2026-12-28T09:01'),
+    ('0 9 * * *', '2026-12-28T09:00', '2026-12-29T09:00'),
+    ('*/15 8-10,20 * * *', '2026-12-28T10:45', '2026-12-28T20:00'),
+    ('5-20/10 * * * *', '2026-12-28T09:05', '2026-12-28T09:15'),
+    ('59 23 31 12 *', '2026-12-31T23:59', '2027-12-31T23:59'),
+    ('0 0 31 * *', '2026-01-31T00:00', '2026-03-31T00:00'),
+    ('0 9 * * 1-5', '2027-01-01T09:00', '2027-01-04T09:00'),
+    ('0 0 * * 7', '2026-12-28T00:00', '2027-01-03T00:00'),
+    ('0 0 * * 0', '2026-12-28T00:00', '2027-01-03T00:00'),
+    ('0 0 * * 5-7', '2027-01-02T00:00', '2027-01-03T00:00'),
+    ('0 0 13 * 5', '2026-12-28T00:00', '2027-01-01T00:00'),
+    ('0 0 */2 * 1', '2026-12-28T00:00', '2027-01-11T00:00'),
+    ('0 0 29 2 *', '2096-02-29T00:00', '2104-02-29T00:00'),
+])
+def test_cron_matches_are_utc_and_strictly_later(expression, after, expected):
+    assert cron.timestamp(cron.parse(expression).following(moment(after))) == expected + 'Z'
+
+
+@pytest.mark.parametrize('expression', [
+    '', '* * * *', '* * * * * *', '@daily', '60 * * * *', '* 24 * * *', '* * 0 * *', '* * 32 * *', '* * * 0 *', '* * * 13 *',
+    '* * * * 8', '* * * JAN *', '* * * * MON', '*/0 * * * *', '*/60 * * * *', '5/10 * * * *', '20-10 * * * *', '1,,2 * * * *',
+    ', * * * *', '-1 * * * *', '1- * * * *', '+1 * * * *', '1.5 * * * *', '٣ * * * *', '? * * * *', '* * L * *', '001 * * * *',
+    '0,' * 200 + '0 * * * *', None, 5, ['*'] * 5])
+def test_unsupported_cron_expressions_are_refused(expression):
+    with pytest.raises(ValueError, match='cron'):
+        cron.parse(expression)
+
+
+def test_calendars_without_a_match_end_in_bounded_work(store, monkeypatch):
+    examined = []
+    matches = cron.Cron._on
+    monkeypatch.setattr(cron.Cron, '_on', lambda self, day: examined.append(day) or matches(self, day))
+    for expression in ('0 0 31 2 *', '0 0 30 2 *', '0 0 31 4,6,9,11 *', '0 0 31 2 */2'):
+        examined.clear()
+        with pytest.raises(ValueError, match='no date'):
+            store.add_cron('heron', 'never', expression, 'tick')
+        assert 0 < len(examined) < 5000
+    assert store.crons('heron') == [] and store.catalog()[0]['alarm'] is None
+    rare = cron.parse('0 0 29 2 */6')
+    due = moment('2072-01-01T00:00')
+    for occurrence in range(40):
+        examined.clear()
+        following = rare.following(due)
+        assert len(examined) <= 41 * 29 and 0 < following - due < 40.1 * 366 * 86400
+        due = following
+
+
+def make_due(store, bot, name, due):
+    store.db.execute('UPDATE alarms SET due=? WHERE bot=? AND event_id=(SELECT rule FROM crons WHERE bot=? AND name=?)',
+                     (due, bot, bot, name))
+
+
+def answer(store, bot, route):
+    event = store.pending(bot)
+    store.record_import(bot, event['seq'], f'run-{bot}-{event["seq"]}')
+    assert store.send_once(bot, event['seq'], route, 'ok', run_id=f'run-{bot}-{event["seq"]}', status='success').status == 'accepted'
+
+
+def test_cron_validation_repeat_and_limit(store):
+    for name, text in (('Bad name', 'tick'), ('', 'tick'), (None, 'tick'), ('daily', ' '), ('daily', None)):
+        with pytest.raises(ValueError, match='bad cron'):
+            store.add_cron('heron', name, '* * * * *', text)
+    with pytest.raises(ValueError, match='unknown bot'):
+        store.add_cron('crane', 'daily', '* * * * *', 'tick')
+    added = store.add_cron('heron', 'daily', ' 0  9 * * * ', 'brief')
+    revision = store.db.execute('SELECT alarm_rev FROM bots').fetchone()[0]
+    assert added.keys() == {'name', 'expression', 'text', 'next'} and added['expression'] == '0 9 * * *'
+    assert store.add_cron('heron', 'daily', '0 9 * * *', 'brief') == added and store.crons('heron') == [added]
+    assert store.db.execute('SELECT alarm_rev FROM bots').fetchone()[0] == revision == 1
+    for expression, text in (('0 8 * * *', 'brief'), ('0 9 * * *', 'other')):
+        with pytest.raises(ValueError, match='in use'):
+            store.add_cron('heron', 'daily', expression, text)
+    for number in range(MAX_CRONS - 1):
+        store.add_cron('heron', f'rule-{number}', '0 9 * * *', 'brief')
+    with pytest.raises(ValueError, match='at most'):
+        store.add_cron('heron', 'extra', '0 9 * * *', 'brief')
+    assert store.add_cron('heron', 'daily', '0 9 * * *', 'brief') == added
+
+
+def test_missed_cron_occurrences_become_one_message_across_restarts(tmp_path):
+    first = Control(tmp_path)
+    try:
+        first.register('heron', 'room')
+        first.add_cron('heron', 'often', '* * * * *', 'tick')
+        first.add_cron('heron', 'daily', '0 9 * * *', 'brief')
+        first.schedule('heron', 'once', 60, 'reminder')
+        make_due(first, 'heron', 'often', 60)
+        make_due(first, 'heron', 'daily', 30)
+        first.db.execute('''CREATE TEMP TRIGGER fail_after_enqueue BEFORE UPDATE OF due ON alarms
+                            WHEN OLD.due = 60 BEGIN SELECT RAISE(ABORT, 'disk'); END''')
+        with pytest.raises(sqlite3.IntegrityError, match='disk'):
+            first.fire_due()
+        row, = first.catalog()
+        assert (row['tail'], row['alarm']) == (0, 30) and first.pending('heron') is None
+    finally:
+        first.close()
+
+    for restart in range(3):
+        reopened = Control(tmp_path)
+        try:
+            before = time.time()
+            reopened.fire_due()
+            assert reopened.catalog()[0]['tail'] == 3 and reopened.catalog()[0]['alarm'] > before
+            receipts = [reopened.receipt('heron', seq) for seq in (1, 2, 3)]
+            assert [(receipt['source'], receipt['text']) for receipt in receipts] == [
+                ('cron', 'brief'), ('alarm', 'reminder'), ('cron', 'tick')]
+            assert [receipt['event_id'].partition(':')[2] for receipt in receipts] == ['30', '', '60']
+            assert [rule['name'] for rule in reopened.crons('heron')] == ['daily', 'often']
+        finally:
+            reopened.close()
+
+
+def test_a_cron_has_one_unanswered_message(store):
+    store.add_cron('heron', 'often', '* * * * *', 'tick')
+    for due in (60, 120, 180):
+        make_due(store, 'heron', 'often', due)
+        store.fire_due()
+        assert store.catalog()[0]['tail'] == 1 and store.catalog()[0]['alarm'] > 180
+    answer(store, 'heron', 'room')
+    make_due(store, 'heron', 'often', 240)
+    store.fire_due()
+    assert store.catalog()[0]['tail'] == 2
+    assert store.receipt('heron', 2)['event_id'].endswith(':240')
+
+
+def test_cancelled_crons_stop_and_never_share_ids(store):
+    store.schedule('heron', 'daily', time.time() + 3600, 'one-shot')
+    events = []
+    for registration in range(2):
+        store.add_cron('heron', 'daily', '0 9 * * *', 'brief')
+        make_due(store, 'heron', 'daily', 60)
+        store.fire_due()
+        events.append(store.pending('heron')['event_id'])
+        store.cancel_cron('heron', 'daily')
+        assert store.pending('heron')['text'] == 'brief'
+        answer(store, 'heron', 'room')
+        with pytest.raises(ValueError, match='unknown cron'):
+            store.cancel_cron('heron', 'daily')
+    assert len(set(events)) == 2 and store.crons('heron') == []
+    assert [row['event_id'] for row in store.db.execute('SELECT event_id FROM alarms')] == ['daily']
+    store.add_cron('heron', 'daily', '0 9 * * *', 'brief')
+    rule = store.db.execute('SELECT rule FROM crons').fetchone()[0]
+    store.schedule('heron', f'{rule}:60', 0, 'one-shot')
+    make_due(store, 'heron', 'daily', 60)
+    store.fire_due()
+    assert [(store.receipt('heron', seq)['source'], store.receipt('heron', seq)['event_id']) for seq in (3, 4)] == [
+        ('alarm', f'{rule}:60'), ('cron', f'{rule}:60')]
+
+
+@pytest.mark.parametrize('change', ['add', 'repeat', 'cancel', 'fire', 'skip', 'due'])
+def test_a_cron_change_invalidates_a_planned_snapshot(store, change):
+    store.confirm_generation('heron', store.issue_generation('heron'))
+    store.add_cron('heron', 'daily', '0 9 * * *', 'brief')
+    plan = store.plan_snapshot('heron', 'bucket', None)
+    if change == 'add':
+        store.add_cron('heron', 'other', '0 9 * * *', 'brief')
+    elif change == 'repeat':
+        store.add_cron('heron', 'daily', '0 9 * * *', 'brief')
+    elif change == 'cancel':
+        store.cancel_cron('heron', 'daily')
+    else:
+        make_due(store, 'heron', 'daily', 60)
+        assert store.plan_snapshot('heron', 'bucket', None) is None
+        if change != 'due':
+            store.fire_due()
+            if change == 'skip':
+                make_due(store, 'heron', 'daily', 120)
+                store.fire_due()
+            answer(store, 'heron', 'room')
+            assert store.plan_snapshot('heron', 'bucket', None)['alarm_rev'] == plan['alarm_rev'] + (2 if change == 'skip' else 1)
+    assert store.record_snapshot('heron', plan, {'epoch': 1}) == (change == 'repeat')
+
+
+def test_deleted_crons_do_not_come_back(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    store.register('crane', 'other')
+    store.add_cron('crane', 'daily', '0 9 * * *', 'kept')
+    store.add_cron('heron', 'daily', '0 9 * * *', 'sycamore-' + 'x' * 5000)
+    make_due(store, 'heron', 'daily', 60)
+    store.begin_delete('heron')
+    store.fire_due()
+    assert store.pending('heron') is None and store.crons('heron') == []
+    with pytest.raises(ValueError, match='unknown bot'):
+        store.add_cron('heron', 'late', '0 9 * * *', 'tick')
+    store.close()
+    store = Control(tmp_path)
+    store.finish_delete('heron')
+    assert not any(b'sycamore' in path.read_bytes() for path in tmp_path.iterdir())
+    store.register('heron', 'room')
+    store.fire_due()
+    row = next(row for row in store.catalog() if row['bot'] == 'heron')
+    assert (row['tail'], row['alarm']) == (0, None) and store.crons('heron') == []
+    assert [rule['text'] for rule in store.crons('crane')] == ['kept']
+    store.close()
 
 
 def test_original_route_only_and_unknown(store):
