@@ -1,5 +1,6 @@
 import hashlib
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -56,8 +57,12 @@ class Control:
         if not any(row['name'] == 'deleting' for row in self.db.execute('PRAGMA table_info(bots)')):
             self.db.execute('ALTER TABLE bots ADD COLUMN deleting INTEGER NOT NULL DEFAULT 0')
             self.db.execute('VACUUM')  # rows deleted before secure_delete was on are still in free pages
-        # This process is the only owner, so a request that was in progress belongs to a host that stopped.
+        if not any(row['name'] == 'boot' for row in self.db.execute('PRAGMA table_info(bots)')):
+            self.db.execute('ALTER TABLE bots ADD COLUMN boot TEXT')
+        # This process is the only owner, so a request that was in progress belongs to a host that stopped,
+        # and so does every unit that it had admitted.
         self.db.execute("UPDATE intents SET state='unknown', detail='the host stopped during the request' WHERE state='sending'")
+        self.db.execute('UPDATE bots SET boot=NULL')
         self._truncate_wal()
 
     def _truncate_wal(self):
@@ -78,6 +83,20 @@ class Control:
             raise ValueError('bad bot or route')
         with self.transaction() as db:
             db.execute('INSERT INTO bots(bot,route) VALUES(?,?)', (bot, route))
+
+    def begin_boot(self, bot):
+        """Admit the unit that starts now, in place of any earlier one. Returns its boot ID, or None for an unknown Bot.
+
+        The ID is random, so that of a Bot which was deleted and registered again matches no earlier one.
+        """
+        boot = secrets.token_hex(8)
+        with self.transaction() as db:
+            return boot if db.execute('UPDATE bots SET boot=? WHERE bot=?', (boot, bot)).rowcount else None
+
+    def end_boot(self, bot):
+        """No unit of the Bot is admitted from this commit on."""
+        with self.transaction() as db:
+            db.execute('UPDATE bots SET boot=NULL WHERE bot=?', (bot,))
 
     def begin_delete(self, bot):
         """Fence the Bot in one transaction: no ingress, alarm, dispatch or reply after this commit."""
@@ -215,13 +234,17 @@ class Control:
                 raise ValueError('unknown bot')
             db.execute('INSERT OR REPLACE INTO grants VALUES(?,?,?,?)', (bot, name, url, token_file))
 
-    def prepare(self, bot, resource, content):
+    def prepare(self, bot, boot, resource, content):
         """Everything that must hold before an external write, in one transaction.
 
-        The Bot is live and in a turn, a grant covers the resource, and no earlier write to the resource is
-        unsettled. `send` means that the intent is now `sending` and holds the resource.
+        The request comes from the unit that is admitted now, the Bot is live and in a turn, a grant covers the
+        resource, and no earlier write to the resource is unsettled. `send` means that the intent is now `sending`
+        and holds the resource.
         """
         with self.transaction() as db:
+            # The key of a request was checked before this transaction. Its unit can have stopped since then.
+            if not db.execute('SELECT 1 FROM bots WHERE bot=? AND boot=?', (bot, boot)).fetchone():
+                return 'rejected', {'detail': 'not the current boot'}
             turn = db.execute('SELECT imported FROM bots WHERE bot=? AND NOT deleting AND imported=ack+1', (bot,)).fetchone()
             if not turn:
                 return 'rejected', {'detail': 'no turn in progress'}

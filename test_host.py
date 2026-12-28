@@ -16,6 +16,7 @@ import cells
 import host
 import model_proxy
 import runtime
+import sentinel
 from control import Control
 from fixtures import until
 from host import Host
@@ -77,6 +78,17 @@ def test_a_linked_writer_lock_is_refused(tmp_path):
     assert unit.lease is None and not (tmp_path / 'created').exists()
     unit.destroy()  # the Bot blocked itself, but stays deletable
     assert unit.residue() == []
+
+
+def test_a_volume_whose_writer_lock_is_held_is_not_attached(tmp_path):
+    unit = ProcessRuntime(tmp_path / 'units/heron')
+    unit.provision()
+    with runtime.exclusive(unit.root / '.writer'):  # a Gateway that outlived its host
+        with pytest.raises(BlockingIOError):
+            unit.attach_volume()
+        assert unit.lease is None
+    unit.attach_volume()
+    unit.pause()
 
 
 def test_a_cell_cannot_make_its_bot_undeletable(tmp_path):
@@ -195,6 +207,81 @@ def unit(tmp_path):
     unit.client = httpx.Client(base_url='http://127.0.0.1:9', trust_env=False)
     yield unit
     unit.pause()
+
+
+class Stuck:
+    """A child that no signal ends. `seen` is called when a stop reaches it."""
+    seen = None
+
+    def poll(self):
+        return None
+
+    def terminate(self):
+        if self.seen:
+            self.seen()
+
+    kill = terminate
+
+    def wait(self, timeout=None):
+        raise subprocess.TimeoutExpired('gateway', timeout)
+
+
+def test_a_stop_that_is_not_confirmed_still_ends_the_keys(unit, tmp_path, monkeypatch):
+    revoked = []
+    monkeypatch.setattr(model_proxy, 'shared', lambda: type('Proxy', (), {'revoke': revoked.append}))
+    store = Control(tmp_path / 'state')
+    store.register('heron', 'chat')
+    service = sentinel.Sentinel(store)
+    real, unit.child, unit.sentinel = unit.child, Stuck(), service
+    try:
+        key, at_stop = service.admit(unit.root), []
+        assert service.unit(key) and store.catalog()[0]['boot']
+        unit.child.seen = lambda: at_stop.append((service.unit(key), store.catalog()[0]['boot'], list(revoked)))
+        with pytest.raises(subprocess.TimeoutExpired):
+            unit.pause()
+        assert at_stop[0] == (None, None, [])  # the key for writes and the boot ended before the first signal, the model key had not
+        assert service.unit(key) is None and store.catalog()[0]['boot'] is None and revoked == [unit.root]
+        assert unit.lease is not None  # nobody else may attach the volume of a unit that may still run
+    finally:
+        unit.child, unit.sentinel = real, None
+        service.close()
+        store.close()
+
+
+def test_a_docker_stop_ends_a_container_that_outlived_its_client(tmp_path, monkeypatch):
+    calls, listed = [], iter(['abc'])
+    monkeypatch.setattr(runtime, 'docker', lambda *args, **options: calls.append(args) or (next(listed, '') if args[0] == 'ps' else ''))
+    unit = runtime.DockerRuntime(tmp_path / 'units/heron')
+    unit.provision()
+    unit.attach_volume()
+    unit.pause()  # no boot yet: a container that an earlier host left is not this unit's to end
+    assert not [call for call in calls if call[0] in ('ps', 'stop', 'rm')]
+    unit.attach_volume()
+    unit.child, unit.client, unit.name = subprocess.Popen([sys.executable, '-c', 'pass']), httpx.Client(), 'bot-unit-x'
+    unit.child.wait()
+    unit.pause()  # the client has ended; its container is listed once more
+    ended = [call for call in calls if call[0] in ('ps', 'stop', 'rm')]
+    assert ended[:3] == [('ps', '-aq', '--filter', 'name=^/bot-unit-x$'), ('stop', '-t', '55', 'abc'), ('rm', '-f', 'abc')]
+    assert unit.lease is None
+    unit.attach_volume()
+    monkeypatch.setattr(runtime, 'docker', lambda *args, **options: 'abc' if args[0] == 'ps' else '')
+    until_absent = runtime._until_absent
+    monkeypatch.setattr(runtime, '_until_absent', lambda listing, remove, timeout: until_absent(listing, remove, .2))
+    with pytest.raises(RuntimeError, match='remain'):
+        unit.pause()
+    assert unit.lease is not None  # the container may still write the volume
+    unit.lease.close()
+
+
+def test_a_cell_unit_loses_its_broker_key_when_the_stop_fails(tmp_path, monkeypatch):
+    revoked = []
+    monkeypatch.setattr(runtime, 'docker', lambda *args, **options: '')
+    monkeypatch.setattr(cells, 'shared', lambda: type('Broker', (), {'revoke': revoked.append}))
+    unit = runtime.CellRuntime(tmp_path / 'units/heron')
+    unit.child, unit.name = Stuck(), 'bot-unit-x'
+    with pytest.raises(subprocess.TimeoutExpired):
+        unit.pause()
+    assert revoked == [unit.root]
 
 
 def test_drain_of_a_dead_or_unreachable_gateway_is_an_outcome(unit):
