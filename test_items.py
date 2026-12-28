@@ -1,12 +1,20 @@
+import json
 import sqlite3
+import subprocess
+import sys
+import tempfile
 import threading
 from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from sqlalchemy import create_engine, event
 
+import host
 import model_proxy
+from fixtures import until
 from runtime import ProcessRuntime, checked
 from unit import items
 
@@ -245,3 +253,64 @@ def test_real_units_keep_their_own_items_after_a_killed_gateway(tmp_path, monkey
     finally:
         for unit in units:
             unit.pause()
+
+
+@pytest.fixture
+def served(monkeypatch):
+    """A host with real Gateway processes behind its socket, and the operator command as its own process."""
+    monkeypatch.setattr(model_proxy, 'shared', lambda: None)
+    with (tempfile.TemporaryDirectory(dir='/tmp') as state,
+          host.Server(str(Path(state) / 'control.sock'), host.Handler) as server):
+        service = server.host = host.Host(Path(state), idle=.5)
+        thread = threading.Thread(target=server.serve_forever, args=(.05,))
+        thread.start()
+
+        def bot(*command):
+            done = subprocess.run([sys.executable, host.ROOT / 'host.py', '--root', state, *command],
+                                  capture_output=True, text=True, timeout=120, check=False)
+            assert done.stdout, done.stderr
+            answer = json.loads(done.stdout)
+            assert done.returncode == int('error' in answer), done.stderr
+            return answer
+
+        try:
+            bot('register', 'heron', 'chat')
+            yield SimpleNamespace(bot=bot, service=service, worker=service.pumps['heron'])
+        finally:
+            server.shutdown()
+            thread.join()
+            service.close()
+
+
+def test_the_operator_command_changes_items_of_a_sleeping_real_unit(served):
+    bot, worker, store = served.bot, served.worker, served.service.store
+
+    def asleep():
+        return until(lambda: worker.phase == 'stopped' and worker.runtime.status() == 'stopped', timeout=60)
+
+    created = bot('item', 'heron', 'create', 'create-1', '发布 1.4')
+    assert (created['state'], created['revision'], created['title']) == ('planned', 1, '发布 1.4')
+    asleep()
+    assert bot('item', 'heron', 'create', 'create-1', '发布 1.4') == created
+    asked = bot('item', 'heron', 'move', 'ask-1', created['id'], '1', 'needs_you', '现在发布吗?')
+    assert (asked['state'], asked['revision'], asked['prompt']) == ('needs_you', 2, '现在发布吗?')
+    assert bot('item', 'heron', 'move', 'late', created['id'], '1', 'canceled') == {'error': 'stale revision: the Item is at 2', 'status': 409}
+    assert bot('item', 'heron', 'move', 'odd', created['id'], '2', 'paused')['status'] == 422
+    worker.idle = 600
+    assert bot('items', 'heron') == [asked]
+    worker.runtime.child.kill()
+    worker.runtime.child.wait(10)
+    assert 'outcome is unknown' in bot('item', 'heron', 'move', 'go-1', created['id'], '2', 'in_progress')['error']
+    moved = bot('item', 'heron', 'move', 'go-1', created['id'], '2', 'in_progress')
+    assert (moved['state'], moved['revision'], moved['prompt']) == ('in_progress', 3, None)
+    row, = store.catalog()
+    assert (row['tail'], row['imported'], row['ack']) == (0, 0, 0)
+    bot('send', 'chat', 'message-1', 'hello')
+    until(lambda: store.receipt('heron', 1)['reply'], timeout=60)
+    worker.idle = 0
+    asleep()
+    generation = store.generation('heron')
+    assert generation['issued'] == generation['confirmed'] == worker.runtime.boots
+    with closing(sqlite3.connect(worker.runtime.root / 'db/deerflow.db')) as connection:
+        assert [run for run, in connection.execute('SELECT run_id FROM runs')] == [store.receipt('heron', 1)['run_id']]
+    assert worker.is_alive() and not worker.error

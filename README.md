@@ -90,6 +90,8 @@ bot cancel-cron heron morning
 bot wait heron deploy RULE 'Continue the release'  # once, at the next event of this webhook rule or after 7 days
 bot waits heron           # every pending wait with its deadline
 bot cancel-wait heron deploy
+bot item heron create release-1 'Ship 1.4'  # a durable work record; release-1 is a request key that you choose
+bot items heron           # every open Item and the last closed ones; wakes a stopped unit
 bot delete heron          # irreversible; repeat until status no longer lists it
 ```
 
@@ -158,7 +160,26 @@ Continue the release
 
 A unit keeps Items, its durable work records, in its own `db/deerflow.db`. This is the first slice of "Items / `needs-you`" from [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332), sections 1 and 5. The host has no copy: `control.db` knows nothing about Items.
 
-The interface is two routes of the `bot-unit` extension. Like `/admit`, they need the unit's login and the `x-boot` value of the running boot. The host gives neither to the desk, the workspace or an IM bridge.
+The operator uses them through the host:
+
+```sh
+bot item heron create release-1 'Ship 1.4'               # prints the Item with its id, at revision 1
+bot item heron move ask-1 <id> 1 needs_you 'Ship now?'   # key, id, current revision, new state, prompt
+bot items heron                                          # the question is in `prompt`
+bot item heron move answer-1 <id> 2 in_progress
+```
+
+You choose the request key, here `release-1`, `ask-1` and `answer-1`. Use a new key for each change, and the same key only to repeat a command. Every answer is JSON. A command that failed prints `error` and exits with 1; a refusal by the unit also has the `status` of the table below, for example 409 for a stale revision.
+
+- **Wake.** A command wakes a stopped unit through the same steps as a message: owner check, boot generation and SQLite check. It creates no message, sequence number or Run. The unit then stays awake for the idle time, stops as usual and gets its opt-in snapshot. A listing boots the unit too, because the host has no copy to read.
+- **Order.** One thread per Bot starts the unit, runs the turns, answers Item commands and stops the unit, so an ordinary stop never overlaps a command. A command waits for the turn that runs, and goes before the next message. A revoked owner, `delete` or the end of the host's grace period can still end a command that was sent.
+- **Limits.** Up to 8 commands wait per Bot. After 180 seconds, for example behind a long turn, a waiting command is withdrawn and changes nothing. The unit gets at most 30 seconds and 256 KiB for its answer, and one that is still sending then is killed. Other Bots go on meanwhile.
+- **Lost answers.** `nothing was sent` means that this command changed nothing. `The outcome is unknown` means that the change may be stored: repeat the same command with the same key. The host does not repeat it for you, and it keeps no waiting command across a restart.
+- **Snapshots.** A command does not interrupt a snapshot at an idle stop, as a message does. It waits, and can reach the 180 seconds behind a large one.
+- **Failed wakes.** If the unit does not start, the command reports the reason and the Bot goes back to sleep, so it still accepts messages. If the stop after that is not confirmed either, the Bot is `blocked` until `bot confirm-stop`.
+- **Owner mode.** The owner is verified before every command, also for a unit that is awake. A refusal has `denied`.
+
+Behind these commands are two routes of the `bot-unit` extension. Like `/admit`, they need the unit's login and the `x-boot` value of the running boot. The host gives neither to the desk, the workspace or an IM bridge, and refuses Item commands from the desk.
 
 | Request | Effect |
 | --- | --- |
@@ -182,9 +203,9 @@ The RFC names the six states. The transitions and limits are choices of this rep
 - **Durability.** Each change runs in one `BEGIN IMMEDIATE` transaction on the application engine, whose level the host checks at every boot. The transaction reads both levels back from its own connection before it writes.
 - **Snapshots and delete.** Items are tables in `deerflow.db`, so snapshots, restores and `delete` include them.
 
-**Not in this slice.** There is no `bot` command, desk page or model tool, so today only code in the host process and tests can use the routes, and only while the unit is awake. A request does not wake a unit. Nothing sends a prompt to the owner, and an answer in the chat does not move the Item. `waiting` sets no alarm or wait. There are no Workers and no Worker receipts. Request records and closed Items stay until the Bot is deleted. Rebuild cloud images to get the routes.
+**Not in this slice.** There is no desk page or model tool: only the operator CLI can list, create or move an Item. Nothing sends a prompt to the owner, and an answer in the chat does not move the Item. `waiting` sets no alarm or wait. There are no Workers and no Worker receipts. Request records and closed Items stay until the Bot is deleted. Rebuild cloud images to get the routes; an older image answers every Item command with 404 `Not Found`. The commands were tested with `process` units only, not with Docker, cells or Kubernetes.
 
-Run `.venv/bin/python -m pytest -q test_items.py test_object_store.py` for the offline tests. They start two real units on loopback with the fixture model.
+Run `.venv/bin/python -m pytest -q test_items.py test_object_store.py` for the offline tests of the unit. They start real units on loopback with the fixture model, and one test runs the commands above against a host. The tests of the waiting, waking and stopping are in `test_host.py`, `test_owner.py` and `test_idle_snapshot.py`.
 
 ## Local Bot desk
 
