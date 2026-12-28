@@ -27,7 +27,7 @@ The host needs `boto3` (`requirements-storage.txt`, or a release installed with 
 4. If all publishers are busy, the Bot waits in line, first come, first served. It holds no lock, scratch copy or plan meanwhile, and its Gateway stays stopped. When its turn comes, the host verifies the owner again.
 5. One `control.db` transaction reads the plan: unit, epoch, `tail` and `alarm_rev`. It continues only if every message is answered, no alarm is due, the boot has ended and the Bot is not being deleted. It also stores the bucket and endpoint for the Bot, **before the first upload**, so that a delete always finds the objects.
 6. A child process publishes the unit as [below](#snapshot-a-stopped-unit), with the host lock and the writer lock held.
-7. One transaction compares the plan with the current state, and records the epoch and the manifest only if they match. `alarm_rev` grows with every alarm that is set or fires.
+7. One transaction compares the plan with the current state, and records the epoch and the manifest only if they match. `alarm_rev` grows when an alarm is set or fires, and when a Cron rule is added, cancelled, fired or skips a match.
 
 **The RFC lists the snapshot and the comparison before the stop. Here the stop comes first**, because a snapshot needs a stopped writer. The comparison therefore decides whether the snapshot counts, not whether the unit stops. If only an alarm for later was set meanwhile, the host reads a new plan and compares again, because alarms are not part of the archive.
 
