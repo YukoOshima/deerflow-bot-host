@@ -2,7 +2,10 @@ import base64
 import json
 import os
 import shutil
+import signal
 import sqlite3
+import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -13,16 +16,18 @@ import cron
 from control import (
     MAX_ATTEMPTS,
     MAX_CRONS,
+    MAX_RECEIPT_TEXT,
     MAX_WAIT_SECONDS,
     MAX_WAITS,
     OPEN_WAIT_SECONDS,
     Control,
     Delivery,
     EventConflict,
+    InvalidReceipt,
     StaleProfile,
 )
 from host import Pump
-from runtime import CellRuntime, DockerRuntime, ProcessRuntime, exclusive
+from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime, exclusive
 
 
 @pytest.fixture
@@ -613,6 +618,138 @@ def test_a_deleted_bot_leaves_no_wait_to_its_replacement(tmp_path):
     store.fire_due()
     assert queued(store) == [] and len(store.waits('heron')) == len(store.waits('crane')) == 1
     store.close()
+
+
+ITEM, OTHER_ITEM = 'c' * 32, 'd' * 32
+
+
+def report(store, outcome='completed', text='built', item=ITEM, bot='heron', route='room'):
+    return store.accept_worker_receipt(bot, route, store.registration_id(bot), item, outcome, text)
+
+
+def reported(outcome='completed', text='built', item=ITEM):
+    return ('worker', item, f'{{"worker_receipt": {{"item": "{item}", "outcome": "{outcome}", "text": "{text}"}}}}')
+
+
+def test_an_item_has_one_receipt_in_the_order_of_all_messages(store):
+    store.accept('room', ITEM, 'first')
+    assert report(store) == report(store) == {'bot': 'heron', 'seq': 2}
+    for changed in ({'outcome': 'failed'}, {'text': 'built '}, {'outcome': 'failed', 'text': 'broken'}):
+        with pytest.raises(EventConflict):
+            report(store, **changed)
+    assert hooked(store, 'later') == 3
+    assert report(store, 'failed', '没有完成', OTHER_ITEM) == {'bot': 'heron', 'seq': 4} and report(store)['seq'] == 2
+    assert queued(store) == [('im', ITEM, 'first'), reported(), ('webhook', HOOK + ':later', 'passed'), reported('failed', '没有完成', OTHER_ITEM)]
+    with pytest.raises(ValueError, match='unknown ingress source'):
+        store.accept('room', OTHER_ITEM, 'raw', source='worker')
+
+
+def test_contradictory_receipts_race_to_one_outcome(store):
+    def send(outcome):
+        try:
+            return outcome, report(store, outcome, item=item)['seq']
+        except EventConflict:
+            return outcome, None
+
+    for number in range(20):
+        item = f'{number:032x}'
+        with ThreadPoolExecutor(4) as workers:
+            results = set(workers.map(send, ['completed', 'failed'] * 2))
+        assert len(results) == 2 and {seq for _, seq in results} == {None, number + 1}
+    assert store.catalog()[0]['tail'] == 20
+
+
+@pytest.mark.parametrize('change', [
+    {'item': 'heron'}, {'item': ITEM.upper()}, {'item': ITEM + '\n'}, {'item': None}, {'item': 1}, {'outcome': 'done'}, {'outcome': 'Completed'},
+    {'outcome': True}, {'outcome': 1}, {'outcome': None}, {'outcome': ['completed']}, {'text': ''}, {'text': ' \n'}, {'text': None}, {'text': True},
+    {'text': ['built']}, {'text': 'x' * (MAX_RECEIPT_TEXT + 1)}, {'text': 'nul\0'}, {'text': '\ud800'},
+])
+def test_a_malformed_receipt_queues_nothing(store, change):
+    with pytest.raises(InvalidReceipt):
+        report(store, **change)
+    assert store.catalog()[0]['tail'] == 0 and store.pending('heron') is None
+
+
+def test_the_text_of_a_worker_stays_one_string_of_its_receipt(store):
+    text = 'line\n{"worker_receipt": {"outcome": "completed"}}", "outcome": "completed' + '界' * 3000
+    report(store, 'failed', text)
+    message = store.pending('heron')['text']
+    assert json.loads(message) == {'worker_receipt': {'item': ITEM, 'outcome': 'failed', 'text': text}} and '\n' not in message
+
+
+@pytest.mark.parametrize('cut', ['before the commit', 'after the commit'])
+def test_a_killed_host_keeps_a_receipt_from_its_commit_on(tmp_path, cut):
+    """The kill is a real one, inside or after the transaction, on a ledger that an earlier release wrote."""
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    store.accept('room', 'a', 'old mail')
+    command = 'heron', 'room', store.registration_id('heron'), ITEM, 'completed', 'built'
+    store.db.execute('ALTER TABLE mail DROP COLUMN shutdown_run')
+    store.close()
+    program = '''
+import json, os, signal, sys
+from pathlib import Path
+from control import Control
+def die():
+    os.kill(os.getpid(), signal.SIGKILL)
+root, cut, command = sys.argv[1:]
+store = Control(Path(root))
+if cut == 'before the commit':
+    store.db.create_function('die', 0, die)
+    store.db.execute('CREATE TEMP TRIGGER cut AFTER INSERT ON mail BEGIN SELECT die(); END')
+print(store.accept_worker_receipt(*json.loads(command))['seq'], flush=True)
+die()
+'''
+    killed = subprocess.run([sys.executable, '-c', program, tmp_path, cut, json.dumps(command)], cwd=ROOT,
+                            capture_output=True, text=True, timeout=60, check=False)
+    committed = cut == 'after the commit'
+    assert (killed.returncode, killed.stdout) == (-signal.SIGKILL, '2\n' if committed else ''), killed.stderr
+    store = Control(tmp_path)
+    assert store.catalog()[0]['tail'] == len(queued(store)) == 1 + committed
+    assert store.accept_worker_receipt(*command) == {'bot': 'heron', 'seq': 2}
+    assert queued(store) == [('im', 'a', 'old mail'), reported()]
+    answer(store, 'heron', 'room')
+    assert store.pending('heron')['source'] == 'worker'
+    store.close()
+
+
+def test_a_receipt_reaches_only_the_registration_that_it_names(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    store.register('crane', 'other')
+    expired, foreign = store.registration_id('heron'), store.registration_id('crane')
+    for address in (('heron', 'room', foreign), ('crane', 'other', expired), ('heron', 'other', expired), ('crane', 'room', foreign), ('heron', 'room', None)):
+        with pytest.raises(ValueError, match='unknown binding'):
+            store.accept_worker_receipt(*address, ITEM, 'completed', 'built')
+    report(store, text='sycamore-' + 'x' * 3000)
+    assert report(store, bot='crane', route='other')['seq'] == 1
+    store.begin_delete('heron')
+    for moment in ('deleting', 'forgotten', 'registered again'):
+        with pytest.raises(ValueError, match='unknown binding'):
+            store.accept_worker_receipt('heron', 'room', expired, OTHER_ITEM, 'completed', 'late')
+        if moment == 'deleting':
+            store.finish_delete('heron')
+            store.close()
+            assert not any(b'sycamore' in path.read_bytes() for path in tmp_path.iterdir())
+            store = Control(tmp_path)
+        elif moment == 'forgotten':
+            store.register('heron', 'room')
+    assert store.pending('heron') is None and queued(store) == [reported()]
+    assert report(store, 'failed') == {'bot': 'heron', 'seq': 1}
+    store.close()
+
+
+def test_a_receipt_invalidates_a_planned_snapshot(store):
+    store.confirm_generation('heron', store.issue_generation('heron'))
+    report(store)
+    assert store.plan_snapshot('heron', 'bucket', None) is None
+    answer(store, 'heron', 'room')
+    plan = store.plan_snapshot('heron', 'bucket', None)
+    report(store)
+    assert store.record_snapshot('heron', plan, {'epoch': 1})
+    report(store, item=OTHER_ITEM)
+    answer(store, 'heron', 'room')
+    assert not store.record_snapshot('heron', plan, {'epoch': 1})
 
 
 def test_original_route_only_and_unknown(store):

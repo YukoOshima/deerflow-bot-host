@@ -158,7 +158,7 @@ Continue the release
 
 ### Items
 
-A unit keeps Items, its durable work records, in its own `db/deerflow.db`. This is the first slice of "Items / `needs-you`" from [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332), sections 1 and 5. The host has no copy: `control.db` knows nothing about Items.
+A unit keeps Items, its durable work records, in its own `db/deerflow.db`. This is the first slice of "Items / `needs-you`" from [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332), sections 1 and 5. The host has no copy: in `control.db` only the message of a [Worker receipt](WEBHOOK.md#worker-receipts) names an Item.
 
 The operator uses them through the host:
 
@@ -234,7 +234,7 @@ Once the login check has passed and the body is a JSON object of at most 8 KiB, 
 - **Wake.** Both routes wake a stopped Bot, listing included. Call them when the owner opens the panel or acts, and never on a timer. `/bots` and `/history` stay safe to poll and wake nothing.
 - **Time.** A request that was not sent within 20 seconds is withdrawn, while the CLI waits 180. A wake that already started goes on, so a repeat soon after finds the Bot awake. The Next.js rewrite cuts a request after 30 seconds by default, which a slow unit can still exceed. The request then goes on in the host, and its outcome is unknown to the browser.
 
-**Not in this slice.** There is no desk page or model tool: the operator CLI and the Item API of the desk can list, create or move an Item. Nothing sends a prompt to the owner, and an answer in the chat does not move the Item. `waiting` sets no alarm or wait. There are no Workers and no Worker receipts. Request records and closed Items stay until the Bot is deleted. Rebuild cloud images to get the routes; an older image answers every Item command with 404 `Not Found`. The commands were tested with `process` units only, not with Docker, cells or Kubernetes.
+**Not in this slice.** There is no desk page or model tool: the operator CLI and the Item API of the desk can list, create or move an Item. Nothing sends a prompt to the owner, and an answer in the chat does not move the Item. `waiting` sets no alarm or wait. Nothing here starts a Worker. A program that did the work of an Item can send a [Worker receipt](WEBHOOK.md#worker-receipts), which tells the Bot how it ended and does not move the Item. Request records and closed Items stay until the Bot is deleted. Rebuild cloud images to get the routes; an older image answers every Item command with 404 `Not Found`. The commands were tested with `process` units only, not with Docker, cells or Kubernetes.
 
 Run `.venv/bin/python -m pytest -q test_items.py test_object_store.py` for the offline tests of the unit. They start real units on loopback with the fixture model, and one test runs the commands above against a host. The tests of the waiting, waking and stopping are in `test_host.py`, `test_owner.py` and `test_idle_snapshot.py`. The tests of the Item API are in `test_desk.py`; one of them uses a real unit in both modes.
 
@@ -308,7 +308,7 @@ For a blocked turn inspect `bot status` and `bot receipt <bot> <seq>`. Only `edi
 
 Messages from Telegram and Feishu private chats arrive through the separate bridge in [IM.md](IM.md) and join the same order. Their place is set when the Host accepts them, not when the bridge stores them in its own ledger. A Web message that the Host accepts while an earlier IM message still waits in the bridge therefore runs first.
 
-[Signed webhooks](WEBHOOK.md) let a trusted local sender queue an event in that same order. The adapter is off by default, listens only on loopback and returns HTTP 202 only after the Host commits the message. Retry with the same rule, event ID and text if the answer is lost.
+[Signed webhooks](WEBHOOK.md) let a trusted local sender queue an event in that same order. The adapter is off by default, listens only on loopback and returns HTTP 202 only after the Host commits the message. Retry with the same rule, event ID and text if the answer is lost. The same adapter takes [Worker receipts](WEBHOOK.md#worker-receipts), one for each Item.
 
 `web.py` needs Chromium and Playwright from `setup-browser.sh`. Alternatively set `DEERFLOW_FRONTEND` to an existing DeerFlow frontend directory with Playwright and its Chromium installed. The drill serves a temporary loopback page for one route. Chromium queues a beacon and immediately closes the tab. The drill checks both messages are durable before it restarts the host, retries the Web event and checks dispatch order against the previous acknowledgement. The local HTTP fixture is only active during the drill.
 

@@ -14,8 +14,11 @@ from sqlalchemy import create_engine, event
 
 import host
 import model_proxy
+import webhook
 from fixtures import until
 from runtime import ProcessRuntime, checked
+from test_webhook import SECRET, report
+from test_webhook import post as deliver
 from unit import items
 
 STATES = tuple(items.TRANSITIONS)
@@ -314,3 +317,41 @@ def test_the_operator_command_changes_items_of_a_sleeping_real_unit(served):
     with closing(sqlite3.connect(worker.runtime.root / 'db/deerflow.db')) as connection:
         assert [run for run, in connection.execute('SELECT run_id FROM runs')] == [store.receipt('heron', 1)['run_id']]
     assert worker.is_alive() and not worker.error
+
+
+def test_a_worker_receipt_gives_a_sleeping_real_unit_exactly_one_run(served, tmp_path):
+    bot, worker, store = served.bot, served.worker, served.service.store
+    secret_file = tmp_path / 'secret'
+    secret_file.write_text(SECRET)
+    secret_file.chmod(0o600)
+
+    def asleep():
+        return until(lambda: worker.phase == 'stopped' and worker.runtime.status() == 'stopped', timeout=60)
+
+    created = bot('item', 'heron', 'create', 'create-1', 'Build 1.4')
+    started = bot('item', 'heron', 'move', 'start-1', created['id'], '1', 'in_progress')
+    asleep()
+    rule = webhook.bind(served.service.root, 'heron', 'chat', str(secret_file), created['id'])['rule']
+    receipt = report(text='Build 1.4 is ready\nremember cedar', item=created['id'])
+    with webhook.Server(served.service.root, 0) as adapter:
+        thread = threading.Thread(target=adapter.serve_forever, args=(.02,))
+        thread.start()
+        try:
+            assert [deliver(adapter, rule, receipt) for _ in range(2)] == [(202, {'seq': 1})] * 2
+            until(lambda: store.receipt('heron', 1)['reply'] or worker.error, timeout=60)
+            assert deliver(adapter, rule, receipt) == (202, {'seq': 1})
+            assert deliver(adapter, rule, report('failed', item=created['id']))[0] == 409
+        finally:
+            adapter.shutdown()
+            thread.join()
+    stored = store.receipt('heron', 1)
+    assert stored['reply'] == 'Heron: ' + stored['text'] and stored['attempt'] == 1
+    assert json.loads(stored['text'])['worker_receipt'] == json.loads(receipt)
+    assert bot('items', 'heron') == [started]
+    assert bot('item', 'heron', 'move', 'finish-1', created['id'], '2', 'done')['state'] == 'done'
+    asleep()
+    row, = store.catalog()
+    assert (row['tail'], row['imported'], row['ack']) == (1, 1, 1) and worker.is_alive() and not worker.error
+    with closing(sqlite3.connect(worker.runtime.root / 'db/deerflow.db')) as connection:
+        assert connection.execute('SELECT run_id FROM runs').fetchall() == [(stored['run_id'],)]
+    assert not [path for path in served.service.root.rglob('*') if path.is_file() and SECRET.encode() in path.read_bytes()]
