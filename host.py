@@ -23,7 +23,7 @@ import owner
 import sentinel
 from catalog import Catalog, needs_catalog
 from consumer import turn_timeout
-from control import TOOLS, Control, validate_policy
+from control import TOOLS, Control, StaleProfile, validate_policy
 from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
 
 BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime}
@@ -461,31 +461,59 @@ class Host:
 
     def worker(self, bot, unit):
         worker = self.pump(self.store, bot, unit, self.idle)
+        worker.registration_id = unit.registration_id
         worker.snapshots = self.snapshots
         if self.owners:
             account = self.store.account(bot)
             worker.refusal = lambda: self.owners.check(account)
         return worker
 
+    def build(self, registration_id):
+        """A worker for one registration, or None if that ended before the worker was complete.
+
+        A delete can end at any moment, and the unit and the owner are looked up by the reusable name. No lock covers
+        the construction. Instead the registration is read before and after it: an ID never returns, so if both reads
+        find it, everything in between belongs to it.
+        """
+        row = self.store.registration(registration_id)
+        if row is None:
+            return None
+        root = self.root / 'units' / row['bot']
+        try:
+            unit = self.cloud.runtime(root, self.store) if self.cloud else self.backend(root)
+            unit.registration_id = registration_id
+            unit.sentinel = self.sentinel
+            unit.display_name = row['display_name']
+            unit.instructions = row['instructions']
+            unit.policy = row['policy']
+            unit.catalog = self.catalog
+            unit.generations = self.store
+            worker = self.worker(row['bot'], unit)
+        except Exception:
+            if self.store.registration(registration_id) is None:
+                return None
+            raise
+        return worker if self.store.registration(registration_id) else None
+
     def tick(self):
+        """Fire what is due and give every registration one worker.
+
+        A finished delete leaves the catalog before its worker reports `deleted`. So these workers go first, and the
+        catalog that is read afterwards cannot list their Bots. A worker of an earlier registration keeps the name
+        until its thread has ended.
+        """
+        self.pumps = {bot: worker for bot, worker in self.pumps.items() if worker.phase != 'deleted'}
         catalog = self.store.catalog()
         if any(row['alarm'] is not None and row['alarm'] <= time.time() for row in catalog):
             self.store.fire_due()
-        known = {row['bot'] for row in catalog}
-        self.pumps = {bot: worker for bot, worker in self.pumps.items()
-                      if worker.phase != 'deleted' and (bot in known or worker.is_alive())}
-        for row in catalog:
-            bot = row['bot']
-            if bot not in self.pumps:
-                root = self.root / 'units' / bot
-                unit = self.cloud.runtime(root, self.store) if self.cloud else self.backend(root)
-                unit.sentinel = self.sentinel
-                unit.display_name = row['display_name']
-                unit.instructions = row['instructions']
-                unit.policy = row['policy']
-                unit.catalog = self.catalog
-                unit.generations = self.store
-                worker = self.worker(bot, unit)
+        known = {row['bot']: row['registration_id'] for row in catalog}
+        for bot, worker in list(self.pumps.items()):
+            if known.get(bot) != worker.registration_id and not self.store.registration(worker.registration_id):
+                worker.shutdown.set()
+                if not worker.is_alive():
+                    del self.pumps[bot]
+        for bot, registration_id in known.items():
+            if bot not in self.pumps and (worker := self.build(registration_id)):
                 self.pumps[bot] = worker
                 worker.start()
 
@@ -579,6 +607,13 @@ class Host:
                 pass
             case _:
                 raise ValueError('not a desk command')
+        if command[0] == 'update':
+            if len(command) != 7 or not isinstance(command[6], str):
+                raise ValueError('a desk update must name the profile version that it edits')
+            try:
+                return self.execute(*command)
+            except StaleProfile as error:
+                return {'error': str(error), 'stale': True}
         return self.subscription(*command[1:]) if command[0] == 'stream' else self.execute(*command)
 
     def ingress(self, command):
@@ -613,12 +648,13 @@ class Host:
                 return self.register(None, bot, route, *profile)
             case 'register-for', (str() as account, bot, route, *profile):
                 return self.register(account, bot, route, *profile)
-            case 'update', (bot, route, name, instructions, policy):
+            case 'update', (bot, route, name, instructions, policy, *version) if len(version) < 2:
                 self.check_policy(policy)
                 worker = self.pumps.get(bot)
                 if not worker or (worker.phase != 'stopped' and not worker.recoverable()):
                     raise ValueError('bot must be stopped')
-                self.store.update(bot, route, name, instructions, policy, blocked=worker.recoverable())
+                self.store.update(bot, route, name, instructions, policy, blocked=worker.recoverable(),
+                                  version=version[0] if version else None)
                 worker.runtime.display_name = name.strip()
                 worker.runtime.instructions = instructions.strip()
                 worker.runtime.policy = deepcopy(policy)
@@ -704,7 +740,8 @@ class Host:
                 self.store.forget_retired(unit)
                 return {'forgotten': unit}
             case 'status', ():
-                return [dict(row, phase=pump.phase, error=pump.error, drained=pump.drained, held=pump.held, sqlite=getattr(pump.runtime, 'sqlite', None),
+                versions = self.store.config_versions()
+                return [dict(row, config_version=versions.get(row['bot']), phase=pump.phase, error=pump.error, drained=pump.drained, held=pump.held, sqlite=getattr(pump.runtime, 'sqlite', None),
                              fenced=[item['resource'] for item in self.store.intents(row['bot']) if item['state'] == 'unknown'],
                              **({'editable_blocked': True, 'retry_token': pump.retry_token}
                                 if not row['deleting'] and pump.recoverable() else {}),

@@ -160,7 +160,8 @@ def drill(host, report, hold=HOLD):
     host.execute('send', ROUTE, '1', 'remember cedar')
     answered(host, 1)
     unit = host.pumps[BOT].runtime
-    volume = unit.volume
+    volume = unit.volume, unit.identity
+    require(unit.identity.valid, 'the first boot recorded no volume identity')
     report('run')
     check_exclusive(cluster, unit, hold)
     check_fence(cluster, host)
@@ -171,7 +172,7 @@ def drill(host, report, hold=HOLD):
             'idle stop left a boot behind')
     report('pause')
     host.execute('send', ROUTE, '2', 'recall')
-    require('cedar' in answered(host, 2) and unit.volume == volume, 'the second boot lost the data of the first')
+    require('cedar' in answered(host, 2) and (unit.volume, unit.identity) == volume, 'the second boot lost the data of the first')
     report('wake')
     neighbour = None
     if unit.snapshots:

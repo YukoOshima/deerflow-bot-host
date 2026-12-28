@@ -199,12 +199,12 @@ class Desk(BaseHTTPRequestHandler):
                 case '/update' | '/delete':
                     fields = {'bot', 'route'}
                     if self.path == '/update':
-                        fields.update(('display_name', 'instructions', 'policy'))
+                        fields.update(('display_name', 'instructions', 'policy', 'config_version'))
                     if data.keys() != fields or not data['bot'] or not data['route']:
                         return self.send_error(400)
                     command = [self.path[1:], data['bot'], data['route']]
                     if self.path == '/update':
-                        command.extend(profile(data))
+                        command.extend((*profile(data), data['config_version']))
                 case '/history':
                     command = ['history', data['route']]
                 case '/retry':
@@ -223,7 +223,7 @@ class Desk(BaseHTTPRequestHandler):
         except OSError:
             return self.send_error(503)
         if isinstance(result, dict) and 'error' in result:
-            return self.send_error(403 if result.get('denied') else 409)
+            return self.send_error(403 if result.get('denied') else 412 if result.get('stale') else 409)
         if self.path == '/bots':
             catalog = []
             for row in result:
@@ -235,6 +235,7 @@ class Desk(BaseHTTPRequestHandler):
                 details = {} if deleting else row
                 catalog.append({'bot': row['bot'], 'route': row['route'], 'phase': row['phase'], 'deleting': deleting,
                                 **({'held': True} if details.get('held') else {}),
+                                **({'config_version': details['config_version']} if details.get('config_version') else {}),
                                 **({'editable_blocked': True, 'retry_token': details['retry_token']}
                                    if details.get('editable_blocked') else {}),
                                 'policy': details.get('policy'), 'display_name': details.get('display_name', ''),

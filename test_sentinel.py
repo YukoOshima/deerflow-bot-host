@@ -1,4 +1,5 @@
 """Offline tests of the broker for external writes, against a local stand-in for a target."""
+import hashlib
 import http.server
 import json
 import socket
@@ -354,6 +355,86 @@ def test_deleting_a_bot_removes_its_grants_and_writes(broker, target, tmp_path):
     broker.store.finish_delete('heron')
     assert broker.store.db.execute('SELECT count(*) FROM intents').fetchone()[0] == 0
     assert not [path for path in (tmp_path / 'state').iterdir() if b'private text' in path.read_bytes()]
+
+
+def replace(broker, target):
+    """Delete heron and register the name again, in the same turn as before. Returns the ID of the new registration."""
+    broker.store.begin_delete('heron')
+    broker.store.finish_delete('heron')
+    broker.store.register('heron', 'chat')
+    broker.store.grant('heron', 'tracker', target.url)
+    in_turn(broker.store, 'heron')
+    return broker.store.binding('heron', 'chat')['registration_id']
+
+
+def test_the_same_write_of_a_bot_registered_again_is_a_new_write(broker, target):
+    target.script += [500, 200]
+    first = propose(broker, 'heron', 'tracker/issue-7', 'done')
+    registration = replace(broker, target)
+    second = propose(broker, 'heron', 'tracker/issue-7', 'done')
+    assert (first['status'], second['status']) == ('unknown', 'accepted') and first['intent'] != second['intent']
+    assert [request['key'] for request in target.seen] == [first['intent'], second['intent']]
+    assert registration not in json.dumps([second, target.seen, broker.store.intents('heron')])
+    with pytest.raises(ValueError, match='no unknown write'):
+        broker.store.settle('heron', first['intent'], 'rejected', 'a stale command', held='unknown')
+    assert propose(broker, 'heron', 'tracker/issue-7', 'done') == second and len(target.seen) == 2
+
+
+@pytest.mark.parametrize('late', ['accepted', 'rejected', 'unknown'])
+def test_a_late_answer_for_a_deleted_bot_does_not_settle_its_replacement(broker, target, late):
+    class Exchange(threading.Thread):
+        """One proposal, held at the target until the test gives the answer."""
+
+        def __init__(self):
+            super().__init__(daemon=True)
+            self.sent, self.answered, self.outcome, self.result = threading.Event(), threading.Event(), None, None
+            broker.transport = self.transport
+            self.start()
+            assert self.sent.wait(10)
+
+        def run(self):
+            self.result = propose(broker, 'heron', 'tracker/issue-7', 'done')
+
+        def transport(self, row, resource, content):
+            self.key = row['intent']
+            self.sent.set()
+            assert self.answered.wait(10)
+            return self.outcome
+
+        def answer(self, *outcome):
+            self.outcome = outcome
+            self.answered.set()
+            self.join(10)
+            return self.result
+
+    old = Exchange()
+    replace(broker, target)
+    new = Exchange()
+    assert old.key != new.key
+    assert old.answer(late, 'late') == {'status': 'unknown', 'detail': 'the host could not record the outcome'}
+    row, = broker.store.intents('heron')
+    assert (row['intent'], row['state'], row['detail']) == (new.key, 'sending', None)
+    assert propose(broker, 'heron', 'tracker/issue-7', 'other')['status'] == 'fenced'
+    assert new.answer('accepted', 'c-2') == {'status': 'accepted', 'intent': new.key, 'detail': 'c-2'}
+    assert states(broker) == [('tracker/issue-7', 'accepted')]
+
+
+@pytest.mark.parametrize('state', ['accepted', 'unknown', 'sending', 'rejected'])
+def test_a_replayed_turn_finds_a_write_stored_before_ids_named_the_registration(broker, target, state):
+    legacy = hashlib.sha256(b'heron\x001\x00tracker/issue-7\x00done').hexdigest()[:16]
+    broker.store.db.execute("INSERT INTO intents VALUES('heron',?,1,'tracker/issue-7','done',?,'before')", (legacy, state))
+    answer = propose(broker, 'heron', 'tracker/issue-7', 'done')
+    if state == 'rejected':
+        assert answer['status'] == 'accepted' and answer['intent'] != legacy
+        assert propose(broker, 'heron', 'tracker/issue-7', 'done') == answer
+        assert [request['key'] for request in target.seen] == [answer['intent']]
+        return
+    assert answer == {'status': state, 'intent': legacy, 'detail': 'before'} and not target.seen
+    follower = propose(broker, 'heron', 'tracker/issue-7', 'next')
+    assert follower['status'] == ('accepted' if state == 'accepted' else 'fenced')
+    replace(broker, target)
+    assert propose(broker, 'heron', 'tracker/issue-7', 'done')['status'] == 'accepted'
+    assert legacy not in [request['key'] for request in target.seen]
 
 
 @pytest.mark.parametrize('arguments', [('http://example.com/hook',), ('ftp://127.0.0.1/hook',), ('https://user:pw@example.com/hook',),
