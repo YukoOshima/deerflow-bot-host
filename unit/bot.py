@@ -144,7 +144,10 @@ class Persona(AgentMiddleware):
 
     @staticmethod
     def _sent(msg):
-        """An earlier answer as the chat got it, whatever DeerFlow made of it in the thread, such as an error text."""
+        """An earlier answer as the Host sends it, whatever DeerFlow made of it in the thread, such as an error text.
+
+        The Host settles it later. After a retry, the answer of the attempt that was given up can stay here too.
+        """
         return AIMessage(content=msg.additional_kwargs.get(SENT, EXTERNAL_FAILURE), id=msg.id) if isinstance(msg, AIMessage) else msg
 
     @staticmethod

@@ -73,6 +73,8 @@ def test_an_external_message_never_uses_the_admission_of_the_owner(monkeypatch, 
     ({'content': [{'type': 'text', 'text': None}]}, 'malformed'), ({'content': 'late', 'response_metadata': 'broken'}, 'malformed'),
     ({'content': 'late', 'additional_kwargs': None}, 'malformed'), ({'content': 'late', 'tags': 'nostream'}, 'malformed'),
     ({'content': 'late', 'tags': {}}, 'malformed'), ({'content': 'late', 'tags': [1]}, 'malformed'), ({'content': 'late', 'hidden': 'no'}, 'malformed'),
+    ({'content': 'late', 'hidden': 1}, 'malformed'), ({'content': 'late', 'hidden': 0}, 'malformed'),
+    ({'content': [{'type': 'text', 'text': 'late', 'hidden': 1.0}]}, 'malformed'),
     ({'content': 'late', 'response_metadata': {'tags': False}}, 'malformed'), ({'content': 'late', 'tool_calls': 'broken'}, 'malformed'),
     ({'content': [{'type': 'text', 'text': 'late', 'tags': 'broken'}]}, 'malformed'),
 ])

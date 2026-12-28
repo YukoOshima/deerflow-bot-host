@@ -30,7 +30,7 @@ def visible_text(content):
 
 def well_formed(fields):
     """Whether `hidden` can judge these fields, and does not only take the safe side."""
-    if not isinstance(fields, dict) or not all(fields.get(key) in (None, True, False) for key in FLAGS):
+    if not isinstance(fields, dict) or not all(isinstance(fields.get(key), bool | None) for key in FLAGS):
         return False
     tags = fields.get('tags')
     return ((tags is None or isinstance(tags, list) and all(isinstance(tag, str) for tag in tags))
