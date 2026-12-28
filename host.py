@@ -27,7 +27,14 @@ import sentinel
 import webhook
 from catalog import Catalog, needs_catalog
 from consumer import turn_timeout
-from control import TOOLS, Control, EventConflict, StaleProfile, validate_policy
+from control import (
+    TOOLS,
+    Control,
+    EventConflict,
+    InvalidReceipt,
+    StaleProfile,
+    validate_policy,
+)
 from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
 
 BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime}
@@ -870,6 +877,15 @@ class Host:
                     return self.store.accept(route, event_id, text, source='webhook', expected_bot=bot, registration_id=registration_id)
                 except EventConflict as error:
                     return {'conflict': str(error)}
+            case ['worker-receipt', str() as bot, str() as route, str() as registration_id, str() as item, str() as outcome, str() as text]:
+                self.store.check_binding(bot, route, registration_id)
+                self.require_owner(bot)
+                try:
+                    return self.store.accept_worker_receipt(bot, route, registration_id, item, outcome, text)
+                except InvalidReceipt as error:
+                    return {'invalid': str(error)}
+                except EventConflict as error:
+                    return {'conflict': str(error)}
             case ['im-receipt', str() as bot, str() as route, str() as registration_id, int() | str() as seq]:
                 self.store.check_binding(bot, route, registration_id)
                 self.require_owner(bot)
@@ -1026,7 +1042,7 @@ class Host:
                 return {'cancelled': name}
             case 'wait', (str() as bot, str() as name, str() as rule, str() as text, *seconds) if len(seconds) < 2:
                 pinned = webhook.load(self.root / 'webhook', rule)
-                if not pinned or pinned['bot'] != bot:
+                if not pinned or pinned['bot'] != bot or 'item' in pinned:
                     raise ValueError('this Bot has no such webhook rule')
                 return self.store.add_wait(bot, name, rule, text, *map(int, seconds), route=pinned['route'],
                                            registration_id=pinned['registration_id'])
@@ -1139,7 +1155,7 @@ class Handler(socketserver.StreamRequestHandler):
 
     def run(self, command):
         host = self.server.host
-        if isinstance(command, list) and command[:1] and command[0] in ('enroll-owner', 'im-binding', 'im-registrations', 'im-send', 'im-receipt', 'webhook-send'):
+        if isinstance(command, list) and command[:1] and command[0] in ('enroll-owner', 'im-binding', 'im-registrations', 'im-send', 'im-receipt', 'webhook-send', 'worker-receipt'):
             with self.server.commands:
                 if self.server.closing:
                     raise ValueError('host stopping')

@@ -11,6 +11,7 @@ Owner mode is opt-in through `--owner-gateway`. Without it the host and the desk
 | May this Bot be awake? | The owner's personal access token (PAT), from a private file | Before each wake, then every 30 seconds until the unit is stopped |
 | Who sends this browser request? | The DeerFlow session cookie | Every request, and every 30 seconds of an open stream |
 | May this IM adapter reach the Bot? | `registration_id`, and the owner's PAT | Every `im-*` command |
+| May this webhook sender or [Worker](WEBHOOK.md#worker-receipts) reach the Bot? | The signature, `registration_id`, and the owner's PAT | Every request |
 | May the operator read or change [Items](README.md#items)? | The owner's PAT | Every `items` and `item` command, and again before a wake |
 | May this browser read or change Items? | The session cookie, and the owner's PAT | On arrival, before a wake, right before the request reaches the unit, and before its answer leaves the host. See the [Item API](README.md#item-api-of-the-desk). |
 

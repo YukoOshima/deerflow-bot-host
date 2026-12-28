@@ -1,4 +1,4 @@
-"""Hand signed webhook requests on this machine to Bots of a running Host. Listens on loopback only. See WEBHOOK.md."""
+"""Hand signed webhook requests and Worker receipts on this machine to Bots of a running Host. Listens on loopback only. See WEBHOOK.md."""
 import argparse
 import contextlib
 import hashlib
@@ -22,7 +22,7 @@ REQUEST_SECONDS = 10
 MAX_BODY = 60_000
 MAX_REQUESTS = 16
 MIN_SECRET = 32
-RULE = re.compile('[0-9a-f]{32}')
+RULE = ITEM = re.compile('[0-9a-f]{32}')
 ENDPOINT = re.compile('/webhooks/([0-9a-f]{32})')
 EVENT_ID = re.compile('[A-Za-z0-9._:-]{1,128}')
 UNUSABLE = (OSError, ValueError, KeyError, TypeError)
@@ -62,19 +62,24 @@ def load(folder, rule):
         values = json.loads(rule_file(folder, rule).read_text())
     except FileNotFoundError:
         return None
-    if (not isinstance(values, dict) or values.keys() != {'bot', 'route', 'registration_id', 'secret_file'}
+    if (not isinstance(values, dict) or values.keys() - {'item'} != {'bot', 'route', 'registration_id', 'secret_file'}
             or not all(isinstance(value, str) and value for value in values.values())):
         raise ValueError('malformed rule')
     return values
 
 
-def bind(root, bot, route, secret_file):
-    """Create a rule for the registration that has these names now. Its random ID is never used again."""
+def bind(root, bot, route, secret_file, item=None):
+    """Create a rule for the registration that has these names now. Its random ID is never used again.
+
+    With an Item it is the rule of a Worker: it takes the receipt for this Item and no events.
+    """
+    if item is not None and not ITEM.fullmatch(item):
+        raise ValueError('an Item id is 32 hexadecimal digits')
     if Path(secret_file).resolve().is_relative_to(root.resolve()):
         raise ValueError('keep the secret file outside the state directory, which holds the units and is backed up')
     signing_secret(secret_file)
     values = {'bot': bot, 'route': route, 'secret_file': secret_file,
-              'registration_id': registration(root / 'control.sock', bot, route)}
+              'registration_id': registration(root / 'control.sock', bot, route), **({'item': item} if item else {})}
     folder, rule = root / 'webhook', secrets.token_hex(16)
     folder.mkdir(exist_ok=True, mode=0o700)
     partial = folder / f'{rule}.partial'
@@ -117,6 +122,26 @@ def message(body):
     except (ValueError, AttributeError, TypeError, RecursionError):
         raise Refused(400, 'expected a JSON object with a valid id and text') from None
     return event['id'], event['text']
+
+
+def once(pairs):
+    """A JSON object that names each field once. Of two outcomes, the later one must not win silently."""
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError('a field appears twice')
+    return dict(pairs)
+
+
+def receipt(body, item):
+    """The Item, the outcome and the text of a verified body for the rule of this Item. The Host checks the values."""
+    try:
+        values = json.loads(body.decode(), object_pairs_hook=once)
+        if values.keys() != {'item', 'outcome', 'text'} or not all(isinstance(value, str) for value in values.values()):
+            raise ValueError
+    except (ValueError, AttributeError, RecursionError):
+        raise Refused(400, 'expected a JSON object with an item, an outcome and a text') from None
+    if values['item'] != item:
+        raise Refused(400, 'this rule belongs to another Item')
+    return item, values['outcome'], values['text']
 
 
 class Endpoint(BaseHTTPRequestHandler):
@@ -169,10 +194,16 @@ class Endpoint(BaseHTTPRequestHandler):
             raise Refused(401, 'not authorized')
         return values
 
-    def deliver(self, rule, values, event_id, text):
-        """The sequence number that the Host committed. Without one there is no ACK."""
+    def deliver(self, rule, values, body):
+        """The sequence number that the Host committed. Without one there is no ACK. The rule decides what the body must be."""
         control, bot, pinned = self.server.control, values['bot'], values['registration_id']
-        command = ['webhook-send', bot, values['route'], pinned, f'{rule}:{event_id}', text]
+        if 'item' in values:
+            command = ['worker-receipt', bot, values['route'], pinned, *receipt(body, values['item'])]
+            used = 'this Item already has another receipt'
+        else:
+            event_id, text = message(body)
+            command = ['webhook-send', bot, values['route'], pinned, f'{rule}:{event_id}', text]
+            used = 'this id was used with another text'
         if len(json.dumps(command)) > MAX_COMMAND:
             raise Refused(413, 'the text is too large')
         try:
@@ -186,7 +217,9 @@ class Endpoint(BaseHTTPRequestHandler):
         if answer.keys() == {'bot', 'seq'} and answer['bot'] == bot and type(answer['seq']) is int and answer['seq'] > 0:
             return answer['seq']
         if answer.keys() == {'conflict'} and isinstance(answer['conflict'], str):
-            raise Refused(409, 'this id was used with another text')
+            raise Refused(409, used)
+        if answer.keys() == {'invalid'} and isinstance(answer['invalid'], str):
+            raise Refused(400, answer['invalid'])
         raise Refused(503, 'try again later')
 
     def do_POST(self):
@@ -200,7 +233,7 @@ class Endpoint(BaseHTTPRequestHandler):
             label = 'unverified request'
             values = self.verified(rule, body)
             label = 'rule ' + rule
-            status, answer = 202, {'seq': self.deliver(rule, values, *message(body))}
+            status, answer = 202, {'seq': self.deliver(rule, values, body)}
         except Refused as refusal:
             status, answer = refusal.status, {'error': str(refusal)}
         say(f'{label}: {status}')
@@ -248,6 +281,7 @@ def main(arguments=None):
     binding.add_argument('bot')
     binding.add_argument('route')
     binding.add_argument('--secret-file', required=True, help='absolute path of a private file')
+    binding.add_argument('--item', help='make it the rule of a Worker, for the receipt of this Item only')
     commands.add_parser('unbind').add_argument('rule')
     commands.add_parser('list')
     options = parser.parse_args(arguments)
@@ -258,7 +292,7 @@ def main(arguments=None):
             case 'serve':
                 return serve(options.root, options.port)
             case 'bind':
-                result = bind(options.root, options.bot, options.route, options.secret_file)
+                result = bind(options.root, options.bot, options.route, options.secret_file, options.item)
             case 'unbind':
                 rule_file(options.root / 'webhook', options.rule).unlink()
                 result = {'unbound': options.rule}
