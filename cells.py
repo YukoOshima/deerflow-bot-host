@@ -13,6 +13,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from runtime import remove_containers
+
 IMAGE = os.environ.get('CELL_IMAGE', 'enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:1.11.0')
 NAME = re.compile('[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
 SHARED = ('workspace', 'uploads', 'outputs')
@@ -112,8 +114,7 @@ def open_unit(root):
 
 def close_unit(root):
     label = 'label=bot.unit=' + scope(root)
-    if ids := docker('ps', '-aq', '--filter', label).split():
-        docker('rm', '-f', *ids)
+    remove_containers('bot.unit=' + scope(root))
     # A unit that outlives its key keeps running, but loses the path to its cells.
     attached = docker('network', 'inspect', '-f', '{{range $id, $_ := .Containers}}{{$id}} {{end}}', network(root), check=False)
     for endpoint in attached.split():
