@@ -2,12 +2,15 @@
 import http.server
 import json
 import os
+import signal
 import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -18,6 +21,7 @@ import model_proxy
 import runtime
 import sentinel
 from control import Control
+from fake_provider import FakeProvider
 from fixtures import until
 from host import Host
 from runtime import ProcessRuntime
@@ -359,12 +363,412 @@ def service(tmp_path):
     service.close()
 
 
+def test_invalid_turn_budget_rejected_before_opening_store(tmp_path, monkeypatch):
+    monkeypatch.setenv('BOT_TURN_TIMEOUT', '90')
+    with pytest.raises(ValueError, match='BOT_TURN_TIMEOUT'):
+        Host(tmp_path)
+    assert not (tmp_path / 'control.db').exists()
+
+
+def test_mixed_model_content_reaches_receipts_without_retries(tmp_path, monkeypatch):
+    provider = FakeProvider()
+    contents = iter([['Hello ', {'type': 'text', 'text': 'world'}], ['Hello world']])
+    provider.answer = lambda body: ({'role': 'assistant', 'content': next(contents)}, 'stop')
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
+    monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    monkeypatch.delenv('BOT_DEERFLOW_ROOT', raising=False)
+    service = Host(tmp_path)
+    try:
+        service.execute('register', 'heron', 'chat')
+        for seq in (1, 2):
+            service.execute('send', 'chat', str(seq), 'hello')
+            until(lambda seq=seq: service.store.receipt('heron', seq)['reply'] or service.pumps['heron'].error, timeout=90)
+            receipt = service.store.receipt('heron', seq)
+            assert (receipt['reply'], receipt['attempt']) == ('Hello world', 1)
+        assert len(provider.seen) == 2 and service.store.catalog()[0]['ack'] == 2
+    finally:
+        service.close()
+        provider.close()
+
+
+@pytest.mark.parametrize('graceful', [False, True])
+@pytest.mark.parametrize('before_import', [False, True])
+def test_shutdown_grace_preserves_unfinished_turn_for_restart(tmp_path, monkeypatch, graceful, before_import):
+    provider = FakeProvider()
+    try:
+        exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful, before_import)
+    finally:
+        provider.close()
+
+
+def exercise_shutdown_restart(tmp_path, monkeypatch, provider, graceful, before_import):
+    provider.gate.clear()
+    created = []
+
+    def hold_import(worker, child, event, run_id):
+        created.append(run_id)
+        child.wait(timeout=100)
+
+    if before_import:
+        monkeypatch.setattr(host.Pump, 'after_create', hold_import)
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
+    monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    monkeypatch.setenv('BOT_SHUTDOWN_GRACE', '1')
+    monkeypatch.delenv('BOT_DEERFLOW_ROOT', raising=False)
+    service = Host(tmp_path)
+    try:
+        service.execute('register', 'heron', 'chat')
+        service.execute('send', 'chat', 'one', 'first')
+        service.execute('send', 'chat', 'two', 'second')
+        until(lambda: provider.seen, timeout=90)
+        run_id = until(lambda: created and created[0]) if before_import else until(lambda: service.store.pending('heron')['run_id'])
+        worker = service.pumps['heron']
+        if before_import:
+            monkeypatch.setattr(host.Pump, 'after_create', lambda *args: None)
+        if graceful:
+            monkeypatch.setattr(worker.runtime, 'kill', lambda: None)
+    finally:
+        started = time.monotonic()
+        service.close()
+        elapsed = time.monotonic() - started
+        provider.gate.set()
+    assert 0.9 <= elapsed < (65 if graceful else 10)
+    assert not worker.is_alive() and worker.runtime.status() == 'stopped'
+    store = Control(tmp_path)
+    try:
+        pending = store.pending('heron')
+        assert (pending['seq'], pending['attempt'], pending['reply']) == (1, 1, None)
+        assert pending['run_id'] == (None if before_import else run_id)
+        assert pending['shutdown_run'] == ('' if before_import else run_id)
+        assert store.receipt('heron', 2)['run_id'] is None
+    finally:
+        store.close()
+    outcomes = []
+    retry = Control.retry_orphan
+
+    def record_retry(control, bot, seq, attempt, run_id, status, stop_reason):
+        outcomes.append((status, stop_reason))
+        return retry(control, bot, seq, attempt, run_id, status, stop_reason)
+
+    monkeypatch.setattr(Control, 'retry_orphan', record_retry)
+    resumed = Host(tmp_path)
+    try:
+        until(lambda: resumed.store.receipt('heron', 2)['reply'] or resumed.pumps['heron'].error, timeout=90)
+        assert not resumed.pumps['heron'].error
+        assert outcomes == [('interrupted', None) if graceful else ('error', 'orphan_recovered')]
+        assert resumed.store.receipt('heron', 1)['run_personas'][0]['run_id'] == run_id
+        first = resumed.store.receipt('heron', 1)
+        assert first['reply'] and first['attempt'] == 2 and first['run_id'] != run_id
+        assert first['shutdown_run'] is None and resumed.store.catalog()[0]['ack'] == 2
+        assert resumed.store.receipt('heron', 2)['attempt'] == 1
+    finally:
+        resumed.close()
+
+
+def test_terminal_interrupt_finishes_current_turn(monkeypatch):
+    provider = FakeProvider()
+    provider.gate.clear()
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
+    monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    monkeypatch.delenv('BOT_DEERFLOW_ROOT', raising=False)
+    with tempfile.TemporaryDirectory(dir='/tmp') as state:
+        root = Path(state)
+        control = root / 'control.sock'
+        process = subprocess.Popen([sys.executable, host.__file__, '--root', state, 'serve'], start_new_session=True)
+        try:
+            until(control.exists)
+            host.request_host(str(control), ['register', 'heron', 'chat'])
+            host.request_host(str(control), ['send', 'chat', 'interrupt', 'hello'])
+            until(lambda: provider.seen, timeout=90)
+            os.killpg(process.pid, signal.SIGINT)
+            provider.gate.set()
+            assert process.wait(timeout=90) == 0
+            store = Control(root)
+            try:
+                assert store.receipt('heron', 1)['reply']
+            finally:
+                store.close()
+        finally:
+            provider.close()
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=90)
+
+
+def test_blocked_turn_recovery_preserves_order_and_rejects_stale_retry(service, monkeypatch):
+    worker = service.pumps['heron']
+
+    def fail(event):
+        service.store.record_import('heron', event['seq'], 'failed-run')
+        raise RuntimeError('failed run')
+
+    monkeypatch.setattr(worker, 'attempt', fail)
+    service.execute('web', 'chat', '1', 'first')
+    service.execute('web', 'chat', '2', 'second')
+    worker.join(4)
+    token = service.execute('status')[0]['retry_token']
+    for args in [('wrong', token), ('chat', 'stale')]:
+        with pytest.raises(ValueError):
+            service.execute('retry', 'heron', *args)
+    assert service.store.pending('heron')['run_id'] == 'failed-run'
+    assert service.execute('retry', 'heron', 'chat', token) == {'retrying': 'heron'}
+    with pytest.raises(ValueError):
+        service.execute('retry', 'heron', 'chat', token)
+    until(lambda: service.store.receipt('heron', 2)['reply'], timeout=4)
+    assert service.store.receipt('heron', 1)['attempt'] == 2
+    assert service.store.receipt('heron', 2)['attempt'] == 1
+
+
+def test_a_local_backend_offers_no_cloud_retry(service, monkeypatch):
+    worker = service.pumps['heron']
+
+    def refuse():
+        raise RuntimeError('refused')
+
+    monkeypatch.setattr(worker.runtime, 'provision', refuse)
+    service.execute('send', 'chat', '1', 'hi')
+    worker.join(5)
+    row, = service.execute('status')
+    assert row['phase'] == 'blocked' and row['error'] == 'refused' and not {'cloud_boot', 'cloud_retry_token'} & set(row)
+    with pytest.raises(ValueError, match='no matching refused cloud provisioning'):
+        service.execute('cloud-retry', 'heron', worker.provision_token)
+    assert service.pumps['heron'] is worker
+
+
+def test_options_and_profile_changes(service):
+    policy = {'avatar': 'panda', 'model': 'fixture', 'skills': ['translate'], 'tools': ['memory_search']}
+    assert service.execute('options') == {'model': None, 'tools': ['read_file', 'write_file', 'memory_add',
+                                                                  'memory_search', 'external_write']}
+    for unsupported in ({**policy, 'model': 'host'}, {**policy, 'tools': ['bash']}, None):
+        with pytest.raises(ValueError):
+            service.execute('register', 'new', 'other', 'New', '', unsupported)
+    worker = service.pumps['heron']
+    worker.phase = 'busy'
+    with pytest.raises(ValueError, match='stopped'):
+        service.execute('update', 'heron', 'chat', 'Name', '', policy)
+    worker.phase = 'stopped'
+    for route in ('stale', None):
+        with pytest.raises(ValueError):
+            service.execute('delete', 'heron', route)
+        with pytest.raises(ValueError):
+            service.execute('update', 'heron', route, 'Name', '', policy)
+    assert worker.runtime.policy is None
+    assert service.execute('update', 'heron', 'chat', ' New ', ' Note ', policy) == {'bot': 'heron', 'route': 'chat'}
+    policy['tools'].clear()
+    assert worker.runtime.display_name == 'New' and worker.runtime.instructions == 'Note'
+    assert worker.runtime.policy['tools'] == ['memory_search']
+    assert service.execute('status')[0]['policy'] == worker.runtime.policy
+    assert service.execute('delete', 'heron', 'chat') == {'deleting': 'heron'}
+    until(lambda: not service.execute('status'), timeout=5)
+
+
+def test_catalog_selections_require_operator_admission(service):
+    policy = {'avatar': 'bot', 'model': 'fixture', 'skills': [], 'tools': []}
+    for selection in ({'model': 'deerflow:custom'}, {'skills': ['skill:research']}, {'mcp': ['mcp_lookup']}):
+        with pytest.raises(ValueError, match='catalog unavailable'):
+            service.execute('update', 'heron', 'chat', 'Name', '', {**policy, **selection})
+    assert service.execute('personas', 'heron') == []
+
+
+def test_host_model_policy_survives_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'key')
+    monkeypatch.setenv('BOT_MODEL_BASE_URL', 'http://127.0.0.1:9/v1')
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    policy = {'avatar': 'star', 'model': 'host', 'skills': ['plan'], 'tools': ['read_file']}
+    first = Host(tmp_path)
+    try:
+        assert first.execute('options')['model'] == 'model-a'
+        first.execute('register', 'brief', 'chat', 'Brief', '', policy)
+        assert first.pumps['brief'].runtime.policy == policy
+        policy['avatar'] = 'owl'
+        first.execute('update', 'brief', 'chat', 'Edit', '', policy)
+    finally:
+        first.close()
+    resumed = Host(tmp_path)
+    try:
+        assert resumed.pumps['brief'].runtime.policy == policy
+        assert resumed.execute('status')[0]['display_name'] == 'Edit'
+    finally:
+        resumed.close()
+
+
+def test_profile_reaches_only_its_own_boot_after_restart(tmp_path, monkeypatch):
+    first = Host(tmp_path)
+    try:
+        first.execute('register', 'brief', 'chat', '简报助手', '按项目分类。\n用中文。')
+        first.execute('register', 'legacy', 'other')
+    finally:
+        first.close()
+    resumed = Host(tmp_path)
+    try:
+        status = {row['bot']: row for row in resumed.execute('status')}
+        assert status['brief']['display_name'] == '简报助手'
+        assert status['brief']['instructions'] == '按项目分类。\n用中文。'
+        assert status['legacy']['display_name'] == status['legacy']['instructions'] == ''
+        boots = []
+
+        def launch(env, port, log):
+            boots.append(env)
+            raise Refused
+
+        for bot in ('brief', 'legacy'):
+            unit = resumed.pumps[bot].runtime
+            monkeypatch.setattr(unit, '_launch', launch)
+            unit.provision()
+            unit.attach_volume()
+            with pytest.raises(Refused):
+                unit.resume()
+            unit.pause()
+        assert boots[0]['BOT_DISPLAY_NAME'] == '简报助手'
+        assert boots[0]['BOT_INSTRUCTIONS'] == '按项目分类。\n用中文。'
+        assert 'BOT_DISPLAY_NAME' not in boots[1] and 'BOT_INSTRUCTIONS' not in boots[1]
+    finally:
+        resumed.close()
+
+
+def test_a_consumer_that_ends_before_it_reads_the_job_is_replayed(tmp_path):
+    class Early(host.Pump):
+        def before_send(self, child, event):
+            assert os.getpgid(child.pid) != os.getpgrp()
+            child.kill()
+            child.wait()
+
+    store = Control(tmp_path)
+    try:
+        store.register('heron', 'chat')
+        store.accept('chat', '1', 'hi')
+        unit = FakeUnit(tmp_path / 'unit')
+        unit.url, unit.headers = 'http://127.0.0.1:1', {}
+        with httpx.Client() as unit.client:
+            assert Early(store, 'heron', unit, 0).attempt(store.pending('heron')) is False  # the pump sends it again
+        assert store.catalog()[0]['imported'] == 0 and store.pending('heron')['run_id'] is None
+    finally:
+        store.close()
+
+
+def test_a_consumer_that_ends_after_the_import_is_replayed(tmp_path):
+    class Ledger(Control):
+        def record_import(self, *args):
+            super().record_import(*args)
+            late.kill()  # the import is stored, and the consumer never reads `imported`
+            late.wait()
+
+    class Late(host.Pump):
+        def after_create(self, child, event, run_id):
+            nonlocal late
+            late = child
+
+    late, store = None, Ledger(tmp_path)
+    try:
+        store.register('heron', 'chat')
+        store.accept('chat', '1', 'hi')
+        unit = FakeUnit(tmp_path / 'unit')
+        unit.url, unit.headers = 'http://127.0.0.1:1', {}
+        with httpx.Client() as unit.client:
+            event = dict(store.pending('heron'), run_id='run-1')  # the consumer reports a known Run without a request
+            assert Late(store, 'heron', unit, 0).attempt(event) is False
+        assert store.catalog()[0]['imported'] == 1 and store.pending('heron')['run_id'] == 'run-1'
+    finally:
+        store.close()
+
+
 def test_a_failed_drain_does_not_block_the_next_message(service):
     pump = service.pumps['heron']
     for seq in (1, 2):
         service.execute('send', 'chat', str(seq), 'hi')
         until(lambda seq=seq: pump.phase == 'stopped' and service.store.catalog()[0]['ack'] == seq, timeout=5)
     assert pump.drained == 'failed: ConnectError' and pump.runtime.boots == 2 and pump.is_alive()
+
+
+def fall_due(service, name, due):
+    service.store.db.execute('UPDATE alarms SET due=? WHERE event_id=(SELECT rule FROM crons WHERE name=?)', (due, name))
+
+
+def test_a_cron_wakes_a_stopped_bot_each_time_and_not_after_a_restart(tmp_path):
+    service = Host(tmp_path, FakeUnit, idle=0, pump=Answers)
+    try:
+        service.execute('register', 'heron', 'chat')
+        added = service.execute('cron', 'heron', 'daily', '0 9 * * *', 'brief')
+        assert service.execute('crons', 'heron') == [added] and added['next'].endswith('T09:00Z')
+        pump = service.pumps['heron']
+        for boot in (1, 2):
+            assert pump.phase == 'stopped'
+            fall_due(service, 'daily', 60 * boot)
+            service.tick()
+            service.tick()
+            until(lambda boot=boot: pump.phase == 'stopped' and service.store.catalog()[0]['ack'] == boot, timeout=5)
+            receipt = service.store.receipt('heron', boot)
+            assert (receipt['source'], receipt['text'], receipt['reply']) == ('cron', 'brief', 'ok') and pump.runtime.boots == boot
+    finally:
+        service.close()
+    resumed = Host(tmp_path, FakeUnit, idle=0, pump=Answers)
+    try:
+        resumed.tick()
+        row, = resumed.execute('status')
+        assert (row['tail'], row['ack']) == (2, 2) and row['alarm'] > time.time() and resumed.execute('crons', 'heron') == [added]
+        assert resumed.execute('cancel-cron', 'heron', 'daily') == {'cancelled': 'daily'}
+        assert resumed.execute('crons', 'heron') == [] and resumed.execute('status')[0]['alarm'] is None
+        assert resumed.pumps['heron'].runtime.boots == 0
+    finally:
+        resumed.close()
+
+
+def test_a_cron_does_not_wake_a_bot_whose_owner_is_refused(service):
+    pump = service.pumps['heron']
+    pump.refusal = lambda: 'not verified'
+    service.execute('cron', 'heron', 'often', '* * * * *', 'tick')
+    for due in (60, 120):
+        fall_due(service, 'often', due)
+        service.tick()
+    until(lambda: pump.held, timeout=5)
+    assert pump.runtime.boots == 0 and service.store.catalog()[0]['tail'] == 1 and service.store.pending('heron')['run_id'] is None
+
+
+def test_only_the_operator_manages_crons(service):
+    service.execute('cron', 'heron', 'daily', '0 9 * * *', 'brief')
+    for command in (['cron', 'heron', 'other', '0 9 * * *', 'brief'], ['crons', 'heron'], ['cancel-cron', 'heron', 'daily']):
+        with pytest.raises(ValueError, match='not a desk command'):
+            service.as_desk(None, command)
+        with pytest.raises(ValueError, match='bad ingress command'):
+            service.ingress(command)
+    for command in (['cron', 'heron', 'other', '0 9 * * *'], ['cron', 'heron', 'other', ['*'] * 5, 'brief'], ['crons'], ['cancel-cron', 'heron']):
+        with pytest.raises(ValueError, match='expected options'):
+            service.execute(*command)
+    assert [rule['name'] for rule in service.execute('crons', 'heron')] == ['daily']
+
+
+def test_idle_stop_recovers_after_confirmed_second_pause(service):
+    pump = service.pumps['heron']
+    pump.runtime.fail_pause = 1
+    service.execute('send', 'chat', '1', 'hi')
+    until(lambda: pump.phase == 'stopped' and service.store.catalog()[0]['ack'] == 1, timeout=5)
+    assert pump.is_alive() and pump.error is None
+    service.execute('send', 'chat', '2', 'next')
+    until(lambda: service.store.receipt('heron', 2)['reply'] == 'ok', timeout=5)
+    assert pump.runtime.boots == 2
+
+
+def test_recheck_idle_stop_reuses_runtime_and_fences_queued_mail(service):
+    pump = service.pumps['heron']
+    pump.runtime.fail_pause = 3
+    service.execute('send', 'chat', '1', 'hi')
+    pump.join(5)
+    token = service.execute('status')[0]['stop_token']
+    service.execute('send', 'chat', '2', 'next')
+    with pytest.raises(ValueError):
+        service.execute('confirm-stop', 'heron', 'stale')
+    service.execute('confirm-stop', 'heron', token)
+    service.pumps['heron'].join(5)
+    assert service.store.catalog()[0]['ack'] == 1 and pump.runtime.boots == 1
+    with pytest.raises(ValueError):
+        service.execute('confirm-stop', 'heron', token)
+    service.execute('confirm-stop', 'heron', service.execute('status')[0]['stop_token'])
+    until(lambda: service.store.receipt('heron', 2)['reply'] == 'ok', timeout=5)
+    assert service.pumps['heron'].runtime is pump.runtime and pump.runtime.boots == 2
+    assert 'stop_token' not in service.execute('status')[0]
 
 
 def test_a_failed_cleanup_is_reported_and_delete_continues(service):

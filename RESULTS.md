@@ -1,5 +1,63 @@
 # Local evidence — DeerFlow #9332
 
+## Queue and stream recovery (2026-12-27)
+
+The process Host restart regression crosses two boundaries (after Gateway creation but before import, and after import) with two stop modes (hard stop and graceful Gateway exit simulating the Pod path). In all four cases the original Run was recovered by ID, the first turn finished on attempt two and the next on attempt one. The hard-stop path reported orphan recovery; the graceful path reported interruption without a reason. Control tests reject a stale marker, a new active admission and explicit cancellation reasons.
+
+The loopback cloud test cuts one or two consecutive status reads with a real consumer and simulated port-forward. Both cases finish the original Run on attempt one. A replacement Pod UID blocks reconnect and eviction. These tests do not exercise actual kubectl networking, scheduling or storage detach. The shutdown tests cover interruption before the consumer starts, shutdown before tunnel failure and shutdown during reconnect. Only observed active Runs recorded a shutdown marker. The reconnect test checks the deadline sent to the replacement consumer. Clock tests verify that the final read retrieves a completed reply but never restarts polling for a running turn. They also cover a status read, or its retry, that fails across the deadline: one final five-second read returns a completed or terminal Run and holds a running one. Combined-failure tests kill a consumer before or after a successful reconnect and finish the original Run without a new admission. Shutdown during that reconnect still records the active Run. A second crash or a second lost tunnel holds the queue.
+
+A separate process Gateway run with a loopback model held for 155 seconds stayed on attempt 1 with no acknowledgement at both 91 and 151 seconds. It completed at 155.19 seconds with one model request, one successful Run and tail = imported = ack = 1. Mixed string/text-block and string-only lists both saved the full reply on the first attempt. The shutdown test holds the provider, gives the host one second of grace, then reopens the ledger to verify the original Run ID, attempt and queue order. This checks durable state, not an exactly-once guarantee for external tool effects.
+
+The process Gateway and a loopback model fixture emitted 600 text chunks before completion. A late JavaScript SDK subscriber through the desk received a partial suffix while the model was still held open. Disconnecting the viewer and releasing the provider left all 600 chunks in the saved reply. The consumer tests separately use a simulated clock and structured blocks to verify a successful reply after 601 seconds through the SQLite receipt.
+
+The process crash drill passed K0–K3 with acknowledgements in order. The separate drain drill on DeerFlow fc42f0ca7 rejected all 13 new admissions, then recovered the stored memory and both ordered deliveries after SIGKILL. This is an opt-in runtime snapshot, not evidence that the default runtime implements drain.
+
+
+## Local Bot desk (2026-12-27)
+
+Chromium against a process host with a fresh control directory created two Bots and submitted cedar and birch before either replied. Both native Runs succeeded and both ledgers reached tail = imported = ack = 1. Switching back and reloading preserved the first selection and showed only its own turn. The separate Classic link target was checked, not a live Classic session. The six offline suites above now pass 118 tests, including a history limit, route isolation and hiding history as soon as deletion begins.
+
+## Kubernetes and object cleanup (local verification)
+
+With Python 3.12, install requirements-cloud.txt plus `moto[s3]==5.2.7`. Run:
+
+~~~sh
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_control.py test_host.py test_model_proxy.py test_sentinel.py test_object_store.py test_cloud.py
+~~~
+
+286 passed on 2026-12-27, run as separate parts of these suites. The Kubernetes SDK talked to a loopback API fixture; port-forward was mocked. Tests cover boot, pause, orphan deletion, ownership mismatch, namespace replacement and a PV that outlives its claim. Moto simulated a versioned bucket with an incomplete upload, a delete marker and a neighbouring prefix. A rejected batch left the route fenced; restarting with the original target cleared the retired prefix and preserved the neighbour.
+
+The cloud image also started locally under UID 10001 with a read-only root, temporary writable mounts, no network and all capabilities dropped. Gateway readiness returned HTTP 200 inside the container. This does not test a real scheduler, port-forward, CSI detach/reclaim or a provider bucket.
+
+### Host-loss fence and manual release (2026-12-27, offline)
+
+~~~sh
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_cloud.py
+~~~
+
+142 passed. The tests drive the Kubernetes SDK against a loopback API fixture that plays the scheduler, the kubelet and the attach controller. Port-forward is mocked and Moto simulates the bucket. They cover:
+
+- **Stop evidence:** a Pod that is missing, still running, on a silent node, ended as unknown, or reported with an incomplete, duplicated or malformed status does not count as stopped.
+- **Boot record:** a wrong type, a contradiction, an unknown form of evidence or another volume blocks boot, delete, `inspect` and `release`, and leaves the file and the claim in place. Settled records and a Pod from before the upgrade still pass.
+- **Release:** it needs the exact boot and node, a Pod that is being deleted and a volume with no attachment. A Pod that appears after a release needs its own evidence.
+- **Exclusive attach:** a volume that is missing or malformed on the second read, a driver without an attach step, and a denied or malformed attachment list block the boot.
+- **Acceptance script:** a rehearsal against the same fixtures passes all six steps. Unmarked, used or unconfirmed targets are refused.
+
+**Not shown:** nothing here ran against a real cluster, scheduler, kubelet, CSI driver, node failure or provider bucket. The fixture returns the answers that this code expects from Kubernetes, so these tests check the decisions of the host, not the behavior of a cluster. The [acceptance run](CLOUD.md#acceptance-run) is still open, and it does not break a node either.
+
+### Native Gateway through idle snapshot, loss and restore (2026-12-28, offline, opt-in)
+
+DeerFlow `f9eb28dd961fd91c006f0fa269e6cb0d63c55195`, commands in [SNAPSHOTS.md](SNAPSHOTS.md#native-gateway-in-the-cloud-path). 1 passed in 27 seconds, from the `setup.sh` snapshot and from a checkout of that revision. Both runs were in a macOS sandbox that denied every connection except loopback and every write to the checkout.
+
+- **Drain:** all three idle stops ended with `drained`. After each, the Gateway reported that it accepts no work and answered a late admission with 503. On the first stop the memory was empty before the drain and held the extracted fact after it, before any upload and before `SIGTERM`.
+- **Snapshot:** every epoch was stored through a maintenance Pod after the Gateway had really exited with 0 or 143.
+- **Loss and restore:** with the claim, the volume object and the directory gone, the next message blocked the Bot without using an epoch. The restore of epoch 2 registered a new volume, and epoch 3 answered that message from the restored memory and file.
+- **Delivery:** the three events, sent again after the restore, kept their numbers and receipts. The native database held exactly their three successful Runs, each on attempt 1.
+
+Negative controls, not in the repository: a drain that only claims `drained`, a Gateway ended with `SIGKILL` and a second admission of the restored turn each made the test fail.
+
+**Not shown:** a real cluster, CSI driver, image, port-forward or provider bucket, as above. The host was closed in an orderly way before the restore, and the volume was lost while the Bot slept. The default DeerFlow revision still has no drain API, so there the idle snapshot of a `kubernetes` unit is skipped as before.
+
 2026-12-15, Apple M4 Pro, Darwin 27 arm64, Python 3.12.16 host, Docker Engine 28.3.0 linux/arm64. Unmodified DeerFlow `41e7a836c246981df7ebd7d0ee2cc9156f782ae9`, `deerflow-extension-api` 0.2.14. Commands and layout in [README](README.md). Local synthetic input only.
 
 **Result:** A–D and K0–K3 pass on both backends. One key suffices for a **consumer** crash. After **Gateway** SIGKILL, reusing that key returned the orphan as an error: the old pump stalled, not silently ACKed. A new persisted attempt only for a proven orphan recovered all six interrupted turns; both already-successful turns reused their original Run. One local reply each, not exactly-once tool execution. The host can drain its managed queue, **not all native writers**. The negative control below admitted a second Run during host drain. **Graceful SIGTERM can also lose a successful native Run's queued extraction** during another extraction's flush. No successful `memory_add` disappeared.
@@ -480,4 +538,44 @@ Boundary:
 - The lock of the volume is a file in the unit root, and the boot permit is a file that the launcher compares with a variable. Code that runs in the unit can remove the one and write the other. So the lock keeps a second writer away from a Gateway that only lost its host. It does not hold against hostile code in a unit whose host is lost.
 - A write belongs to the turn that is open when the broker handles it. See the limits in the README.
 - A container whose client ended is stopped without a call of the drain API, because the host reads the state of a unit from the client.
+
+### Kills before admission and at the first sign-in, and a wake by alarm (2026-12-24)
+
+`cuts.py` on the process and Docker backends, DeerFlow `64c63b17d`, fixture model. Three cuts that gates 2 and 4 of #9332 name and the drills above did not make, and one that only Docker has.
+
+| Cut | Result |
+| --- | --- |
+| P: `SIGKILL` of the consumer before it has read its job, so no admission request left | Both backends: a second consumer sends attempt 1. One Run, one reply. |
+| S: `SIGKILL` of the Gateway at the first sign-in, before the request that creates the account of the host | Both backends: the Bot is `blocked` with the message queued (`tail=1`, `imported=0`). After a host restart: one Run, one reply. |
+| S: the same after that request succeeded. The drill then discards the answer, kills the Gateway and raises a connection error | Both backends: the same. The host signs in with the credentials that it stored before the first request. |
+| W: a one-shot alarm, with the unit stopped and the host restarted before it is due | Both backends: the alarm stays in `control.db`, fires when due, and wakes the unit. The reply has the memory fact and the file of the first turn. Two Runs. |
+| L: `SIGKILL` of the `docker run` client while its container runs | Docker: the container stays up. The idle stop stops and removes it, and the next message wakes a new container. |
+
+Cut P first failed. The host wrote the job into the pipe of the dead consumer, got `BrokenPipeError`, and the Bot was `blocked` for a consumer that should only be replayed. The pump now leaves the outcome to the exit code of the consumer; two offline tests cover the two lines that the host writes to it.
+
+Boundary:
+
+- "One Run" holds for these cuts, for a consumer kill after admission (C) and for K3. A Gateway that is killed during a Run (K0-K2) leaves the interrupted Run as `error` and gets a second Run under the next attempt key, as recorded under K0-K3.
+- After cut S the host does not start the unit again by itself. A unit that fails to start holds its queue until an operator restarts the host.
+- Each alarm wakes the unit once, and several can be pending. The W2 drill below covers downtime for one-shot alarms only. See [recurring messages](README.md#recurring-messages) for the later Cron support.
+- This run of `cuts.py` did not cover Web submissions. The mixed-source drill below covers that case.
+- The separate deletion drill below checks Classic history. That drill did not use object storage; the Kubernetes and S3 tests below are separate.
+
+### IM followed by Web across a host restart (2026-12-27)
+
+`web.py process` and `web.py docker` both passed on DeerFlow `64c63b17d` with the fixture model and Chromium. The IM and Web messages used the same ID (`1`) and different text. Chromium closed the tab without waiting for a receipt. With dispatch paused, the ledger held two messages and no imports or acknowledgements. After a clean host restart, retrying the Web message returned sequence 2. The consumer saw IM at ACK 0, then Web at ACK 1. Both native Runs succeeded, each matched its own receipt, and tail, imported and ACK all ended at 2.
+
+This checks a beacon that reached the host. A browser that fails to deliver a beacon needs a client retry with the original event ID. The drill uses a temporary page and a local receipt store; it does not test the production Next UI or an external IM provider.
+
+### W2: one-shot alarm due during downtime (2026-12-27)
+
+On both process and Docker with DeerFlow `64c63b17d`, the first turn stored `cedar` in memory and the workspace. The unit stopped. The host scheduled `recall`, closed before its deadline and stayed down until the deadline passed. At startup the host had already queued sequence 2 and removed the alarm. The unit booted once, returned both values and stopped. The two successful native Runs matched the original message and alarm receipts. On another restart the receipt was identical, all three watermarks were 2, the queue was empty and the unit had zero boots.
+
+An offline SQLite test aborts deletion of the second overdue alarm after its message is inserted. The whole batch rolls back. Reopening the ledger queues both messages in deadline order, leaves a future alarm pending and preserves the same two receipts across another reopen.
+
+### Classic thread history during Bot deletion (2026-12-27)
+
+`delete.py process` and `delete.py docker` passed with DeerFlow `64c63b17d`. A separate process Gateway kept a native Classic thread named `bot-heron` open throughout each drill. Before Bot creation, a native wait request produced a successful Run with a unique marker in both the message list and event journal.
+
+After each deletion (stopped, mid-turn and orphaned by host SIGKILL), the Classic API returned exactly the original Run ID, messages and persisted events. The neighbouring Bot recalled its memory and workspace file. These checks cover persisted history for the colliding thread ID. They do not observe transient browser notifications or object storage.
 
