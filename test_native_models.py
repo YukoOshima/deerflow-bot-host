@@ -1,4 +1,6 @@
 import os
+import signal
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
@@ -11,7 +13,9 @@ from langchain_core.messages import (
     message_chunk_to_message,
 )
 
+import native_models
 from fake_provider import FakeProvider
+from fixtures import until
 from native_models import Models, encode_answer, stream_frames
 from unit.native_model import NativeModel
 
@@ -63,6 +67,49 @@ def test_catalog_includes_enabled_managed_profiles_without_credentials(catalog):
     assert 'BOT_TEST_PROFILE_KEY' not in os.environ
     with pytest.raises(ValueError, match='unavailable'):
         models.admit('unit', 'disabled', '127.0.0.1')
+
+
+def test_a_timed_out_worker_is_replaced_without_its_grants(catalog, monkeypatch):
+    models, _ = catalog
+    expected = models.options()
+    stale = models.admit('unit', 'primary', '127.0.0.1')
+    stuck = models.worker
+    os.kill(stuck.pid, signal.SIGSTOP)
+    with monkeypatch.context() as short:
+        short.setattr(native_models, 'REQUEST_TIMEOUT', .2)
+        with pytest.raises(RuntimeError, match='timed out'):
+            models.options()
+    assert stuck.returncode == -signal.SIGKILL
+    models.revoke('unit')
+    assert models.worker is stuck
+    assert models.options() == expected and models.worker is not stuck
+    fresh = models.admit('unit', 'primary', '127.0.0.1')
+    assert fresh['BOT_NATIVE_KEY'] != stale['BOT_NATIVE_KEY']
+    for env, status in ((stale, 401), (fresh, 400)):
+        reply = httpx.post(fresh['BOT_NATIVE_URL'], headers={'Authorization': 'Bearer ' + env['BOT_NATIVE_KEY']}, json={},
+                           trust_env=False)
+        assert reply.status_code == status
+    models.worker.kill()
+    models.worker.wait(timeout=5)
+    assert models.options() == expected
+
+
+def test_close_ends_a_waiting_request_and_prevents_a_new_worker(catalog):
+    models, _ = catalog
+    stuck = models.worker
+    os.kill(stuck.pid, signal.SIGSTOP)
+    with ThreadPoolExecutor() as pool:
+        waiting = pool.submit(models.options)
+        until(models.lock.locked, timeout=5)
+        started = time.monotonic()
+        models.close()
+        with pytest.raises(RuntimeError, match='unavailable|closed'):
+            waiting.result(timeout=5)
+    assert time.monotonic() - started < 10 and stuck.poll() is not None
+    with pytest.raises(RuntimeError, match='closed'):
+        models.options()
+    models.revoke('unit')
+    assert models.worker is stuck
 
 
 def test_model_binding_message_roundtrip_and_revocation(catalog, monkeypatch):
