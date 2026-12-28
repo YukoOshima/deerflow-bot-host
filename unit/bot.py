@@ -3,6 +3,8 @@ import json
 import os
 import re
 import secrets
+from dataclasses import replace
+from datetime import date
 from pathlib import Path
 from uuid import uuid4
 
@@ -10,6 +12,9 @@ import httpx
 from deerflow_extension_api import (
     AgentRun,
     AgentRunError,
+    AgentScope,
+    MiddlewarePlacement,
+    Placement,
     extension,
     require_agent_runs,
 )
@@ -19,6 +24,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
+from langgraph.errors import GraphBubbleUp
 
 DISPLAY_NAME = os.environ.pop('BOT_DISPLAY_NAME', 'Heron')
 INSTRUCTIONS = os.environ.pop('BOT_INSTRUCTIONS', '')
@@ -38,7 +44,7 @@ if POLICY is not None:
         text = instructions[skill[6:]] if skill.startswith('skill:') else SKILLS[skill]
         PERSONA += f'\n{skill}: {text}'
 # The native Agent of external conversations. DeerFlow builds a Run of it without any part of DeerMem: no memory tool,
-# no memory in the context, no extraction and no flush before a summary. The Persona below takes its tools away.
+# no memory in the context, no extraction and no flush before a summary. The Persona below is a second barrier.
 EXTERNAL_AGENT = 'external'
 EXTERNAL_CONFIG = {'name': EXTERNAL_AGENT, 'memory_enabled': False, 'tool_groups': [], 'skills': [], 'mcp_plugins': [], 'allowed_subagents': []}
 EXTERNAL_PERSONA = (f'You are {DISPLAY_NAME}. The people in this chat are not your owner. You have no tools and no memory here, '
@@ -48,6 +54,10 @@ GATE = Path('crash-gate').read_text() if Path('crash-gate').exists() else None
 PRAGMAS = ('journal_mode', 'synchronous')
 
 
+class UnknownAudience(GraphBubbleUp):
+    """Ends a Run. DeerFlow would log any other error of an added middleware and go on, or turn it into an answer."""
+
+
 def is_external(runtime):
     """Whether a Run belongs to an external conversation. The thread and the Agent must agree, or the Run ends here."""
     thread, agent = runtime.context.get('thread_id'), runtime.context.get('agent_name')
@@ -55,7 +65,7 @@ def is_external(runtime):
         external = thread.startswith('ext-')
         if agent == EXTERNAL_AGENT if external else not agent:
             return external
-    raise RuntimeError('this Run has no known audience')
+    raise UnknownAudience('this Run has no known audience')
 
 
 def has_persona(messages):
@@ -99,29 +109,50 @@ def selected_tools():
     return selected
 
 
+class AudienceGuard(AgentMiddleware):
+    """Runs before every native middleware, so a Run without a known audience neither reads nor writes any memory."""
+
+    def before_agent(self, state, runtime):
+        is_external(runtime)
+
+
+class Guards:
+    def contribute_middlewares(self, app_store, context):
+        return (MiddlewarePlacement(AudienceGuard(), Placement.TOOL_VISIBLE, AgentScope.LEAD),)
+
+
 class Persona(AgentMiddleware):
     tools = selected_tools()
 
-    @staticmethod
-    def _audience(request):
-        """The prompt and the tools of a Run. An external one gets no tool, whatever the policy of the owner allows."""
-        return (EXTERNAL_PERSONA, frozenset()) if is_external(request.runtime) else (PERSONA, ALLOWED)
-
     def _prepare(self, request):
-        persona, allowed = self._audience(request)
-        blocks = [*request.system_message.content_blocks, {'type': 'text', 'text': persona}]
-        tools = request.tools if allowed is None else [item for item in request.tools if getattr(item, 'name', None) in allowed]
+        if is_external(request.runtime):
+            # Only what was said in this chat. DeerFlow marks what it adds itself, such as a memory block.
+            messages = [msg for msg in request.messages
+                        if not isinstance(msg, SystemMessage) and not msg.additional_kwargs.get('dynamic_context_reminder')]
+            system = SystemMessage(content=f'{EXTERNAL_PERSONA} Today is {date.today():%A, %Y-%m-%d}.')
+            return request.override(system_message=system, messages=messages, tools=[])
+        blocks = [*request.system_message.content_blocks, {'type': 'text', 'text': PERSONA}]
+        tools = request.tools if ALLOWED is None else [item for item in request.tools if getattr(item, 'name', None) in ALLOWED]
         return request.override(system_message=SystemMessage(content=blocks), tools=tools)
 
+    @staticmethod
+    def _answer(request, response):
+        """Keep only the text of an external answer. A tool call in it would start a step that nobody offered."""
+        if not is_external(request.runtime):
+            return response
+        return replace(response, result=[
+            AIMessage(content=msg.text, id=msg.id, response_metadata=msg.response_metadata, usage_metadata=msg.usage_metadata)
+            for msg in response.result if isinstance(msg, AIMessage)])
+
     def wrap_model_call(self, request, handler):
-        return handler(self._prepare(request))
+        return self._answer(request, handler(self._prepare(request)))
 
     async def awrap_model_call(self, request, handler):
-        return await handler(self._prepare(request))
+        return self._answer(request, await handler(self._prepare(request)))
 
     def _denied(self, request):
         name = request.tool_call['name']
-        _, allowed = self._audience(request)
+        allowed = frozenset() if is_external(request.runtime) else ALLOWED
         if allowed is not None and name not in allowed:
             return ToolMessage(content=f'Tool disabled: {name}', name=name, status='error', tool_call_id=request.tool_call['id'])
 
@@ -165,15 +196,14 @@ class OfflineModel(BaseChatModel):
             actions = [('memory_search', {'query': 'Notebook preference'}), ('read_file', {'path': NOTE})]
         disabled = []
         external = any(isinstance(msg, SystemMessage) and EXTERNAL_PERSONA in msg.text for msg in messages)
-        if ALLOWED is not None and not external:  # an external Run tries every tool, so that the unit has to refuse it
+        if ALLOWED is not None and not external:  # an external Run tries every tool, so that the unit has to stop it
             disabled = [f'Tool disabled: {name}' for name, args in actions if name not in ALLOWED]
             actions = [action for action in actions if action[0] in ALLOWED]
         if len(results) < len(actions):
             name, args = actions[len(results)]
             answer = AIMessage(content='', tool_calls=[{'name': name, 'args': args, 'id': uuid4().hex}])
         else:
-            texts = [json.loads(msg.text)['content'] for msg in results] if external else map(result_text, results)
-            response = ' | '.join([*texts, *disabled]) or command
+            response = ' | '.join([*map(result_text, results), *disabled]) or command
             answer = AIMessage(content=f'{DISPLAY_NAME}: {response}')
         return ChatResult(generations=[ChatGeneration(message=answer)])
 
@@ -316,3 +346,4 @@ async def change_item(request: Request, change: dict):
 @extension(api='0.2.14', name='bot-unit')
 def install(registry, config):
     registry.routers((router,))
+    registry.middlewares(Guards())

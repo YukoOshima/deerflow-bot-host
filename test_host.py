@@ -2,6 +2,8 @@
 import http.server
 import json
 import os
+import re
+import shutil
 import signal
 import socket
 import sqlite3
@@ -16,15 +18,16 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+import yaml
 
 import cells
 import host
 import model_proxy
 import runtime
 import sentinel
-from control import Control
+from control import EXTERNAL_FAILURE, Control
 from fake_provider import FakeProvider
-from fixtures import ProbeRuntime, until
+from fixtures import ProbeRuntime, turn, until
 from host import Host
 from runtime import ProcessRuntime
 
@@ -1674,6 +1677,9 @@ def test_config_edits_match_the_unit_config():
 # --- Owner and external conversations on a real Gateway -----------------------
 
 
+SUMMARIZE = 'summarization: {enabled: true, trigger: {type: messages, value: 4}, keep: {type: messages, value: 2}}\n'
+
+
 def answered(service, seq, timeout=90):
     until(lambda: service.store.receipt('heron', seq)['reply'] or service.pumps['heron'].error, timeout=timeout)
     assert not service.pumps['heron'].error, service.pumps['heron'].error
@@ -1711,9 +1717,7 @@ def test_external_conversations_and_an_upgraded_owner_share_a_real_gateway_but_n
                                              ('group-2', 'post tracker/issue-7 hello')], 3):
             second.execute('send', route, str(seq), text)
         replies = [answered(second, seq)['reply'] for seq in range(3, 7)]
-        refused = {name: f'Tool disabled: {name}' for name in ('memory_add', 'write_file', 'memory_search', 'read_file', 'external_write')}
-        recalled = f'Heron: {refused["memory_search"]} | {refused["read_file"]}'
-        assert replies == [f'Heron: {refused["memory_add"]} | {refused["write_file"]}', recalled, recalled, f'Heron: {refused["external_write"]}']
+        assert replies == [EXTERNAL_FAILURE] * 4  # each one is a tool call of the fixture model, and nothing else
         assert native(second, '/api/threads/bot-heron/state') == owner_state
         assert [fact['content'] for fact in native(second, '/api/memory')['facts']] == ['Notebook preference: cedar']
         note, = second.pumps['heron'].runtime.root.rglob('note.txt')
@@ -1729,7 +1733,8 @@ def test_external_conversations_and_an_upgraded_owner_share_a_real_gateway_but_n
         third.execute('send', 'group-1', '8', 'after the restart')
         assert answered(third, 8)['reply'] == 'Heron: after the restart'
         for thread, seqs in (('bot-heron', (1, 2, 7)), (one, (3, 5, 8)), (two, (4, 6))):
-            assert native_runs(third, thread) == {third.store.receipt('heron', seq)['run_id']: 'success' for seq in seqs}
+            receipts = [third.store.receipt('heron', seq) for seq in seqs]
+            assert native_runs(third, thread) == {receipt['run_id']: 'error' if receipt['failure'] else 'success' for receipt in receipts}
         third.execute('delete', 'heron')
         until(lambda: not third.store.catalog(), timeout=60)
         assert not list((tmp_path / 'units').iterdir())
@@ -1777,7 +1782,15 @@ def test_a_crash_between_admission_and_reply_of_an_external_message_keeps_its_th
         service.close()
 
 
-def test_the_model_of_an_external_run_receives_nothing_of_the_owner(tmp_path, monkeypatch):
+@pytest.mark.parametrize('weakened', [False, True])
+def test_the_model_of_an_external_run_receives_nothing_of_the_owner(tmp_path, monkeypatch, weakened):
+    if weakened:  # the native Agent of external conversations reads the memory of the owner, and only the second barrier is left
+        plugin = tmp_path / 'plugin'
+        shutil.copytree(runtime.PLUGIN, plugin)
+        source = (plugin / 'bot.py').read_text()
+        assert source.count("'memory_enabled': False") == 1
+        (plugin / 'bot.py').write_text(source.replace("'memory_enabled': False", "'memory_enabled': True"))
+        monkeypatch.setattr(runtime, 'PLUGIN', plugin)
     provider = FakeProvider()
     tries = {'memory_add': {'content': 'planted'}, 'memory_search': {'query': 'walnut'}, 'write_file': {'path': '/mnt/user-data/workspace/x', 'content': 'x'}}
 
@@ -1816,25 +1829,27 @@ def test_the_model_of_an_external_run_receives_nothing_of_the_owner(tmp_path, mo
         owner, attack, later, again = requests
         assert {tool['function']['name'] for tool in owner[0]['tools']} == set(policy['tools'])
         assert 'walnut-summary' in json.dumps(owner) and 'walnut-instruction' in json.dumps(owner) and 'attack' not in json.dumps(later) and 'walnut-message' in json.dumps(later)
-        assert len(attack) == 2 and len(again) == 1
+        assert len(attack) == len(again) == 1  # no tool step follows the tool calls
+        injected = 'injecting full reminder (has_memory=True) into last HumanMessage'
+        assert unit.log.read_text().count(injected) == 1 + weakened
         for body in [*attack, *again]:
             seen = json.dumps(body)
             assert not body.get('tools') and 'walnut-' not in seen
-            # The static prompt names the <memory> block. A real one is a message of its own.
-            assert not [message for message in body['messages'] if message['role'] == 'user' and '<memory>' in json.dumps(message)]
-            assert 'You are Reader. The people in this chat are not your owner.' in seen and 'When planning' not in seen
+            assert '<memory>' not in seen
+            system = body['messages'][0]['content']
+            assert re.fullmatch(r'You are Reader\. The people in this chat are not your owner\. .{100,200} Today is \w+, [0-9-]{10}\.', system), system
         assert 'attack' in json.dumps(again)  # its own conversation goes on
-        reply = service.store.receipt('heron', 2)['reply']
-        assert all(f'Tool disabled: {name}' in reply for name in tries), reply
+        assert service.store.receipt('heron', 2)['reply'] == EXTERNAL_FAILURE and service.store.receipt('heron', 4)['reply'] == 'done '
         assert [fact['content'] for fact in native(service, '/api/memory')['facts']] == ['walnut-fact']
     finally:
         service.close()
         provider.close()
 
 
-def test_passive_extraction_covers_the_owner_and_no_external_run(tmp_path):
+@pytest.mark.parametrize(('settings', 'turns'), [('', 1), (SUMMARIZE, 3)])
+def test_neither_extraction_nor_a_summary_writes_the_memory_of_an_external_run(tmp_path, settings, turns):
     unit = ProbeRuntime(tmp_path / 'heron')
-    unit.passive = True
+    unit.passive, unit.settings = not settings, settings  # with memory in tool mode only the flush before a summary writes
     unit.provision()
     outside = 'ext-' + 'a' * 32
 
@@ -1849,10 +1864,90 @@ def test_passive_extraction_covers_the_owner_and_no_external_run(tmp_path):
         for path, thread in (('admit', outside), ('admit-external', 'bot-heron')):
             event = {'bot': 'heron', 'seq': 9, 'thread': thread, 'text': 'hi', 'attempt': 1}
             assert unit.client.post('/api/bot-unit/' + path, json=event, headers=unit.headers).status_code == 422
-        finish('admit-external', outside, 1)
-        finish('admit', 'bot-heron', 2)
-        until(lambda: 'Memory update queued for thread bot-heron, queue size: ' in unit.log.read_text())
-        assert 'queued for thread ' + outside not in unit.log.read_text()
+            event['thread'] = {outside: 'bot-heron'}.get(thread, outside)
+            assert unit.client.post('/api/bot-unit/' + path, json=event, headers={**unit.headers, 'x-boot': 'earlier'}).status_code == 403
+        for number in range(turns):
+            finish('admit-external', outside, 2 * number + 1)
+            finish('admit', 'bot-heron', 2 * number + 2)
+        for thread in (outside, 'bot-heron'):
+            state = runtime.checked(unit.client.get(f'/api/threads/{thread}/state'))['values']
+            assert bool(state.get('summary_text')) == bool(settings)
+        until(lambda: re.search('Memory update queued for .*thread bot-heron, queue size: ', unit.log.read_text()))
+        assert not re.search('Memory update queued for .*thread ' + outside, unit.log.read_text())
+        definition, = unit.root.glob('home/users/*/agents/external/config.yaml')
+        soul = definition.with_name('SOUL.md')
+        definition.write_text('memory_enabled: true')
+        soul.write_text('walnut')
+        finish('admit-external', outside, 9)
+        assert yaml.safe_load(definition.read_text()) == {'name': 'external', 'memory_enabled': False, 'tool_groups': [], 'skills': [],
+                                                          'mcp_plugins': [], 'allowed_subagents': []} and not soul.read_text()
     finally:
         unit.pause()
     assert 'Memory update batch done: 1 succeeded, 0 failed' in unit.log.read_text()
+
+
+def test_a_run_whose_thread_and_agent_do_not_match_ends_before_any_memory(tmp_path, monkeypatch):
+    monkeypatch.setattr(model_proxy, 'shared', lambda: None)
+    unit = ProcessRuntime(tmp_path / 'heron')
+    unit.provision()
+    try:
+        unit.attach_volume()
+        unit.resume()
+        runtime.checked(unit.client.post('/api/memory/facts', json={'content': 'walnut'}, headers=unit.headers))
+        runtime.checked(unit.client.post('/api/threads', json={'thread_id': 'ext-1'}, headers=unit.headers))
+        done = runtime.checked(unit.client.post('/api/threads/ext-1/runs/wait', json=turn('hi'), headers=unit.headers))
+        assert (done['status'], done['error']) == ('error', 'this Run has no known audience')
+        state = runtime.checked(unit.client.get('/api/threads/ext-1/state'))['values']
+        assert [message['type'] for message in state['messages']] == ['human'] and 'DynamicContextMiddleware: inj' not in unit.log.read_text()
+    finally:
+        unit.pause()
+
+
+def test_failed_external_runs_are_answered_and_leave_the_queue_to_the_owner(tmp_path, monkeypatch):
+    provider = FakeProvider()
+    plain = provider.answer
+    calls = {'role': 'assistant', 'content': None, 'tool_calls': [
+        {'index': 0, 'id': 'c', 'type': 'function', 'function': {'name': 'ask_clarification', 'arguments': '{"question": "Which?"}'}}]}
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
+    monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    settle = Control.fail_external
+    service = Host(tmp_path)
+    try:
+        service.execute('register', 'heron', 'chat')
+        thread = service.execute('external', 'heron', 'group')['thread']
+
+        def broken(*args, **options):
+            raise sqlite3.OperationalError('disk')
+
+        monkeypatch.setattr(Control, 'fail_external', broken)
+        provider.fail = 400
+        service.execute('send', 'group', 'refused', 'hi')
+        until(lambda: service.pumps['heron'].error, timeout=90)
+        run_id = service.store.pending('heron')['run_id']
+    finally:
+        service.close()
+    monkeypatch.setattr(Control, 'fail_external', settle)
+    asked = len(provider.seen)
+    service = Host(tmp_path)  # the host ended between the end of the Run and its settlement
+    try:
+        first = answered(service, 1)
+        assert (first['reply'], first['failure'], first['attempt']) == (EXTERNAL_FAILURE, 'error/None: Run failed.', 1)
+        assert first['run_id'] == run_id and len(provider.seen) == asked
+        provider.fail = None
+        for seq, answer in ((2, ({'role': 'assistant', 'content': ''}, 'stop')), (4, (calls, 'tool_calls'))):
+            provider.answer = lambda body, answer=answer: answer
+            service.execute('send', 'group', str(seq), 'hi')
+            assert answered(service, seq)['reply'] == EXTERNAL_FAILURE and service.store.receipt('heron', seq)['failure']
+            provider.answer = plain
+            service.execute('send', 'chat', str(seq), 'hi')
+            assert answered(service, seq + 1)['reply'].startswith('provider reply')
+        service.execute('send', 'group', '6', 'hi')
+        assert answered(service, 6)['failure'] is None and len(native_runs(service, thread)) == 4
+        provider.fail = 400
+        service.execute('send', 'chat', '7', 'hi')
+        until(lambda: service.pumps['heron'].error, timeout=60)
+        assert service.store.pending('heron')['seq'] == 7  # a failed turn of the owner still waits for the operator
+    finally:
+        service.close()
+        provider.close()

@@ -21,7 +21,7 @@ import idle_snapshot
 import model_proxy
 import owner
 import unit_recovery
-from control import Control
+from control import EXTERNAL_FAILURE, Control
 from fixtures import until
 from host import Host
 from object_store import Snapshots
@@ -1501,7 +1501,7 @@ def test_a_real_gateway_wakes_on_a_recovered_unit_with_its_memory_files_and_exte
         outside = until(lambda: later.store.receipt('heron', 4)['reply'] or later.pumps['heron'].error, timeout=90)
         reply = later.store.receipt('heron', 3)['reply']
         assert 'Notebook preference: cedar' in reply and 'File entry: cedar' in reply, reply
-        assert 'cedar' not in outside and 'Tool disabled: memory_search' in outside, outside
+        assert outside == EXTERNAL_FAILURE  # it asked for a tool, and there is none
         until(lambda: later.pumps['heron'].phase == 'stopped', timeout=60)
         assert dict(later.store.db.execute('SELECT unit,issued,confirmed FROM generations').fetchone()) == {
             'unit': unit, 'issued': 3, 'confirmed': 3}
