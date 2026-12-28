@@ -19,6 +19,21 @@ TOOLS = ('read_file', 'write_file', 'memory_add', 'memory_search', 'external_wri
 RESTORES = '''CREATE TABLE IF NOT EXISTS restores(
     bot TEXT PRIMARY KEY, operation TEXT NOT NULL UNIQUE, unit TEXT NOT NULL UNIQUE, epoch INTEGER NOT NULL,
     lost_volume TEXT NOT NULL, claim TEXT, volume TEXT, volume_uid TEXT)'''
+VOLUME_IDENTITY = ('claim_uid', 'volume_uid', 'csi_driver', 'csi_handle')
+
+
+def volume_identity_columns(db):
+    """The identity columns that this ledger already has. One that no newer host opened has none."""
+    present = {row[1] for row in db.execute('PRAGMA table_info(cloud_units)')}
+    return [column for column in VOLUME_IDENTITY if column in present]
+
+
+def add_volume_identity(db):
+    """Migrate the ledger. A volume that was registered by name only keeps an empty identity, and nothing here fills it in."""
+    present = volume_identity_columns(db)
+    for column in VOLUME_IDENTITY:
+        if column not in present:
+            db.execute(f'ALTER TABLE cloud_units ADD COLUMN {column} TEXT')
 
 
 def valid_avatar(avatar):
@@ -58,6 +73,10 @@ def validate_policy(policy):
         raise ValueError('bad skills')
     if any(not re.fullmatch('mcp_[a-zA-Z0-9_-]{1,60}', name) for name in policy.get('mcp', [])):
         raise ValueError('bad mcp')
+
+
+class StaleProfile(ValueError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -126,6 +145,7 @@ class Control:
                 unit TEXT PRIMARY KEY, bucket TEXT NOT NULL, endpoint TEXT, retired REAL NOT NULL, clean REAL NOT NULL);
         ''')
         self.db.execute(RESTORES)
+        add_volume_identity(self.db)
         if not any(row['name'] == 'attempt' for row in self.db.execute('PRAGMA table_info(mail)')):
             self.db.execute('ALTER TABLE mail ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0')
         if not any(row['name'] == 'admission_revision' for row in self.db.execute('PRAGMA table_info(mail)')):
@@ -139,6 +159,8 @@ class Control:
             self.db.execute('ALTER TABLE bots ADD COLUMN boot TEXT')
         if not any(row['name'] == 'policy' for row in self.db.execute('PRAGMA table_info(profiles)')):
             self.db.execute('ALTER TABLE profiles ADD COLUMN policy TEXT')
+        if not any(row['name'] == 'version' for row in self.db.execute('PRAGMA table_info(profiles)')):
+            self.db.execute('ALTER TABLE profiles ADD COLUMN version TEXT')
         if not any(row['name'] == 'account' for row in self.db.execute('PRAGMA table_info(bots)')):
             self.db.execute('ALTER TABLE bots ADD COLUMN account TEXT')
         if self.db.execute('SELECT 1 FROM bots WHERE (account IS NOT NULL) != ?', (owned,)).fetchone():
@@ -196,8 +218,21 @@ class Control:
         identity = display_name.strip(), instructions.strip()
         if not latest or latest[1:] != identity:
             db.execute('INSERT INTO personas VALUES(?,?,?,?)', (bot, latest[0] + 1 if latest else 1, *identity))
-        db.execute('INSERT OR REPLACE INTO profiles(bot,display_name,instructions,policy) VALUES(?,?,?,?)',
-                   (bot, *identity, json.dumps(policy) if policy is not None else None))
+        db.execute('INSERT OR REPLACE INTO profiles(bot,display_name,instructions,policy,version) VALUES(?,?,?,?,?)',
+                   (bot, *identity, json.dumps(policy) if policy is not None else None, secrets.token_hex(16)))
+
+    @staticmethod
+    def _config_versions(db):
+        """An opaque version per Bot. It names one registration and one write of its whole profile, so none returns.
+
+        It is a digest, because the registration ID itself is the secret of an IM binding.
+        """
+        return {row['bot']: hashlib.sha256(f'{row["registration_id"]}:{row["version"] or ""}'.encode()).hexdigest()
+                for row in db.execute('SELECT bot,registration_id,version FROM bots LEFT JOIN profiles USING(bot) WHERE NOT deleting')}
+
+    def config_versions(self):
+        with self.lock:
+            return self._config_versions(self.db)
 
     def personas(self, bot):
         with self.lock:
@@ -255,10 +290,13 @@ class Control:
             if self.cloud is not None:
                 db.execute('INSERT INTO cloud_units(bot,target,unit) VALUES(?,?,?)', (bot, self.cloud, secrets.token_hex(16)))
 
-    def update(self, bot, route, display_name, instructions, policy, *, blocked=False):
+    def update(self, bot, route, display_name, instructions, policy, *, blocked=False, version=None):
+        """Replace the whole profile. With a version, only if nobody wrote it or registered the Bot again since that version."""
         if not isinstance(route, str) or policy is None:
             raise ValueError('missing route or policy')
         with self.transaction() as db:
+            if version is not None and self._config_versions(db).get(bot) != version:
+                raise StaleProfile('the profile changed since this version')
             if not db.execute('''SELECT 1 FROM bots WHERE bot=? AND route=? AND NOT deleting
                                  AND boot IS NULL AND (tail=ack OR ?)''', (bot, route, blocked)).fetchone():
                 raise ValueError('unknown route or bot not stopped with empty queue')
@@ -268,11 +306,37 @@ class Control:
         with self.lock:
             return self.db.execute('SELECT unit,volume FROM cloud_units WHERE bot=?', (bot,)).fetchone()
 
-    def bind_volume(self, unit, volume):
+    def volume_identity(self, bot):
+        with self.lock:
+            return self.db.execute(f'SELECT {",".join(VOLUME_IDENTITY)} FROM cloud_units WHERE bot=?', (bot,)).fetchone()
+
+    @staticmethod
+    def _complete_identity(volume, identity):
+        found = volume, *identity
+        if len(found) != 1 + len(VOLUME_IDENTITY) or not all(isinstance(value, str) and value for value in found):
+            raise RuntimeError('incomplete cloud volume identity')
+        return found
+
+    def bind_volume(self, unit, volume, identity):
+        """Register a volume with its whole identity, once. Every later call must bring the same values."""
+        found = self._complete_identity(volume, identity)
+        columns = 'volume', *VOLUME_IDENTITY
         with self.transaction() as db:
-            if not db.execute('UPDATE cloud_units SET volume=? WHERE unit=? AND (volume IS NULL OR volume=?)',
-                              (volume, unit, volume)).rowcount:
+            row = db.execute(f'SELECT {",".join(columns)} FROM cloud_units WHERE unit=?', (unit,)).fetchone()
+            if row and all(value is None for value in row):
+                db.execute(f'UPDATE cloud_units SET {",".join(f"{column}=?" for column in columns)} WHERE unit=?', (*found, unit))
+            elif not row or tuple(row) != found:
                 raise RuntimeError('cloud volume identity changed')
+
+    def reconcile_volume(self, unit, volume, identity):
+        """Complete a registration that has only a volume name, with values that an operator confirmed. Never replaces an identity."""
+        found = self._complete_identity(volume, identity)
+        with self.transaction() as db:
+            if db.execute(f'''UPDATE cloud_units SET {",".join(f"{column}=?" for column in VOLUME_IDENTITY)}
+                              WHERE unit=? AND volume=? AND {" AND ".join(f"{column} IS NULL" for column in VOLUME_IDENTITY)}
+                              AND NOT EXISTS(SELECT 1 FROM restores WHERE restores.bot=cloud_units.bot)''',
+                          (*found[1:], unit, volume)).rowcount != 1:
+                raise RuntimeError('the registration is not one of a volume name alone')
 
     def restoration(self, bot):
         """The unfinished restore of a lost cloud volume, or None. While there is one, the Bot can neither boot nor be forgotten."""
@@ -416,13 +480,21 @@ class Control:
             if not db.execute('DELETE FROM retired_snapshots WHERE unit=?', (unit,)).rowcount:
                 raise ValueError('unknown retired snapshot prefix')
 
-    def catalog(self):
+    def _catalog(self, registration_id=None):
         with self.lock:
             return [{**{key: value for key, value in dict(row).items() if key != 'alarm_rev'},
                      'policy': json.loads(row['policy']) if row['policy'] is not None else None}
                     for row in self.db.execute('''SELECT bots.*, profiles.policy,
                 coalesce(profiles.display_name,'') AS display_name, coalesce(profiles.instructions,'') AS instructions,
-                (SELECT min(due) FROM alarms WHERE alarms.bot=bots.bot) AS alarm FROM bots LEFT JOIN profiles USING(bot)''')]
+                (SELECT min(due) FROM alarms WHERE alarms.bot=bots.bot) AS alarm FROM bots LEFT JOIN profiles USING(bot)
+                WHERE ? IS NULL OR registration_id=?''', (registration_id, registration_id))]
+
+    def catalog(self):
+        return self._catalog()
+
+    def registration(self, registration_id):
+        """The catalog row of one registration, also while it is being deleted. None after that, even if the name is in use again."""
+        return next(iter(self._catalog(registration_id)), None)
 
     @staticmethod
     def _accept(db, bot, source, event_id, text):
@@ -663,10 +735,16 @@ class Control:
         The request comes from the unit that is admitted now, the Bot is live and in a turn, a grant covers the
         resource, and no earlier write to the resource is unsettled. `send` means that the intent is now `sending`
         and holds the resource.
+
+        The ID of a write names the registration, because a Bot registered again under the same name repeats the
+        sequence numbers. An answer for the earlier Bot then finds no write to settle, and the target sees a new key.
+        A write stored under the older ID, made from the name, still gives its outcome to a replay. A rejected one was
+        not written, so it is sent under a new ID: a target can know the older one from an earlier registration.
         """
         with self.transaction() as db:
             # The key of a request was checked before this transaction. Its unit can have stopped since then.
-            if not db.execute('SELECT 1 FROM bots WHERE bot=? AND boot=?', (bot, boot)).fetchone():
+            admitted = db.execute('SELECT registration_id FROM bots WHERE bot=? AND boot=?', (bot, boot)).fetchone()
+            if not admitted:
                 return 'rejected', {'detail': 'not the current boot'}
             turn = db.execute('SELECT imported FROM bots WHERE bot=? AND NOT deleting AND imported=ack+1', (bot,)).fetchone()
             if not turn:
@@ -676,10 +754,12 @@ class Control:
             if not grant:
                 return 'rejected', {'detail': 'no grant for this resource'}
             # A replayed turn proposes the same write again. It gets the recorded outcome, not a second request.
-            intent = hashlib.sha256('\0'.join((bot, str(turn['imported']), resource, content)).encode()).hexdigest()[:16]
-            known = db.execute('SELECT state,detail FROM intents WHERE bot=? AND intent=?', (bot, intent)).fetchone()
-            if known and known['state'] != 'rejected':
-                return known['state'], {'intent': intent, 'detail': known['detail']}
+            intent, legacy = (hashlib.sha256('\0'.join((scope, str(turn['imported']), resource, content)).encode()).hexdigest()[:16]
+                              for scope in (admitted['registration_id'], bot))
+            known = db.execute("SELECT intent,state,detail FROM intents WHERE bot=? AND intent IN (?,?) AND state!='rejected'",
+                               (bot, intent, legacy)).fetchone()
+            if known:
+                return known['state'], {'intent': known['intent'], 'detail': known['detail']}
             held = db.execute("SELECT intent FROM intents WHERE bot=? AND resource=? AND state IN ('sending','unknown')",
                               (bot, resource)).fetchone()
             if held:

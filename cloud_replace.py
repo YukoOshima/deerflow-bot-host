@@ -19,6 +19,7 @@ from cloud_journal import WriterFence, is_name
 from cloud_restore import (
     attached_nodes,
     cluster_blockers,
+    identity_blockers,
     lost_registration,
     open_restore,
     read_registration,
@@ -26,7 +27,7 @@ from cloud_restore import (
     registered_unit,
     verified_archive,
 )
-from control import RESTORES
+from control import RESTORES, VOLUME_IDENTITY, add_volume_identity
 from runtime import checked
 from unit_recovery import host_file_blockers, locked_unit, read_ledger, storage_blockers
 from unit_snapshot import SnapshotRefused
@@ -54,6 +55,7 @@ def change_one(connection, statement, values):
 def open_record(loss, operation):
     with writing(loss.state) as connection:
         connection.execute(RESTORES)
+        add_volume_identity(connection)
         connection.execute('INSERT INTO restores(bot,operation,unit,epoch,lost_volume) VALUES(?,?,?,?,?)',
                            (loss.bot, operation, loss.row['unit'], loss.row['epoch'], loss.registration['volume']))
 
@@ -81,25 +83,15 @@ def guided(loss, operation):
         raise
 
 
-def disk(volume):
-    if 'csi' not in volume['spec']:
-        return None
-    source = cloud.section(volume['spec'], 'csi', 'CSI source of a volume')
-    found = source.get('driver'), source.get('volumeHandle')
-    if not all(isinstance(value, str) and value for value in found):
-        raise RuntimeError('a volume has a missing or malformed CSI driver or handle')
-    return found
-
-
 def inventory(unit):
-    """The name, UID and disk of every volume that exists before the claim, so none of them can pass for a new one."""
-    known = set()
+    """The name, UID and disk of the lost volume and of every one that exists before the claim, so none of them can pass for a new one."""
+    known = {unit.volume, unit.identity.volume_uid, unit.identity.disk}
     for item in unit.cluster.listing('/api/v1/persistentvolumes'):
         metadata = cloud.section(item, 'metadata', 'listed volume')
         cloud.section(item, 'spec', 'listed volume')
         if not all(is_name(metadata.get(key)) for key in ('name', 'uid')):
             raise RuntimeError('a listed volume has a missing or malformed name or uid')
-        known |= {metadata['name'], metadata['uid'], disk(item)}
+        known |= {metadata['name'], metadata['uid'], cloud.disk(item)}
     return known - {None}
 
 
@@ -108,7 +100,7 @@ class Replacement:
 
     def __init__(self, loss, operation):
         self.loss, self.unit, self.operation = loss, loss.unit, operation
-        self.known = self.claim = self.volume = self.uid = None
+        self.known = self.claim = self.volume = self.identity = None
 
     def _note(self, **values):
         columns = ','.join(f'{name}=?' for name in values)
@@ -130,39 +122,41 @@ class Replacement:
             raise RuntimeError('the new claim has a missing or malformed uid')
         self._note(claim=self.claim)
         cloud.wait_for(self._bound)
-        self._note(volume=self.volume, volume_uid=self.uid)
-        if attached_nodes(self.unit, self.volume):
+        self._note(volume=self.volume, volume_uid=self.identity.volume_uid)
+        if self._attached():
             raise WriterFence('the new volume is attached before its first Pod')
 
+    def _attached(self):
+        """Nodes that have the lost or the new volume, by name or by disk."""
+        return attached_nodes(self.unit, self.volume, self.identity.disk)
+
     def _bound(self):
-        """Whether the claim of this restore has its new volume. Every later call must find the same pair."""
+        """Whether the claim of this restore has its new volume. Every later call must find the same identity."""
         claim = self.unit._get('persistentvolumeclaims')
         if (not claim or claim['metadata']['uid'] != self.claim
                 or cloud.section(claim['metadata'], 'annotations', 'annotations of the new claim').get(RESTORE) != self.operation):
             raise WriterFence('the claim of the restore is gone or was replaced')
         matched = self.unit._match(claim)
-        if not matched or not matched[2]:
+        if not matched:
             return False
-        name, volume, _ = matched
-        self._check_new(name, volume)
-        found = name, volume['metadata']['uid']
-        if self.volume and found != (self.volume, self.uid):
+        name, identity, volume, bound = matched
+        if not bound:
+            return False
+        self._check_new(name, identity, volume)
+        if self.volume and (name, identity) != (self.volume, self.identity):
             raise WriterFence('the volume of the restore was replaced')
-        self.volume, self.uid = found
+        self.volume, self.identity = name, identity
         return True
 
-    def _check_new(self, name, volume):
+    def _check_new(self, name, identity, volume):
         metadata, spec = volume['metadata'], volume['spec']
-        driver, handle = disk(volume)
-        if metadata.get('name') != name or not is_name(metadata.get('uid')):
-            raise RuntimeError('the new volume has a missing or malformed name or uid')
-        if name == self.unit.volume or {name, metadata['uid'], (driver, handle)} & self.known:
+        if {name, identity.volume_uid, identity.disk} & self.known:
             raise WriterFence('the claim was bound to a volume that existed before; an existing volume is never used')
-        if cloud.section(metadata, 'annotations', 'annotations of the new volume').get(PROVISIONER) != driver:
+        if cloud.section(metadata, 'annotations', 'annotations of the new volume').get(PROVISIONER) != identity.driver:
             raise WriterFence('the new volume was not provisioned by its CSI driver for this claim')
         if metadata.get('deletionTimestamp') or spec.get('accessModes') != ['ReadWriteOncePod']:
             raise RuntimeError('the new volume is being deleted or is not ReadWriteOncePod')
-        self.unit.cluster.verify_driver(driver)
+        self.unit.cluster.verify_driver(identity.driver)
         if self.unit._claimed_volumes() != [name]:
             raise WriterFence('the new volume is not the only one of the claim')
 
@@ -181,14 +175,14 @@ class Replacement:
             'a Pod or Secret of the unit is left': unit._get('pods') or unit._get('secrets'),
             'a cloud boot is still recorded': unit.journal.read(),
             'the lost volume is back': unit._volume(),
-            'the lost or the new volume is still attached to a node': attached_nodes(unit, self.volume),
+            'the lost or the new volume is still attached to a node': self._attached(),
         }
         return [message for message, blocked in checks.items() if blocked]
 
     def register(self):
         """Compare and set: the volume is registered only for the ledger, the bucket and the cluster that the restore was made for."""
         loss, unit = self.loss, self.unit
-        cloud.wait_for(lambda: not attached_nodes(unit, self.volume))
+        cloud.wait_for(lambda: not self._attached())
         refuse(host_file_blockers(unit.root) + storage_blockers(unit.snapshots, loss.row))
         refuse(self._blockers())
         with writing(loss.state) as connection:
@@ -196,9 +190,12 @@ class Replacement:
                 raise WriterFence('the ledger entry of the Bot changed during the restore')
             change_one(connection, '''DELETE FROM restores WHERE bot=? AND operation=? AND unit=? AND epoch=? AND lost_volume=?
                                       AND claim=? AND volume=? AND volume_uid=?''',
-                       (loss.bot, self.operation, unit.unit, loss.row['epoch'], unit.volume, self.claim, self.volume, self.uid))
-            change_one(connection, 'UPDATE cloud_units SET volume=? WHERE bot=? AND unit=? AND target=? AND volume=?',
-                       (self.volume, loss.bot, unit.unit, unit.cluster.target, unit.volume))
+                       (loss.bot, self.operation, unit.unit, loss.row['epoch'], unit.volume, self.claim, self.volume,
+                        self.identity.volume_uid))
+            columns = 'volume', *VOLUME_IDENTITY
+            change_one(connection, f'''UPDATE cloud_units SET {",".join(f"{column}=?" for column in columns)}
+                                       WHERE bot=? AND unit=? AND target=? AND {" AND ".join(f"{column} IS ?" for column in columns)}''',
+                       (self.volume, *self.identity, loss.bot, unit.unit, unit.cluster.target, unit.volume, *unit.identity))
 
 
 class Delivery(cloud_snapshot.Tunnel):
@@ -274,6 +271,7 @@ def discard(root, bot, operation, owner_mode=False):
                 raise SnapshotRefused('the Bot belongs to the other mode; check --owner-mode')
             if (pending['unit'], pending['lost_volume']) != (registration['unit'], registration['volume']):
                 raise WriterFence('the unfinished restore does not match the registration')
+            refuse(identity_blockers(registration))
             refuse(cluster_blockers(unit, *([pending['volume']] if pending['volume'] else [])))
         drop_record(state, bot, operation)
     return {'bot': bot, 'discarded': operation, 'volume': pending['volume'], 'registered_volume': registration['volume']}

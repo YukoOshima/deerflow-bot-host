@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -795,6 +796,138 @@ def test_an_operator_can_retry_a_blocked_delete(service, monkeypatch):
     service.execute('register', 'heron', 'chat')
     service.execute('send', 'chat', '1', 'hi')
     until(lambda: service.tick() or service.store.catalog()[0]['ack'] == 1, timeout=5)  # the server ticks as well
+
+
+@pytest.fixture(params=['local', 'cloud'])
+def built(request, tmp_path):
+    """A host with the Bot heron that lists the units it builds. `during` runs once, inside the next construction."""
+    service = Host(tmp_path, idle=600, pump=Answers)
+    service.built, service.during = [], None
+
+    def enter(unit):
+        service.built.append(unit)
+        action, service.during = service.during, None
+        if action:
+            action()
+
+    if request.param == 'cloud':
+        cloud = pytest.importorskip('cloud')
+
+        class CloudUnit(FakeUnit, cloud.KubernetesRuntime):
+            def __init__(self, root, cluster, store):
+                enter(self)
+                cloud.KubernetesRuntime.__init__(self, root, cluster, store)
+
+        cluster = SimpleNamespace(namespace='bots', bucket=None, endpoint=None, close=lambda: None)
+        cluster.runtime = lambda root, store: CloudUnit(root, cluster, store)
+        service.cloud, service.store.cloud = cluster, 'target'
+    else:
+        class LocalUnit(FakeUnit):
+            def __init__(self, root):
+                enter(self)
+                super().__init__(root)
+
+        service.backend = LocalUnit
+    try:
+        service.execute('register', 'heron', 'chat', 'Old', 'old instructions')
+        yield service
+    finally:
+        service.close()
+
+
+def forget(service, replace):
+    service.store.begin_delete('heron')
+    service.store.finish_delete('heron')
+    if replace:
+        service.store.register('heron', 'chat', 'New', 'new instructions')
+
+
+def assert_only_the_catalog_runs(service, replaced):
+    """After the next tick: the worker of the replacement with its own profile, or no worker at all."""
+    until(lambda: service.tick() or all(worker.registration_id in {row['registration_id'] for row in service.store.catalog()}
+                                        for worker in service.pumps.values()), timeout=5)
+    service.tick()
+    assert list(service.pumps) == (['heron'] if replaced else [])
+    if replaced:
+        worker, row = service.pumps['heron'], service.store.catalog()[0]
+        assert worker.registration_id == row['registration_id'] and worker.is_alive()
+        assert (worker.runtime.display_name, worker.runtime.instructions) == ('New', 'new instructions')
+        assert not service.cloud or worker.runtime.unit == service.store.cloud_unit('heron')['unit']
+        service.execute('send', 'chat', '1', 'hi')
+        until(lambda: service.store.receipt('heron', 1)['reply'] == 'ok', timeout=5)
+
+
+@pytest.mark.parametrize('replaced', [False, True])
+def test_a_delete_that_ends_during_a_tick_is_not_undone(built, monkeypatch, replaced):
+    ended, read = built.pumps['heron'], built.store.catalog
+
+    def stale():
+        rows = read()
+        monkeypatch.setattr(built.store, 'catalog', read)
+        built.execute('delete', 'heron')
+        ended.join(5)
+        assert ended.phase == 'deleted'
+        if replaced:
+            built.store.register('heron', 'chat', 'New', 'new instructions')
+        return rows
+
+    monkeypatch.setattr(built.store, 'catalog', stale)
+    built.tick()
+    assert len(built.built) == 1 and built.pumps.get('heron') in (None, ended)
+    assert_only_the_catalog_runs(built, replaced)
+
+
+@pytest.mark.parametrize('replaced', [False, True])
+@pytest.mark.parametrize('moment', ['before the unit', 'inside the unit', 'after the unit'])
+def test_a_registration_that_ends_while_its_worker_is_built_is_not_started(built, monkeypatch, moment, replaced):
+    ended = built.pumps.pop('heron')
+    ended.shutdown.set()
+    ended.join(5)
+    if moment == 'inside the unit':
+        built.during = lambda: forget(built, replaced)
+    else:
+        owner, name = (built.store, 'catalog') if moment == 'before the unit' else (built, 'worker')
+        original = getattr(owner, name)
+
+        def interrupted(*arguments):
+            result = original(*arguments)
+            monkeypatch.setattr(owner, name, original)
+            forget(built, replaced)
+            return result
+
+        monkeypatch.setattr(owner, name, interrupted)
+    built.tick()
+    assert not built.pumps
+    assert_only_the_catalog_runs(built, replaced)
+
+
+def test_a_worker_that_failed_after_its_bot_was_forgotten_does_not_hold_the_name(built, monkeypatch):
+    ended, truncate, outcomes = built.pumps['heron'], built.store._truncate_wal, iter([True, False])
+
+    def fail_last():
+        if next(outcomes, True):
+            return truncate()
+        raise sqlite3.OperationalError('disk')
+
+    monkeypatch.setattr(built.store, '_truncate_wal', fail_last)
+    built.execute('delete', 'heron')
+    ended.join(5)
+    assert ended.phase == 'blocked' and not built.store.catalog()
+    built.store.register('heron', 'chat', 'New', 'new instructions')
+    assert_only_the_catalog_runs(built, True)
+
+
+def test_a_unit_that_cannot_be_built_for_a_registered_bot_is_still_an_error(built):
+    ended = built.pumps.pop('heron')
+    ended.shutdown.set()
+    ended.join(5)
+
+    def fail():
+        raise TypeError('broken backend')
+
+    built.during = fail
+    with pytest.raises(TypeError, match='broken backend'):
+        built.tick()
 
 
 def test_a_stuck_kill_does_not_stall_other_bots(service, monkeypatch):

@@ -8,7 +8,14 @@ import time
 
 import httpx
 
-from cloud_journal import BootJournal, WriterFence, exit_code, is_name, stop_evidence
+from cloud_journal import (
+    BootJournal,
+    VolumeIdentity,
+    WriterFence,
+    exit_code,
+    is_name,
+    stop_evidence,
+)
 from object_store import Snapshots
 from runtime import ProcessRuntime
 
@@ -50,6 +57,41 @@ def section(found, key, resource):
     if isinstance(value, dict):
         return value
     raise RuntimeError(f'the {resource} is missing or malformed')
+
+
+def disk(volume):
+    """The CSI driver and handle of a volume, or None for a volume of another kind."""
+    if 'csi' not in volume['spec']:
+        return None
+    source = section(volume['spec'], 'csi', 'CSI source of a volume')
+    found = source.get('driver'), source.get('volumeHandle')
+    if not all(isinstance(value, str) and value for value in found):
+        raise RuntimeError('a volume has a missing or malformed CSI driver or handle')
+    return found
+
+
+def attached_nodes(cluster, volumes):
+    """Nodes that the cluster lists for one of the volumes, each given by its name or by its disk.
+
+    Every attachment must have exactly one valid source, because an unclear one could be the one that matters. A volume that
+    a Pod defines inline has no PersistentVolume, so only its disk can match.
+    """
+    nodes = []
+    for item in cluster.listing(STORAGE_API + '/volumeattachments'):
+        spec = section(item, 'spec', 'volume attachment')
+        source = section(spec, 'source', 'source of a volume attachment')
+        node = spec.get('nodeName')
+        if 'inlineVolumeSpec' in source:
+            target = disk({'spec': section(source, 'inlineVolumeSpec', 'inline source of a volume attachment')})
+            valid = target is not None and is_name(target[0])
+        else:
+            target = source.get('persistentVolumeName')
+            valid = is_name(target)
+        if len(source) != 1 or not valid or (target in volumes and not is_name(node)):
+            raise RuntimeError('malformed volume attachment; cannot show that the volume is detached')
+        if target in volumes:
+            nodes.append(node)
+    return nodes
 
 
 class Cluster:
@@ -140,6 +182,7 @@ class KubernetesRuntime(ProcessRuntime):
         super().__init__(root)
         self.cluster, self.store = cluster, store
         self.unit, self.volume = store.cloud_unit(root.name)
+        self.identity = VolumeIdentity(*store.volume_identity(root.name))
         self.name = 'bot-' + self.unit
         self.base = f'/api/v1/namespaces/{cluster.namespace}'
         self.metadata = {'name': self.name, 'labels': {'deerflow.io/unit': self.unit}}
@@ -203,17 +246,22 @@ class KubernetesRuntime(ProcessRuntime):
         name = name or self.volume
         return self.cluster.request('/api/v1/persistentvolumes/' + name, missing=True) if name else None
 
-    def _claimed_volumes(self):
-        """Volumes whose claimRef names this unit's claim. The claim name is unique to the registration.
+    def _claimed_volumes(self, registered=None):
+        """Volumes whose claimRef names this unit's claim, or that lead to its registered disk under any name.
 
-        The names serve as proof of absence and for the operator. They are never registered or deleted.
+        The claim name is unique to the registration. The names serve as proof of absence and for the operator. They are
+        never registered or deleted.
         """
+        registered = registered or self.identity.disk
         claimed = []
         for item in self.cluster.listing('/api/v1/persistentvolumes'):
             name = section(item, 'metadata', 'listed volume').get('name')
             if not is_name(name):
                 raise RuntimeError('a listed volume has a missing or malformed name')
             details = section(item, 'spec', f'listed volume {name}')
+            if (found := disk(item)) and found == registered:
+                claimed.append(name)
+                continue
             if 'claimRef' not in details:
                 continue
             owner = section(details, 'claimRef', f'claimRef of volume {name}')
@@ -233,17 +281,11 @@ class KubernetesRuntime(ProcessRuntime):
 
     def attachments(self, *others):
         """Nodes that the cluster still lists for the volume, or for one of the others."""
-        volumes = {self.volume, *others} - {None}
-        if not volumes:
-            return []
-        found = self.cluster.listing(STORAGE_API + '/volumeattachments')
-        try:
-            return [item['spec']['nodeName'] for item in found
-                    if item['spec']['source'].get('persistentVolumeName') in volumes]
-        except (AttributeError, KeyError, TypeError) as error:
-            raise RuntimeError('malformed volume attachment; cannot show that the volume is detached') from error
+        volumes = {self.volume, self.identity.disk, *others} - {None}
+        return attached_nodes(self.cluster, volumes) if volumes else []
 
     def _verify_exclusive(self):
+        """The wait for the last attachment can be long, so the claim and the volume must prove their identity again after it."""
         spec = section(self._volume(), 'spec', 'volume')
         if spec.get('accessModes') != ['ReadWriteOncePod']:
             raise RuntimeError('the volume itself must be ReadWriteOncePod')
@@ -252,9 +294,13 @@ class KubernetesRuntime(ProcessRuntime):
             raise RuntimeError('the volume names no CSI driver')
         self.cluster.verify_driver(source['driver'])
         wait_for(lambda: not self.attachments())
+        self.require_bound()
 
     def _match(self, claim=None):
-        """The volume that proves to belong to the claim, and whether the claim is bound, or None before it names one."""
+        """The volume that proves to belong to the claim, its identity and whether the claim is bound, or None before it names one.
+
+        This says nothing about the registration. A restore uses it for a volume that is not registered yet.
+        """
         if claim is None:
             claim = self._get('persistentvolumeclaims')
         if not claim or claim['metadata'].get('deletionTimestamp'):
@@ -279,17 +325,34 @@ class KubernetesRuntime(ProcessRuntime):
             raise RuntimeError('a CSI volume with Delete reclaim policy is required')
         if not isinstance(pins, list) or 'external-provisioner.volume.kubernetes.io/finalizer' not in pins:
             raise RuntimeError('CSI deletion protection is required')
-        return name, volume, phase == 'Bound'
+        identity = VolumeIdentity(claim['metadata']['uid'], volume['metadata'].get('uid'), *disk(volume))
+        if volume['metadata'].get('name') != name or not identity.valid:
+            raise RuntimeError('the volume has a missing or malformed name or uid')
+        return name, identity, volume, phase == 'Bound'
+
+    def _verify_registration(self):
+        """Refuse a registration that cannot tell its volume from another one with the same name."""
+        if self.identity.valid and self.volume or self.identity.unknown and not self.volume:
+            return
+        if self.identity.unknown:
+            raise RuntimeError(f'the registered volume {self.volume} has no recorded identity; stop the host and see CLOUD.md, '
+                               '"Volumes without a recorded identity"')
+        raise RuntimeError('the registration has an incomplete or malformed volume identity')
 
     def _bound(self, claim=None):
-        """Whether the claim is bound. The volume is registered only after claim and volume prove that they match."""
+        """Whether the claim is bound. The first volume that proves to match the claim is registered, and any other is refused."""
         matched = self._match(claim)
+        self._verify_registration()
         if not matched:
             return False
-        name, _, bound = matched
-        self.store.bind_volume(self.unit, name)
-        self.volume = name
+        name, identity, _, bound = matched
+        self.store.bind_volume(self.unit, name, identity)
+        self.volume, self.identity = name, identity
         return bound
+
+    def require_bound(self):
+        if not self._bound():
+            raise RuntimeError('claim is not bound')
 
     def refuse_restoration(self):
         """An unfinished restore can have a claim, a volume or a Pod that no other record names."""
@@ -324,6 +387,7 @@ class KubernetesRuntime(ProcessRuntime):
         if not self._get('persistentvolumeclaims'):
             if self.volume:
                 raise RuntimeError('registered cloud volume missing')
+            self._verify_registration()
             self._create_claim()
         wait_for(self._bound)
         self._verify_exclusive()
@@ -344,8 +408,7 @@ class KubernetesRuntime(ProcessRuntime):
         return pod.get('status', {}).get('phase') == 'Running'
 
     def _launch(self, env, port, log):
-        if not self._bound():
-            raise RuntimeError('claim is not bound')
+        self.require_bound()
         credentials = {key: env[key] for key in ('BOT_SESSION', 'BOOT_PERMIT', 'DEER_FLOW_INTERNAL_AUTH_TOKEN')}
         if 'BOT_DISPLAY_NAME' in env:
             credentials.update(BOT_DISPLAY_NAME=env['BOT_DISPLAY_NAME'], BOT_INSTRUCTIONS=env['BOT_INSTRUCTIONS'])
@@ -354,6 +417,7 @@ class KubernetesRuntime(ProcessRuntime):
         self._open_boot(credentials, self._create_gateway)
         self.forward_port = port
         wait_for(self._running)
+        self.require_bound()
         return self._forward(log)
 
     def _open_boot(self, secret, create, boot=None):
@@ -514,6 +578,8 @@ class KubernetesRuntime(ProcessRuntime):
     def destroy(self):
         self.refuse_restoration()
         super().destroy()
+        if self.volume is None or not self.identity.unknown:
+            self._verify_registration()
         claim = self._get('persistentvolumeclaims')
         if claim:
             if claim['metadata'].get('deletionTimestamp'):
