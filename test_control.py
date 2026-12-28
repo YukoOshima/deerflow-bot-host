@@ -1427,9 +1427,13 @@ def test_a_failed_external_run_is_settled_once_and_never_for_the_owner(tmp_path)
         receipt = store.receipt('heron', 1, route='group', registration_id=pinned)
         assert (receipt['reply'], receipt['failure']) == (EXTERNAL_FAILURE, failure['failure'])
         store.record_import('heron', 2, 'run-heron-2')
-        assert store.fail_external('heron', 2, 'room', run_id='run-heron-2', failure='x').status == 'rejected_before_send'
+        for reason in ('x', None, '', ' ', 5):
+            assert store.fail_external('heron', 2, 'room', run_id='run-heron-2', failure=reason).status == 'rejected_before_send'
         assert store.pending('heron')['seq'] == 2 and store.catalog()[0]['ack'] == 1
         settle(store, 'room')
+        store.record_import('heron', 3, 'run-heron-3')
+        for reason in (None, '', ' ', 5):
+            assert store.fail_external('heron', 3, 'group', run_id='run-heron-3', failure=reason).status == 'rejected_before_send'
         settle(store, 'group')
         assert [store.receipt('heron', seq)['failure'] for seq in (2, 3)] == [None, None]
     finally:

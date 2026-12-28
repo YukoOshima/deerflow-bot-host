@@ -67,10 +67,16 @@ def test_an_external_message_never_uses_the_admission_of_the_owner(monkeypatch, 
     assert asked == ['/api/bot-unit/' + route]
 
 
-@pytest.mark.parametrize('content', [None, {'text': 'secret'}, [{'type': 'thinking', 'text': 'private'}]])
-def test_invalid_reply_never_falls_back_to_earlier_text(content):
-    with pytest.raises(RuntimeError, match='missing visible text'):
-        consumer.reply_text([{'content': {'type': 'ai', 'content': value}} for value in ('earlier', content)])
+@pytest.mark.parametrize(('message', 'reason'), [
+    ({'content': [{'type': 'thinking', 'text': 'private'}]}, 'missing visible text'), ({'content': ' '}, 'missing visible text'),
+    ({}, 'malformed'), ({'content': None}, 'malformed'), ({'content': {'text': 'secret'}}, 'malformed'), ({'content': [5]}, 'malformed'),
+    ({'content': [{'type': 'text', 'text': None}]}, 'malformed'), ({'content': 'late', 'response_metadata': 'broken'}, 'malformed'),
+    ({'content': 'late', 'additional_kwargs': None}, 'malformed'), ({'content': 'late', 'tags': 'nostream'}, 'malformed'),
+])
+def test_an_invalid_reply_neither_falls_back_to_earlier_text_nor_counts_as_no_answer_if_malformed(message, reason):
+    with pytest.raises(RuntimeError, match=reason) as error:
+        consumer.reply_text([{'content': {'type': 'ai', **fields}} for fields in ({'content': 'earlier'}, message)])
+    assert isinstance(error.value, consumer.NoAnswer) == (reason != 'malformed')
 
 
 def test_reconnect_uses_remaining_budget(monkeypatch):
@@ -208,7 +214,8 @@ def test_an_external_run_that_was_interrupted_or_recovered_is_no_failure_of_its_
 
 @pytest.mark.parametrize('details', [
     {'run': {'run_id': 'other'}}, {'page': {'data': []}}, {'page': {'data': [{'content': {'type': 'human', 'content': 'hi'}}]}},
-    {'page': {'data': [{}]}}, {'page': {'detail': 'x'}}, {'page': ['x']},
+    {'page': {'data': [{}]}}, {'page': {'detail': 'x'}}, {'page': ['x']}, {'page': {'data': [{'content': {'type': 'ai'}}]}},
+    {'page': {'data': [{'content': {'type': 'ai', 'content': 'real answer', 'response_metadata': 'broken'}}]}},
 ])
 def test_an_unusable_answer_about_an_external_run_holds_its_message(monkeypatch, details):
     with pytest.raises((RuntimeError, KeyError, TypeError)) as error:

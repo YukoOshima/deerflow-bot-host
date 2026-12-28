@@ -15,7 +15,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from im_core import MAX_COMMAND, HostError, ask, read_secret
+from im_core import MAX_COMMAND, HostError, ask, read_secret, registration_of
 
 FRESH_SECONDS = 300
 REQUEST_SECONDS = 10
@@ -81,7 +81,7 @@ def bind(root, bot, route, secret_file, item=None):
     binding = ask(root / 'control.sock', ['im-binding', bot, route])
     if binding.get('external'):
         raise ValueError('an external conversation takes no webhook: bind the route of the owner')
-    values = {'bot': bot, 'route': route, 'secret_file': secret_file, 'registration_id': binding['registration_id'], **({'item': item} if item else {})}
+    values = {'bot': bot, 'route': route, 'secret_file': secret_file, 'registration_id': registration_of(binding), **({'item': item} if item else {})}
     folder, rule = root / 'webhook', secrets.token_hex(16)
     folder.mkdir(exist_ok=True, mode=0o700)
     partial = folder / f'{rule}.partial'

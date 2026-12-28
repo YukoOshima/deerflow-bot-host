@@ -118,11 +118,16 @@ def ask(path, command, timeout=15):
     return result
 
 
-def registration(path, bot, route):
-    value = ask(path, ['im-binding', bot, route]).get('registration_id')
+def registration_of(binding):
+    """The registration ID in an `im-binding` answer of the Host."""
+    value = binding.get('registration_id')
     if not isinstance(value, str) or not value:
         raise ValueError('the Host returned no registration ID')
     return value
+
+
+def registration(path, bot, route):
+    return registration_of(ask(path, ['im-binding', bot, route]))
 
 
 def retire_deleted(ledger, control, binding=None):

@@ -21,15 +21,29 @@ class NoAnswer(RuntimeError):
     """A Run that ended, and whose messages are readable, without text for the chat."""
 
 
+def readable(content):
+    """Whether a missing text in this content means that there is none, and not that this code cannot read it."""
+    if not isinstance(content, list):
+        return isinstance(content, str)
+    return all(isinstance(block, str) or isinstance(block, dict) and (
+        block.get('type') not in ('text', 'output_text') or isinstance(block.get('text'), str)) for block in content)
+
+
 def reply_text(messages):
     answered = False
     for row in reversed(messages):
         message = row['content']
-        answered = answered or message['type'] == 'ai'
-        if message['type'] != 'ai' or any(hidden(fields) for fields in (
-                message, message.get('additional_kwargs', {}), message.get('response_metadata', {}))):
+        if message['type'] != 'ai':
             continue
-        content = visible_text(message.get('content'))
+        answered = True
+        parts = (message, message.get('additional_kwargs', {}), message.get('response_metadata', {}))
+        if not all(isinstance(fields, dict) and isinstance(fields.get('tags') or [], list) for fields in parts):
+            raise RuntimeError('malformed Run-scoped response')
+        if any(hidden(fields) for fields in parts):
+            continue
+        if not readable(message.get('content')):
+            raise RuntimeError('malformed Run-scoped response')
+        content = visible_text(message['content'])
         if not content.strip():
             raise NoAnswer('missing visible text in Run-scoped response')
         return content
