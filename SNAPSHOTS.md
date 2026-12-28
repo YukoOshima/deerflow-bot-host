@@ -108,7 +108,7 @@ A `kill -9` of the host, or a crash of its machine, while a maintenance Pod runs
 
 #### Limits on Kubernetes
 
-- It was tested against a simulated Kubernetes API and a simulated S3 only, never against a real cluster. The time that a real volume needs to detach and attach is unknown, and every idle stop now costs one more round of it.
+- It was tested against a simulated Kubernetes API and a simulated S3 only, never against a real cluster. An [opt-in test](#native-gateway-in-the-cloud-path) uses real Gateways there. The time that a real volume needs to detach and attach is unknown, and every idle stop now costs one more round of it.
 - Each publisher can run one Pod with up to 12 GiB of ephemeral storage on its node, and needs room on the host as [above](#snapshot-at-every-idle-stop). A place in the line can be taken for up to an hour by the Pod and 30 minutes by the upload.
 - A cancelled transfer that receives no data is noticed after up to 10 seconds. Checks of the cluster and a host stop can wait up to two minutes for a volume to detach.
 - An image that cannot be pulled on the node of the maintenance Pod can leave a Pod without proof of its end, which fences the Bot. Use a tag that does not change, and keep it available.
@@ -610,3 +610,26 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -I -m pytest -q test_object_st
 ```
 
 `test_idle_snapshot.py` starts the real publisher process, which reaches the simulated S3 over loopback. With the snapshot of `setup.sh` it also backs up one native Gateway, and wakes another one on a recovered unit.
+
+### Native Gateway in the cloud path
+
+One test of `test_cloud.py` runs real Gateways through the whole [idle path on Kubernetes](#idle-snapshots-on-kubernetes) and the [restore of a lost volume](#restore-a-lost-kubernetes-volume). It needs a DeerFlow with the drain API, which the default revision does not have, so it is skipped unless `DEERFLOW_RUNTIME` names one:
+
+```sh
+DEERFLOW_RUNTIME=.runtime-s3-f9eb28d DEERFLOW_REV=f9eb28dd961fd91c006f0fa269e6cb0d63c55195 sh setup.sh
+DEERFLOW_RUNTIME=.runtime-s3-f9eb28d PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
+  .venv/bin/python -I -m pytest -q -rs test_cloud.py -k native_cloud
+```
+
+Expect `1 passed`. `1 skipped` means that the runtime was not set or has no `/api/lifecycle`. The absolute path of a DeerFlow checkout works too. It is only read, but then its uncommitted changes are tested as well.
+
+The Bot sleeps twice, loses its claim and volume, gets a message that waits, is restored with `cloud_recovery.py restore` and answers that message on the next epoch. The first Gateway would extract memory only 300 seconds after the turn. Its memory is empty before the drain and holds the fact right after it, before the upload and `SIGTERM`, and the fact is there again after the restore.
+
+| Real | Simulated |
+| --- | --- |
+| The host, its ledger, the consumer processes, sign-in, admission and the drain of the Gateway | The model, a fixed program that makes real tool calls |
+| The Gateway process with its launcher and boot guard, and its exit code after `SIGTERM` | The Kubernetes API with its scheduler, kubelet and attach controller. Each Pod is a local process, without the image, its user or its limits |
+| The maintenance program, the publisher process and the restore command | S3, by Moto behind a loopback port. `kubectl port-forward`, by the port of the process itself |
+| The Kubernetes and S3 client libraries | The volume, a local directory. The loss, which deletes the directory, the claim and the volume object |
+
+The test changes the unit config in two ways: memory tokens are counted without the download that `tiktoken` needs, and the first Gateway uses passive memory. The proxy settings of each Gateway point to a closed port, so HTTP clients that honor them cannot reach another machine.

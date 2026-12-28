@@ -44,6 +44,20 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_cloud.py
 - **Acceptance script:** a rehearsal against the same fixtures passes all six steps. Unmarked, used or unconfirmed targets are refused.
 
 **Not shown:** nothing here ran against a real cluster, scheduler, kubelet, CSI driver, node failure or provider bucket. The fixture returns the answers that this code expects from Kubernetes, so these tests check the decisions of the host, not the behavior of a cluster. The [acceptance run](CLOUD.md#acceptance-run) is still open, and it does not break a node either.
+
+### Native Gateway through idle snapshot, loss and restore (2026-12-28, offline, opt-in)
+
+DeerFlow `f9eb28dd961fd91c006f0fa269e6cb0d63c55195`, commands in [SNAPSHOTS.md](SNAPSHOTS.md#native-gateway-in-the-cloud-path). 1 passed in 27 seconds, from the `setup.sh` snapshot and from a checkout of that revision. Both runs were in a macOS sandbox that denied every connection except loopback and every write to the checkout.
+
+- **Drain:** all three idle stops ended with `drained`. After each, the Gateway reported that it accepts no work and answered a late admission with 503. On the first stop the memory was empty before the drain and held the extracted fact after it, before any upload and before `SIGTERM`.
+- **Snapshot:** every epoch was stored through a maintenance Pod after the Gateway had really exited with 0 or 143.
+- **Loss and restore:** with the claim, the volume object and the directory gone, the next message blocked the Bot without using an epoch. The restore of epoch 2 registered a new volume, and epoch 3 answered that message from the restored memory and file.
+- **Delivery:** the three events, sent again after the restore, kept their numbers and receipts. The native database held exactly their three successful Runs, each on attempt 1.
+
+Negative controls, not in the repository: a drain that only claims `drained`, a Gateway ended with `SIGKILL` and a second admission of the restored turn each made the test fail.
+
+**Not shown:** a real cluster, CSI driver, image, port-forward or provider bucket, as above. The host was closed in an orderly way before the restore, and the volume was lost while the Bot slept. The default DeerFlow revision still has no drain API, so there the idle snapshot of a `kubernetes` unit is skipped as before.
+
 2026-12-15, Apple M4 Pro, Darwin 27 arm64, Python 3.12.16 host, Docker Engine 28.3.0 linux/arm64. Unmodified DeerFlow `41e7a836c246981df7ebd7d0ee2cc9156f782ae9`, `deerflow-extension-api` 0.2.14. Commands and layout in [README](README.md). Local synthetic input only.
 
 **Result:** A–D and K0–K3 pass on both backends. One key suffices for a **consumer** crash. After **Gateway** SIGKILL, reusing that key returned the orphan as an error: the old pump stalled, not silently ACKed. A new persisted attempt only for a proven orphan recovered all six interrupted turns; both already-successful turns reused their original Run. One local reply each, not exactly-once tool execution. The host can drain its managed queue, **not all native writers**. The negative control below admitted a second Run during host drain. **Graceful SIGTERM can also lose a successful native Run's queued extraction** during another extraction's flush. No successful `memory_add` disappeared.
