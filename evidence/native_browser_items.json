@@ -1,0 +1,294 @@
+{
+  "note": "Excerpt of one run of all three variants. `enabled` fails only for the late Classic calls listed in its violations. See BROWSER.md.",
+  "verdict": {
+    "disabled": true,
+    "enabled": false,
+    "items_and_bot_switching": true,
+    "crossed_build_is_caught": true,
+    "classic_same_when_disabled_and_enabled": false,
+    "classic_returns_from_bots_as_from_chats": false
+  },
+  "frontend_revision": "aa03b842e6a4dd3c3ed2cfd0f6097cebc25d1dec",
+  "host_revision": "d4e1363f7f96f7f5d8a58065c9527b1455b34093",
+  "unit_revision": "86e0427604daef8e6b55294729a285aa522bf201",
+  "drill": {
+    "native_browser.py": "1a7d33104b386a822f5c44001bdac424e03fa8e3c963b898b75225f3cb1ae0ac",
+    "native_browser.mjs": "c813f2a38491453e55d22787bcf01a98b509abbfe6ab1e5215ee5e423589d1f6",
+    "native_browser_items.mjs": "c6b8d5e81002f101f56de1d9ded169a8fdb65ba1e1d5cb977c2a7a3790462653",
+    "native_browser_audit.mjs": "aa8e0e1542493569b2f82b2cbc2f286fb1ee53a579f35429c791e9932cb86fc2",
+    "native_browser_observe.mjs": "be84fc74f627037d9538b3e767f71f38d9bb2410748cc358eae0b2cd204dcebb",
+    "native_browser_host.py": "53d70d4ce9895f1796948cb764308bb81d53c27473eff4617f4a6ea7013795ba",
+    "native_browser_model.py": "e9a87d48e7c65925e22f75cfb2f198176570fdb7fe07a7dedddb5b639ac1d519"
+  },
+  "classic_difference": [],
+  "disabled": {
+    "violations": [],
+    "server_problems": []
+  },
+  "crossed": {
+    "rules": [
+      "cache-foreign-data",
+      "cache-key-shared"
+    ]
+  },
+  "enabled": {
+    "browser": "151.0.7922.34",
+    "violations": [
+      {
+        "rule": "classic-thread-call-from-bot-view",
+        "view": "Alder",
+        "method": "POST",
+        "url": "http://localhost:50734/api/langgraph/threads/<chat>/history",
+        "body": "{\"limit\":1}",
+        "since_switch": 18,
+        "step": "away-bot"
+      },
+      {
+        "rule": "classic-thread-call-from-bot-view",
+        "view": "Alder",
+        "method": "POST",
+        "url": "http://localhost:50734/api/langgraph/threads/search",
+        "body": "{\"metadata\":{\"deerflow_sidecar\":true,\"parent_thread_id\":\"<chat>\"},\"limit\":1,\"offset\":0,\"sort_by\":\"updated_at\",\"sort_order\":\"desc\"}",
+        "since_switch": 33,
+        "step": "away-bot"
+      }
+    ],
+    "server_problems": [],
+    "negative_control": {
+      "rules": [
+        "bot-call-from-other-view",
+        "bot-data-to-classic",
+        "cache-foreign-data",
+        "cache-key-shared",
+        "foreign-text-on-screen",
+        "item-call-without-click",
+        "storage-bot-data"
+      ],
+      "missed": [],
+      "classic_probe": "/api/threads/bot-<bot Alder>/state"
+    },
+    "phases": {
+      "return_without_bots": [
+        {
+          "crossings": 1,
+          "reply_shown": true,
+          "milliseconds": 204,
+          "still_working": false
+        },
+        {
+          "crossings": 2,
+          "reply_shown": true,
+          "milliseconds": 203,
+          "still_working": false
+        },
+        {
+          "crossings": 8,
+          "reply_shown": false,
+          "milliseconds": 10002,
+          "still_working": true,
+          "shown_after_reload": true
+        }
+      ],
+      "return_after_plain_switching": {
+        "reply_shown": false,
+        "milliseconds": 10003,
+        "still_working": true,
+        "shown_after_reload": true
+      },
+      "items": {
+        "first_load": {
+          "Alder": {
+            "opened": {
+              "phase": "stopped",
+              "started": false,
+              "item_calls": 0
+            },
+            "loaded": {
+              "phase": "idle",
+              "started": true,
+              "attempts": 1
+            }
+          },
+          "Birch": {
+            "opened": {
+              "phase": "stopped",
+              "started": false,
+              "item_calls": 0
+            },
+            "loaded": {
+              "phase": "idle",
+              "started": true,
+              "attempts": 1
+            }
+          }
+        },
+        "stale_move": {
+          "revision_sent": 1,
+          "revision_stored": 2,
+          "status": 409,
+          "error": "refused",
+          "outcome": "unchanged",
+          "message": "stale revision: the Item is at 2"
+        },
+        "shown_after_page_reload": [
+          [
+            "alder-item",
+            "needs_you",
+            2
+          ],
+          [
+            "alder-contested",
+            "in_progress",
+            3
+          ]
+        ],
+        "switch_during_load": {
+          "phase_of_the_other_bot": "busy",
+          "request": "net::ERR_ABORTED"
+        },
+        "finished": true
+      },
+      "return_via_bot": [
+        {
+          "crossings": 1,
+          "reply_shown": true,
+          "milliseconds": 104,
+          "still_working": false
+        },
+        {
+          "crossings": 2,
+          "reply_shown": true,
+          "milliseconds": 106,
+          "still_working": false
+        },
+        {
+          "crossings": 8,
+          "reply_shown": true,
+          "milliseconds": 55,
+          "still_working": true
+        }
+      ],
+      "held_before_switching": {
+        "classic": true,
+        "bots": true
+      },
+      "same_query_client": true,
+      "held_after_switching": {
+        "classic": true,
+        "bots": true
+      },
+      "return_from_bots": {
+        "reply_shown": false,
+        "milliseconds": 10003,
+        "still_working": true,
+        "shown_after_reload": true
+      }
+    },
+    "counts": {
+      "requests": 3324,
+      "classic_api": 1743,
+      "bot_host": 166,
+      "bot_host_paths": {
+        "POST /bots": 42,
+        "POST /options": 2,
+        "POST /create": 2,
+        "POST /history": 83,
+        "POST /items": 8,
+        "POST /item": 6,
+        "POST /send": 5,
+        "POST /stream": 18
+      },
+      "observed_calls_api": 1805,
+      "observed_calls_bot_host": 166,
+      "observed_but_not_in_network": [],
+      "in_network_but_not_observed": 0,
+      "aborted_before_send": 62,
+      "shell_feed_with_thread_cursor_from_other_views": 3,
+      "classic_calls_after_leaving": [
+        {
+          "view": "Alder",
+          "path": "/api/langgraph/threads/<chat>/history",
+          "since_switch": 18
+        },
+        {
+          "view": "Alder",
+          "path": "/api/langgraph/threads/search",
+          "since_switch": 33
+        }
+      ],
+      "cache_writes": 734,
+      "cache_keys": 55,
+      "storage_writes": 267,
+      "screens": 286,
+      "documents": 16,
+      "violations": 2
+    },
+    "bots": {
+      "Alder": {
+        "mail": [
+          [
+            1,
+            "alder-first",
+            "<run>",
+            "Alder: alder-first"
+          ],
+          [
+            2,
+            "hold-alder-items",
+            "<run>",
+            "Alder: hold-alder-items"
+          ],
+          [
+            3,
+            "hold-alder-rapid",
+            "<run>",
+            "Alder: hold-alder-rapid"
+          ]
+        ],
+        "items": [
+          [
+            "<id of alder-item>",
+            "alder-item",
+            "needs_you",
+            "alder-question",
+            2
+          ],
+          [
+            "<id of alder-contested>",
+            "alder-contested",
+            "in_progress",
+            null,
+            3
+          ]
+        ],
+        "log_mentions_other_bot": 0
+      },
+      "Birch": {
+        "mail": [
+          [
+            1,
+            "birch-first",
+            "<run>",
+            "Birch: birch-first"
+          ],
+          [
+            2,
+            "hold-birch-rapid",
+            "<run>",
+            "Birch: hold-birch-rapid"
+          ]
+        ],
+        "items": [
+          [
+            "<id of birch-item>",
+            "birch-item",
+            "planned",
+            null,
+            1
+          ]
+        ],
+        "log_mentions_other_bot": 0
+      }
+    }
+  }
+}

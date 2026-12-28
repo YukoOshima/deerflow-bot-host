@@ -90,6 +90,8 @@ bot cancel-cron heron morning
 bot wait heron deploy RULE 'Continue the release'  # once, at the next event of this webhook rule or after 7 days
 bot waits heron           # every pending wait with its deadline
 bot cancel-wait heron deploy
+bot item heron create release-1 'Ship 1.4'  # a durable work record; release-1 is a request key that you choose
+bot items heron           # every open Item and the last closed ones; wakes a stopped unit
 bot delete heron          # irreversible; repeat until status no longer lists it
 ```
 
@@ -152,7 +154,89 @@ Continue the release
 - **Webhook rule.** The rule must belong to this Bot. After `webhook unbind` its events are refused, so the wait ends at its deadline.
 - **Downtime and owner.** A deadline that passes while the Host is down is handled at the next start. As with every message, an owner who is not verified holds the queue. A webhook event is not accepted during that time, so it ends no wait.
 
-**Scope.** This is an operator rule of the Edge, for the one-shot Wait clause of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332). It lives in `control.db` and needs no running unit. Only the operator CLI can add, list or cancel one; the desk, the IM bridge and the webhook sender cannot. The Bot cannot create a wait in its own turn, suspend a Run or resume one: the message starts a new turn in the same thread. Waits as runtime Items need support inside DeerFlow and are not part of this.
+**Scope.** This is an operator rule of the Edge, for the one-shot Wait clause of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332). It lives in `control.db` and needs no running unit. Only the operator CLI can add, list or cancel one; the desk, the IM bridge and the webhook sender cannot. The Bot cannot create a wait in its own turn, suspend a Run or resume one: the message starts a new turn in the same thread. A wait has no link to an [Item](#items) in state `waiting`.
+
+### Items
+
+A unit keeps Items, its durable work records, in its own `db/deerflow.db`. This is the first slice of "Items / `needs-you`" from [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332), sections 1 and 5. The host has no copy: in `control.db` only the message of a [Worker receipt](WEBHOOK.md#worker-receipts) names an Item.
+
+The operator uses them through the host:
+
+```sh
+bot item heron create release-1 'Ship 1.4'               # prints the Item with its id, at revision 1
+bot item heron move ask-1 <id> 1 needs_you 'Ship now?'   # key, id, current revision, new state, prompt
+bot items heron                                          # the question is in `prompt`
+bot item heron move answer-1 <id> 2 in_progress
+```
+
+You choose the request key, here `release-1`, `ask-1` and `answer-1`. Use a new key for each change, and the same key only to repeat a command. Every answer is JSON. A command that failed prints `error` and exits with 1; a refusal by the unit also has the `status` of the table below, for example 409 for a stale revision.
+
+- **Wake.** A command wakes a stopped unit through the same steps as a message: owner check, boot generation and SQLite check. It creates no message, sequence number or Run. The unit then stays awake for the idle time, stops as usual and gets its opt-in snapshot. A listing boots the unit too, because the host has no copy to read.
+- **Order.** One thread per Bot starts the unit, runs the turns, answers Item commands and stops the unit, so an ordinary stop never overlaps a command. A command waits for the turn that runs, and goes before the next message. A revoked owner, `delete` or the end of the host's grace period can still end a command that was sent.
+- **Limits.** Up to 8 commands wait per Bot. After 180 seconds, for example behind a long turn, a waiting command is withdrawn and changes nothing. The unit gets at most 30 seconds and 256 KiB for its answer, and one that is still sending then is killed. Other Bots go on meanwhile.
+- **Lost answers.** `nothing was sent` means that this command changed nothing. `The outcome is unknown` means that the change may be stored: repeat the same command with the same key. The host does not repeat it for you, and it keeps no waiting command across a restart.
+- **Snapshots.** A command does not interrupt a snapshot at an idle stop, as a message does. It waits, and can reach the 180 seconds behind a large one.
+- **Failed wakes.** If the unit does not start, the command reports the reason and the Bot goes back to sleep, so it still accepts messages. If the stop after that is not confirmed either, the Bot is `blocked` until `bot confirm-stop`.
+- **Owner mode.** The owner is verified before every command, also for a unit that is awake. A refusal has `denied`.
+
+Behind these commands are two routes of the `bot-unit` extension. Like `/admit`, they need the unit's login and the `x-boot` value of the running boot. The host gives neither to the desk, the workspace or an IM bridge. The desk has its own [Item API](#item-api-of-the-desk).
+
+| Request | Effect |
+| --- | --- |
+| `GET /api/bot-unit/items` | One consistent snapshot: every open Item, oldest first, then the 20 that closed last |
+| `POST /api/bot-unit/items` with `{"key", "action": "create", "title"}` | A new Item in state `planned`, revision 1 |
+| `POST /api/bot-unit/items` with `{"key", "action": "move", "id", "revision", "state"}` | The Item in the new state, with the next revision. `needs_you` also takes the required `prompt`, the question to the owner. |
+
+The RFC names the six states. The transitions and limits are choices of this repository:
+
+| From | To |
+| --- | --- |
+| `planned` | `in_progress`, `waiting`, `needs_you`, `canceled` |
+| `in_progress` | `waiting`, `needs_you`, `done`, `canceled` |
+| `waiting` | `in_progress`, `needs_you`, `canceled` |
+| `needs_you` | `in_progress`, `waiting`, `canceled` |
+| `done`, `canceled` | nothing |
+
+- **Limits.** A title has at most 200 characters and a prompt 500. A Bot has at most 100 open Items, and at most 3 of them in `needs_you`. Leaving `needs_you` removes the prompt from the Item; the record of the request keeps its text.
+- **Retries.** `key` names one request, for creates and moves together. The same key with the same request returns the first result, even after later moves, a restart or a restored snapshot. The same key with another request gets 409. A refused request does not use up its key.
+- **Refusals.** 422 is a malformed request and 404 an unknown Item. 409 is a stale `revision`, a transition outside the table or a full limit. 503 is a connection without WAL and `synchronous=FULL`. None of them changes anything.
+- **Durability.** Each change runs in one `BEGIN IMMEDIATE` transaction on the application engine, whose level the host checks at every boot. The transaction reads both levels back from its own connection before it writes.
+- **Snapshots and delete.** Items are tables in `deerflow.db`, so snapshots, restores and `delete` include them.
+
+#### Item API of the desk
+
+A workspace panel for the owner can use two routes of the desk. They take the same path prefix, session, `Origin`, `X-CSRF-Token` and content type as the other desk routes: `/<account>/items` in [owner mode](OWNER.md), and `/items` in local mode, which has no login. They are `POST` only and run the same commands as the operator CLI, through the same queue of the Bot.
+
+| Request body | Answer with 200 |
+| --- | --- |
+| `/items` with `{"bot", "route", "config_version"}` | `{"items": [Item, …]}`, in the order of the listing above |
+| `/item` with `{"bot", "route", "config_version", "action": "create", "key", "title"}` | `{"item": Item}` |
+| `/item` with `{"bot", "route", "config_version", "action": "move", "key", "id", "revision", "state"}`, and `prompt` for `needs_you` only | `{"item": Item}` |
+
+An Item has exactly `id`, `title`, `state`, `prompt` (text or `null`), `revision`, `created_at` and `updated_at` (seconds since 1970). `revision` is a JSON number and every other request field is a string. Other fields are refused. Take `bot`, `route` and `config_version` from the same row of `/bots`. The version also identifies the registration, so a page that was opened before a delete cannot reach a Bot registered again under the same name and route.
+
+Once the login check has passed and the body is a JSON object of at most 8 KiB, every failure of these two routes has the JSON body `{"error": code, "outcome": "unchanged" | "unknown"}`:
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| 400 | `invalid` | Wrong fields or types |
+| 401, 403, 503 | `session` | The session ended, belongs to another account, or could not be verified while the request was in progress |
+| 403 | `owner` | The owner's token was not verified |
+| 404, 409, 422 | `refused` | The unit refused the change, for example a stale `revision` with 409. `message` has its reason as plain text. |
+| 409 | `unknown_bot` | No such live Bot for this account and route, or it was deleted during the request |
+| 412 | `stale_selection` | The profile or the registration changed. Read `/bots` again. |
+| 503 | `unavailable` | The Bot was busy for 20 seconds, 8 requests already wait, the unit did not start or has no usable Item route, or the host is down |
+| 504 | `no_answer` | No usable answer came back |
+
+- **Outcome.** `unchanged` means that this request changed nothing. `unknown` means that the change may be stored: repeat the same body with the same `key`. The first result then comes back, and nothing happens twice. Treat a cut connection, and a 5xx without this JSON body, as `unknown` too. A 4xx without it was refused before the host saw it. If such a repeat gets 412, the page cannot tell a changed profile from another Bot of the same name: read `/bots`, list the Items and let the owner decide.
+- **Stale revision.** The desk never retries a move with a newer revision. After a 409, list the Items and let the owner decide.
+- **Checks.** The host checks the owner's token, the browser session and the registration when a request arrives, before it wakes a unit, right before it sends the request, and before it gives the answer away. An answer that fails the last check is dropped, so a change that was stored then reports `unknown`.
+- **Wake.** Both routes wake a stopped Bot, listing included. Call them when the owner opens the panel or acts, and never on a timer. `/bots` and `/history` stay safe to poll and wake nothing.
+- **Time.** A request that was not sent within 20 seconds is withdrawn, while the CLI waits 180. A wake that already started goes on, so a repeat soon after finds the Bot awake. The Next.js rewrite cuts a request after 30 seconds by default, which a slow unit can still exceed. The request then goes on in the host, and its outcome is unknown to the browser.
+
+**Not in this slice.** There is no desk page or model tool: the operator CLI and the Item API of the desk can list, create or move an Item. Nothing sends a prompt to the owner, and an answer in the chat does not move the Item. `waiting` sets no alarm or wait. Nothing here starts a Worker. A program that did the work of an Item can send a [Worker receipt](WEBHOOK.md#worker-receipts), which tells the Bot how it ended and does not move the Item. Request records and closed Items stay until the Bot is deleted. Rebuild cloud images to get the routes; an older image answers every Item command with 404 `Not Found`. The commands were tested with `process` units only, not with Docker, cells or Kubernetes.
+
+Run `.venv/bin/python -m pytest -q test_items.py test_object_store.py` for the offline tests of the unit. They start real units on loopback with the fixture model, and one test runs the commands above against a host. The tests of the waiting, waking and stopping are in `test_host.py`, `test_owner.py` and `test_idle_snapshot.py`. The tests of the Item API are in `test_desk.py`; one of them uses a real unit in both modes.
 
 ## Local Bot desk
 
@@ -224,7 +308,7 @@ For a blocked turn inspect `bot status` and `bot receipt <bot> <seq>`. Only `edi
 
 Messages from Telegram and Feishu private chats arrive through the separate bridge in [IM.md](IM.md) and join the same order. Their place is set when the Host accepts them, not when the bridge stores them in its own ledger. A Web message that the Host accepts while an earlier IM message still waits in the bridge therefore runs first.
 
-[Signed webhooks](WEBHOOK.md) let a trusted local sender queue an event in that same order. The adapter is off by default, listens only on loopback and returns HTTP 202 only after the Host commits the message. Retry with the same rule, event ID and text if the answer is lost.
+[Signed webhooks](WEBHOOK.md) let a trusted local sender queue an event in that same order. The adapter is off by default, listens only on loopback and returns HTTP 202 only after the Host commits the message. Retry with the same rule, event ID and text if the answer is lost. The same adapter takes [Worker receipts](WEBHOOK.md#worker-receipts), one for each Item.
 
 `web.py` needs Chromium and Playwright from `setup-browser.sh`. Alternatively set `DEERFLOW_FRONTEND` to an existing DeerFlow frontend directory with Playwright and its Chromium installed. The drill serves a temporary loopback page for one route. Chromium queues a beacon and immediately closes the tab. The drill checks both messages are durable before it restarts the host, retries the Web event and checks dispatch order against the previous acknowledgement. The local HTTP fixture is only active during the drill.
 
@@ -280,6 +364,7 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 | `idle_snapshot.py`, `test_idle_snapshot.py` | [Opt-in snapshot at every idle stop](SNAPSHOTS.md#snapshot-at-every-idle-stop) of a `process` or `kubernetes` unit, and its offline tests; those for Kubernetes are in `test_cloud.py`. |
 | `runtime.py`, `unit/launch.py` | `BotSandboxRuntime` with `provision`, `attach_volume`, `resume`, `pause`, `destroy`, `status`; process and Docker backends. One-use boot permit, host attachment lock and inherited writer lock before `exec` of single-worker Uvicorn. |
 | `unit/config.yaml`, `unit/extensions.json`, `unit/bot.py` | Required extension router, trusted lead middleware for persona, deterministic LangChain provider for event rules. Native tool-mode DeerMem plus read/write tools, optional catalog models, skills and approved read-only MCP tools. |
+| `unit/items.py`, `test_items.py` | [Items](#items): schema, transitions, limits and request keys in the unit database, and tests against a file and two real units. |
 | `demo.py`, `crash.py`, `test_control.py` | A–D, Gateway SIGKILL/replay matrix and offline controller tests including attempt exhaustion. |
 | `probe.py`, `passive.py`, `fixtures.py`, `unit/fixture.py` | Admission probes, gated model and passive extraction fixture. |
 | `shutdown.py`, `unit/shutdown_model.py` | Native graceful stop and reboot matrix, including overlapping extractions. Each case uses a private plugin copy under `.state-shutdown-*`. |

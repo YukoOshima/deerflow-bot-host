@@ -160,6 +160,13 @@ def rows(path, query):
         return [list(row) for row in database.execute(query)]
 
 
+def unit_items(path):
+    """The Items in the database of one unit. A unit that never got a change has no table."""
+    if not rows(path, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_unit_items'"):
+        return []
+    return rows(path, 'SELECT id, title, state, prompt, revision FROM bot_unit_items ORDER BY created_at, id')
+
+
 def access(path, marker):
     return [line for line in path.read_text(errors='replace').splitlines() if marker in line and 'HTTP/1.1"' in line]
 
@@ -178,11 +185,12 @@ def server_side(root, result):
         others = [other['bot'] for other in result['bots'].values() if other is not bot]
         log = unit.with_suffix('.log').read_text(errors='replace')
         report['bots'][name] = {'mail': mail, 'runs': rows(unit / 'db/deerflow.db', runs),
+                                'items': unit_items(unit / 'db/deerflow.db'),
                                 'log_mentions_other_bot': sum(other in log for other in others)}
     return report
 
 
-def check_server(report, result):
+def check_server(report, result, variant):
     """Compare durable state with what the browser submitted. Returns the differences."""
     problems = []
     bots = result.get('bots', {})
@@ -197,17 +205,22 @@ def check_server(report, result):
     if report['classic_log_mentions_bot']:
         problems.append({'rule': 'classic-served-bot-path', 'found': report['classic_log_mentions_bot']})
     counts = result['counts']
-    sent = counts['observed_calls_api'] + counts['observed_calls_bot_host'] - counts['aborted_before_send']
-    if sent != counts['classic_api'] + counts['bot_host']:
-        problems.append({'rule': 'observer-missed-requests', 'observed': sent, 'network': counts['classic_api'] + counts['bot_host']})
+    if counts['in_network_but_not_observed']:
+        problems.append({'rule': 'observer-missed-requests', 'missed': counts['in_network_but_not_observed']})
+    if counts['observed_but_not_in_network']:
+        problems.append({'rule': 'network-missed-requests', 'missed': counts['observed_but_not_in_network']})
+    phases = result['phases']
     if bots:
         streams = result['counts']['bot_host_paths'].get('POST /stream', 0)
-        phases = result['phases']
         held = [held for moment in ('held_before_switching', 'held_after_switching') for held in phases[moment].values()]
         if len(bots) != 2 or streams < 4 or not phases['same_query_client'] or not all(held):
             problems.append({'rule': 'scenario-not-exercised', 'streams': streams, 'phases': phases})
+    if variant == 'enabled' and not (bots and phases.get('items', {}).get('finished') and all(bot.get('items') for bot in bots.values())):
+        problems.append({'rule': 'items-not-exercised', 'phases': phases.get('items')})
     for name, bot in bots.items():
         found = report['bots'][name]
+        if found['items'] != bot.get('items', []):
+            problems.append({'rule': 'bot-items', 'bot': name, 'found': found['items'], 'expected': bot.get('items', [])})
         if [text for _, text, _, _ in found['mail']] != bot['sent']:
             problems.append({'rule': 'bot-mail', 'bot': name, 'found': found['mail'], 'expected': bot['sent']})
         if [reply for _, _, _, reply in found['mail']] != [f'{name}: {text}' for text in bot['sent']]:
@@ -254,13 +267,13 @@ def run(work, variant, rounds, headed):
             ready(host, (state / 'control.sock').exists)
             desk = spawn(stack, 'desk', [python, '-u', 'desk.py', '--root', str(state), '--port', str(ports['desk']),
                                          '--workspace-origin', origin], root, cwd=work / 'host', env=clean_env(HOME=str(root)))
-            job.update(desk=f"http://127.0.0.1:{ports['desk']}", units=str(state / 'units'))
+            job.update(desk=f"http://127.0.0.1:{ports['desk']}", units=str(state / 'units'), control=str(state / 'control.sock'))
             ready(desk, lambda: answers(job['desk'] + '/'))
         web = spawn(stack, 'next', next_command('start', '-H', '127.0.0.1', '-p', str(ports['frontend'])), root, cwd=tree, env=clean_env(
             HOME=str(root), SKIP_ENV_VALIDATION='1', DEER_FLOW_AUTH_DISABLED='1', DEER_FLOW_TRUSTED_ORIGINS=origin,
             BETTER_AUTH_SECRET=secrets.token_hex(32), DEER_FLOW_INTERNAL_GATEWAY_BASE_URL=gateway))
         ready(web, lambda: answers(f"http://127.0.0.1:{ports['frontend']}/workspace/chats/new"))
-        browser = subprocess.run(['node', HERE / 'native_browser.mjs'], input=json.dumps(job), text=True, timeout=300, check=False,
+        browser = subprocess.run(['node', HERE / 'native_browser.mjs'], input=json.dumps(job), text=True, timeout=480, check=False,
                                  env={**clean_env(), 'HOME': os.environ['HOME']})
     output = root / 'browser.json'
     if not output.exists():
@@ -269,7 +282,7 @@ def run(work, variant, rounds, headed):
     report = {'variant': variant, **facts, 'browser_exit': browser.returncode, **result}
     if not result.get('error'):
         report['server'] = server_side(root, result)
-        report['server_problems'] = check_server(report['server'], result)
+        report['server_problems'] = check_server(report['server'], result, variant)
     if variant != 'disabled':
         report['host_files'] = {'committed_revision': facts['host_revision'], 'own': list(OWN)}
     return report
@@ -277,6 +290,14 @@ def run(work, variant, rounds, headed):
 
 def passed(report):
     return not report['browser_exit'] and not report.get('error') and not report['violations'] and not report['server_problems']
+
+
+def items_passed(report):
+    """The Items steps and the Bot switching alone. Late Classic calls for its own Thread fail `enabled`, not this. See BROWSER.md."""
+    if report['browser_exit'] or report.get('error'):
+        return False
+    violations = [item for item in report['violations'] if item['rule'] != 'classic-thread-call-from-bot-view']
+    return bool(report['phases'].get('items', {}).get('finished')) and not violations and not report['server_problems']
 
 
 def crossing_detected(report):
@@ -306,7 +327,7 @@ def main():
     parser.add_argument('action', choices=('prepare', 'run'))
     parser.add_argument('--work', type=Path, default=Path('/tmp/native-browser'))
     parser.add_argument('--source', type=Path, default=os.environ.get('DEERFLOW_SRC'))
-    parser.add_argument('--revision', default='7961d4ac8')
+    parser.add_argument('--revision', default='aa03b842e')
     parser.add_argument('--rounds', type=int, default=6)
     parser.add_argument('--headed', action='store_true')
     parser.add_argument('--only', choices=VARIANTS)
@@ -322,6 +343,8 @@ def main():
     with ThreadPoolExecutor() as pool:
         reports = dict(zip(chosen, pool.map(lambda variant: run(work, variant, args.rounds, args.headed), chosen), strict=True))
     verdict = {name: passed(report) for name, report in reports.items() if name != 'crossed'}
+    if 'enabled' in reports:
+        verdict['items_and_bot_switching'] = items_passed(reports['enabled'])
     if 'crossed' in reports:
         verdict['crossed_build_is_caught'] = crossing_detected(reports['crossed'])
     if {'disabled', 'enabled'} <= reports.keys():

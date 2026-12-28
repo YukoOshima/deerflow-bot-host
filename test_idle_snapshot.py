@@ -370,6 +370,20 @@ def test_mail_ends_a_publication_and_is_answered_first(service, bridge, method, 
     assert service.pumps['heron'].runtime.boots == 2 and service.pumps['heron'].is_alive()
 
 
+def test_an_item_request_waits_for_a_publication_and_its_own_epoch_is_stored_next(service, bridge, monkeypatch):
+    monkeypatch.setattr(Unit, 'items', lambda unit, change=None: [unit.boots])
+    arrived, release = bridge.hold()
+    send(service, 1)
+    assert arrived.wait(15)
+    future = service.pumps['heron'].ask_items()
+    time.sleep(.5)
+    assert not future.done() and snapshot(service) == {'state': 'publishing', 'epoch': None}
+    release.set()
+    assert future.result(15) == [2]
+    settled(service, 'stored', 2)
+    assert service.store.catalog()[0]['tail'] == 1 and service.pumps['heron'].is_alive()
+
+
 def test_an_alarm_that_comes_due_ends_a_publication(service, bridge):
     arrived, release = bridge.hold()
     send(service, 1)

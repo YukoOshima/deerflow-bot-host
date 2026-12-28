@@ -755,6 +755,240 @@ def test_a_malformed_policy_of_one_running_bot_does_not_end_the_server_loop(slow
     assert service.pumps == pumps and all(worker.is_alive() for worker in pumps.values())
 
 
+class ItemRoute:
+    """The Item route of every FakeUnit. It records what reaches a unit or stops it, and can hold or fail a request."""
+
+    def __init__(self):
+        self.seen, self.failure = [], None
+        self.entered, self.release = threading.Event(), threading.Event()
+        self.release.set()
+
+    def items(self, unit, change=None):
+        self.seen.append((unit.root.name, change))
+        self.entered.set()
+        assert self.release.wait(20)
+        if self.failure:
+            raise self.failure
+        return [] if change is None else {'id': 'one', **change}
+
+
+@pytest.fixture
+def visited(slow, monkeypatch):
+    """The served host of `slow`, whose units have an Item route. `visited.later` sends a command in its own thread."""
+    route, pause = ItemRoute(), FakeUnit.pause
+    monkeypatch.setattr(FakeUnit, 'items', lambda unit, change=None: route.items(unit, change), raising=False)
+    monkeypatch.setattr(FakeUnit, 'pause', lambda unit: (route.seen.append((unit.root.name, 'pause')), pause(unit)))
+    with ThreadPoolExecutor() as pool:
+        try:
+            yield SimpleNamespace(service=slow.service, request=slow.request, route=route, worker=slow.service.pumps['heron'],
+                                  later=lambda *command: pool.submit(slow.request, *command))
+        finally:
+            route.release.set()
+
+
+def changes(visited):
+    return [(bot, change) for bot, change in visited.route.seen if change != 'pause']
+
+
+def test_item_commands_wake_a_sleeping_unit_without_a_message(visited):
+    assert visited.request('items', 'heron') == []
+    assert visited.request('item', 'heron', 'create', 'key-1', 'Ship') == {'id': 'one', 'key': 'key-1', 'action': 'create', 'title': 'Ship'}
+    asked = {'key': 'key-2', 'action': 'move', 'id': 'one', 'revision': 1, 'state': 'needs_you', 'prompt': 'Now?'}
+    for revision in ('1', 1):
+        assert visited.request('item', 'heron', 'move', 'key-2', 'one', revision, 'needs_you', 'Now?') == asked
+    assert 'prompt' not in visited.request('item', 'heron', 'move', 'key-3', 'one', '2', 'waiting')
+    until(lambda: visited.worker.phase == 'stopped', timeout=5)
+    boots, sent = visited.worker.runtime.boots, len(changes(visited))
+    for command in (['items'], ['items', 'heron', 'all'], ['item', 'heron', 'create', 'key-4'], ['item', 'heron', 'delete', 'key-4', 'one'],
+                    ['item', 'heron', 'move', 'key-4', 'one', '-1', 'done'], ['item', 'heron', 'move', 'key-4', 'one', '1', 'done', 'a', 'b']):
+        assert visited.request(*command)['error']
+    for invalid in (True, False, -1, 10**18):
+        assert visited.request('item', 'heron', 'move', 'key-4', 'one', invalid, 'done')['error']
+    assert visited.request('items', 'unknown') == {'error': 'unknown bot'}
+    for command in (['items', 'heron'], ['items', 'heron', 'chat'], ['item', 'heron', 'chat', 'v', 'delete', 'key-4'], ['items', [], 'chat', 'v']):
+        assert visited.request('desk', None, command) == {'failure': 'invalid', 'sent': False}
+    assert visited.request('desk', 'someone', ['items', 'heron', 'chat', 'v']) == {'failure': 'invalid', 'sent': False}
+    row = heron(visited.service)
+    assert (row['tail'], row['imported'], row['ack'], row['error']) == (0, 0, 0, None)
+    assert boots >= 1 and visited.worker.runtime.boots == boots and len(changes(visited)) == sent
+
+
+def test_an_item_request_holds_up_only_its_own_bot_and_no_stop_overlaps_it(visited):
+    visited.route.release.clear()
+    answer = visited.later('items', 'heron')
+    assert visited.route.entered.wait(5)
+    assert visited.request('send', 'chat', '1', 'hi')['seq'] == 1
+    assert visited.request('send', 'other', '1', 'hi')['seq'] == 1
+    until(lambda: visited.request('receipt', 'crane', 1)['reply'] == 'ok', timeout=5)
+    assert {row['bot'] for row in visited.request('status')} == {'heron', 'crane'}
+    assert not answer.done() and visited.service.store.receipt('heron', 1)['reply'] is None
+    assert ('heron', 'pause') not in visited.route.seen
+    visited.route.release.set()
+    assert answer.result(5) == []
+    until(lambda: visited.request('receipt', 'heron', 1)['reply'] == 'ok', timeout=5)
+    until(lambda: ('heron', 'pause') in visited.route.seen, timeout=5)
+
+
+def test_a_late_item_request_is_withdrawn_or_reported_as_unknown(visited, monkeypatch):
+    monkeypatch.setattr(host, 'VISIT_WAIT', .1)
+    monkeypatch.setattr(host, 'VISIT_ANSWER', .1)
+    started, finish, attempt = threading.Event(), threading.Event(), visited.worker.attempt
+
+    def turn(event):
+        started.set()
+        assert finish.wait(20)
+        return attempt(event)
+
+    monkeypatch.setattr(visited.worker, 'attempt', turn)
+    visited.request('send', 'chat', '1', 'hi')
+    assert started.wait(5)
+    for _ in range(host.MAX_VISITS + 1):
+        assert 'phase busy' in (error := visited.request('item', 'heron', 'create', 'key-1', 'Ship')['error']) and 'nothing was sent' in error
+    finish.set()
+    until(lambda: visited.worker.phase == 'stopped', timeout=5)
+    assert changes(visited) == []
+    monkeypatch.setattr(host, 'VISIT_WAIT', 5)
+    visited.route.release.clear()
+    answer = visited.later('item', 'heron', 'create', 'key-1', 'Ship')
+    assert visited.route.entered.wait(5)
+    waiting = [visited.worker.ask_items() for _ in range(host.MAX_VISITS)]
+    assert 'already wait' in visited.request('items', 'heron')['error']
+    assert 'outcome is unknown' in answer.result(10)['error']
+    visited.route.release.set()
+    assert [future.result(5) for future in waiting] == [[]] * host.MAX_VISITS
+
+
+def test_a_failed_item_wake_leaves_the_bot_asleep_and_an_unconfirmed_stop_blocks_it(visited, monkeypatch):
+    unit = visited.worker.runtime
+    monkeypatch.setattr(unit, 'provision', lambda: (_ for _ in ()).throw(RuntimeError('no volume')), raising=False)
+    refused = visited.request('items', 'heron')['error']
+    assert 'did not start: no volume; nothing was sent' in refused
+    row = until(lambda: (row := heron(visited.service))['phase'] == 'stopped' and row, timeout=5)
+    assert visited.worker.is_alive() and row['error'] is None and not visited.worker.provision_refused
+    unit.fail_pause = 2
+    assert 'no volume' in visited.request('items', 'heron')['error']
+    visited.worker.join(5)
+    row = heron(visited.service)
+    assert row['phase'] == 'blocked' and row['stop_token']
+    assert 'stop not confirmed' in visited.request('items', 'heron')['error']
+    monkeypatch.undo()
+    monkeypatch.setattr(FakeUnit, 'items', lambda unit, change=None: ['awake'], raising=False)
+    assert visited.request('confirm-stop', 'heron', row['stop_token']) == {'confirming_stop': 'heron'}
+    assert visited.request('items', 'heron') == ['awake']
+
+
+@pytest.mark.parametrize(('failure', 'boots'), [(httpx.ConnectError('gone'), 2), (httpx.ReadTimeout('slow'), 1), (ValueError('bad body'), 1)])
+def test_only_a_unit_that_cannot_be_reached_is_stopped_after_an_item_request(visited, failure, boots):
+    visited.worker.idle, visited.route.failure = 600, failure
+    error = visited.request('item', 'heron', 'create', 'key-1', 'Ship')['error']
+    assert type(failure).__name__ in error and 'repeat the same command with the same key' in error
+    visited.route.failure = None
+    assert visited.request('item', 'heron', 'create', 'key-1', 'Ship')['key'] == 'key-1'
+    assert visited.worker.runtime.boots == boots and visited.worker.is_alive()
+
+
+def test_a_delete_refuses_the_item_requests_that_were_not_sent(visited):
+    visited.route.release.clear()
+    sent = visited.later('items', 'heron')
+    assert visited.route.entered.wait(5)
+    waiting = visited.later('item', 'heron', 'create', 'key-1', 'Ship')
+    until(lambda: visited.worker.visits, timeout=5)
+    assert visited.request('delete', 'heron') == {'deleting': 'heron'}
+    assert visited.request('items', 'heron') == {'error': 'unknown bot'}
+    visited.route.release.set()
+    assert sent.result(5) == [] and 'nothing was sent' in waiting.result(5)['error']
+    until(lambda: 'heron' not in visited.service.pumps, timeout=5)
+    assert changes(visited) == [('heron', None)]
+    with pytest.raises(RuntimeError, match='nothing was sent'):
+        visited.worker.ask_items()
+
+
+def test_an_item_wake_and_a_profile_update_exclude_each_other(visited, monkeypatch):
+    worker, waking, booted, proceed = visited.worker, threading.Event(), threading.Event(), threading.Event()
+    names, admit_wake = [], worker.admit_wake
+
+    def resume():
+        names.append(worker.runtime.display_name)
+        booted.set()
+        assert proceed.wait(20)
+
+    monkeypatch.setattr(worker.runtime, 'resume', resume, raising=False)
+    monkeypatch.setattr(worker, 'admit_wake', lambda: (admit_wake(), waking.set())[0])
+    policy = {**CATALOG_POLICY, 'model': 'fixture'}
+    with worker.profile:
+        answer = visited.later('items', 'heron')
+        assert waking.wait(5)
+        assert not booted.wait(.2) and worker.phase == 'stopped'
+        worker.runtime.display_name = 'Renamed'
+    assert booted.wait(5) and names == ['Renamed']
+    assert visited.request('update', 'heron', 'chat', 'Late', '', policy) == {'error': 'bot must be stopped'}
+    proceed.set()
+    assert answer.result(5) == []
+
+
+@pytest.mark.parametrize(('status', 'body', 'expected'), [
+    (200, b'[]', []),
+    (409, b'{"detail": "stale revision: the Item is at 3"}', {'error': 'stale revision: the Item is at 3', 'status': 409}),
+    (404, b'{"detail": "Not Found"}', {'error': 'Not Found', 'status': 404}),
+    (200, b'{}', None), (200, b'["\\ud800"]', None), (200, b'[' * 100_000, None), (200, b'["' + b'x' * 300_000 + b'"]', None),
+    (409, b'{"detail": 7}', None), (500, b'{"detail": "text"}', None), (302, b'[]', None)])
+def test_only_a_bounded_well_formed_item_answer_is_passed_on(unit, status, body, expected):
+    class Route(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(status)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Route)
+    threading.Thread(target=server.serve_forever, args=(.02,), daemon=True).start()
+    unit.headers = {}
+    unit.client = httpx.Client(base_url=f'http://127.0.0.1:{server.server_port}', trust_env=False)
+    try:
+        if expected is None:
+            with pytest.raises(ValueError, match='without a usable body|too long'):
+                unit.items()
+        else:
+            assert unit.items() == expected
+        assert unit.child.poll() is None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_trickled_item_answer_ends_the_gateway(unit):
+    class Trickle(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            try:
+                self.wfile.write(b'HTTP/1.1 200 OK\r\nX-Slow: ')
+                while unit.child.poll() is None:
+                    self.wfile.write(b'x')
+                    time.sleep(.05)
+            except OSError:
+                pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Trickle)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    unit.headers = {}
+    unit.client = httpx.Client(base_url=f'http://127.0.0.1:{server.server_port}', trust_env=False)
+    started = time.monotonic()
+    with pytest.raises(httpx.TransportError):
+        unit.items(limit=.5)
+    assert time.monotonic() - started < 5 and unit.child.wait(timeout=5) < 0
+    server.shutdown()
+    server.server_close()
+
+
 def test_a_retry_that_cannot_build_its_worker_changes_nothing_until_the_profile_is_repaired(slow, monkeypatch):
     service, policy = slow.service, {**CATALOG_POLICY, 'model': 'fixture'}
     blocked, crane = service.pumps['heron'], service.pumps['crane']
