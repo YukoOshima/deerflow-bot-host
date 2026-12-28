@@ -17,6 +17,7 @@ from langchain_core.tools import tool
 PERSONA = 'You are Heron, a private notebook bot. Reply only to the originating chat.'
 NOTE = '/mnt/user-data/workspace/note.txt'
 GATE = Path('crash-gate').read_text() if Path('crash-gate').exists() else None
+PRAGMAS = ('journal_mode', 'synchronous')
 
 
 def result_text(message):
@@ -95,10 +96,47 @@ class OfflineModel(BaseChatModel):
 router = APIRouter(prefix='/api/bot-unit')
 
 
-@router.post('/admit')
-async def admit(request: Request, event: dict):
+def this_boot(request):
     if not secrets.compare_digest(request.headers.get('x-boot', ''), os.environ['BOT_SESSION']):
         raise HTTPException(403, 'not this boot')
+
+
+@router.get('/sqlite')
+async def sqlite_levels(request: Request):
+    """Journal mode and synchronous level of the connections that write the unit database.
+
+    Both belong to a connection, so each one is asked itself. A new connection would report its own defaults.
+    Migrations are not listed: their connection is closed before the Gateway is ready.
+    """
+    this_boot(request)
+    from deerflow.persistence import engine
+    from deerflow.persistence.agents import sql
+
+    def level(journal, synchronous):
+        return f"{journal}/{ {1: 'normal', 2: 'full'}.get(synchronous, synchronous) }"
+
+    def sync_engines():
+        found = {}
+        for number, pool in enumerate(sql._engines.values()):
+            with pool.connect() as conn:
+                found[f'sync-{number}'] = level(*(conn.exec_driver_sql('PRAGMA ' + name).scalar() for name in PRAGMAS))
+        return found
+
+    levels = {}
+    async with engine.get_engine().connect() as conn:
+        levels['application'] = level(*[(await conn.exec_driver_sql('PRAGMA ' + name)).scalar() for name in PRAGMAS])
+    for owner in ('checkpointer', 'store'):
+        values = []
+        for name in PRAGMAS:
+            async with getattr(request.app.state, owner).conn.execute('PRAGMA ' + name) as cursor:
+                values.append((await cursor.fetchone())[0])
+        levels[owner] = level(*values)
+    return {**levels, **await asyncio.to_thread(sync_engines)}
+
+
+@router.post('/admit')
+async def admit(request: Request, event: dict):
+    this_boot(request)
     runs = require_agent_runs(request).for_plugin('bot-unit')
     try:
         thread = await runs.create_thread(thread_id=event['thread'])
