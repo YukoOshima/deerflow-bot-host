@@ -18,6 +18,8 @@ MAX_CRONS = 32
 MAX_WAITS = 32
 OPEN_WAIT_SECONDS = 7 * 86400
 MAX_WAIT_SECONDS = 366 * 86400
+OUTCOMES = ('completed', 'failed')
+MAX_RECEIPT_TEXT = 4000
 TOOLS = ('read_file', 'write_file', 'memory_add', 'memory_search', 'external_write', 'bash')
 RESTORES = '''CREATE TABLE IF NOT EXISTS restores(
     bot TEXT PRIMARY KEY, operation TEXT NOT NULL UNIQUE, unit TEXT NOT NULL UNIQUE, epoch INTEGER NOT NULL,
@@ -84,6 +86,28 @@ class StaleProfile(ValueError):
 
 class EventConflict(ValueError):
     """An event ID came back with another text. The stored message stays as it is."""
+
+
+class InvalidReceipt(ValueError):
+    """A Worker receipt that no repeat can make acceptable."""
+
+
+def worker_message(item, outcome, text):
+    """The message of a Worker receipt: one JSON object, in which the text of the Worker stays a string.
+
+    It depends on these three values only, so the same receipt is always the same message.
+    """
+    if not isinstance(item, str) or not re.fullmatch('[0-9a-f]{32}', item):
+        raise InvalidReceipt('item must be the id of an Item')
+    if outcome not in OUTCOMES:
+        raise InvalidReceipt('outcome must be completed or failed')
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_RECEIPT_TEXT or '\0' in text:
+        raise InvalidReceipt(f'text must have 1 to {MAX_RECEIPT_TEXT} characters')
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        raise InvalidReceipt('text is not valid Unicode') from None
+    return json.dumps({'worker_receipt': {'item': item, 'outcome': outcome, 'text': text}}, ensure_ascii=False)
 
 
 @dataclass(frozen=True)
@@ -613,6 +637,16 @@ class Control:
             if source == 'webhook' and seq > row['tail']:
                 self._match_waits(db, bot, event_id.partition(':')[0], seq)
         return {'bot': bot, 'seq': seq}
+
+    def accept_worker_receipt(self, bot, route, registration_id, item, outcome, text):
+        """Queue how the work on an Item ended. An Item has one receipt, whoever sends it, because its ID is the event ID.
+
+        This changes no Item: Items live in the database of the unit, which shares no transaction with this one.
+        """
+        message = worker_message(item, outcome, text)
+        with self.transaction() as db:
+            self._bound(db, bot, route, registration_id)
+            return {'bot': bot, 'seq': self._accept(db, bot, 'worker', item, message)}
 
     def schedule(self, bot, event_id, due, text):
         with self.transaction() as db:

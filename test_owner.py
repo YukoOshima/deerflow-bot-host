@@ -594,6 +594,25 @@ def test_im_contract_binds_one_registration_and_one_live_owner(service, classic)
     assert service.ingress(['im-binding', 'heron', 'chat'])['registration_id'] != address[2]
 
 
+def test_a_worker_receipt_needs_the_live_owner_of_its_own_bot(service, classic):
+    service.execute('register-for', BOB, 'crane', 'other')
+    address = ['heron', 'chat', service.store.registration_id('heron')]
+    receipt = 'c' * 32, 'completed', 'built'
+    classic.disabled.update((ALICE, BOB))
+    for wrong in (['crane', 'other', address[2]], ['heron', 'chat', service.store.registration_id('crane')]):
+        with pytest.raises(ValueError, match='unknown binding'):
+            service.ingress(['worker-receipt', *wrong, *receipt])
+    with pytest.raises(PermissionError, match='owner not verified'):
+        service.ingress(['worker-receipt', *address, *receipt])
+    assert [row['tail'] for row in service.store.catalog()] == [0, 0] and service.pumps['heron'].runtime.boots == 0
+    classic.disabled.clear()
+    assert service.ingress(['worker-receipt', *address, *receipt]) == {'bot': 'heron', 'seq': 1}
+    assert reply(service, 1) == 'ok' and service.store.receipt('heron', 1)['source'] == 'worker'
+    for account in (ALICE, BOB):
+        with pytest.raises(ValueError, match='not a desk command'):
+            service.as_desk(account, ['worker-receipt', *address, *receipt])
+
+
 def test_a_hung_gateway_does_not_stall_other_host_commands(classic, monkeypatch):
     monkeypatch.setattr(owner, 'DEADLINE', 3)
     with tempfile.TemporaryDirectory(dir='/tmp') as state:
