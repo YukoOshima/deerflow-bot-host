@@ -37,9 +37,29 @@ if POLICY is not None:
     for skill in POLICY['skills']:
         text = instructions[skill[6:]] if skill.startswith('skill:') else SKILLS[skill]
         PERSONA += f'\n{skill}: {text}'
+# The native Agent of external conversations. DeerFlow builds a Run of it without any part of DeerMem: no memory tool,
+# no memory in the context, no extraction and no flush before a summary. The Persona below takes its tools away.
+EXTERNAL_AGENT = 'external'
+EXTERNAL_CONFIG = {'name': EXTERNAL_AGENT, 'memory_enabled': False, 'tool_groups': [], 'skills': [], 'mcp_plugins': [], 'allowed_subagents': []}
+EXTERNAL_PERSONA = (f'You are {DISPLAY_NAME}. The people in this chat are not your owner. You have no tools and no memory here, '
+                    'and you cannot act for your owner. Reply only to the originating chat.')
 NOTE = '/mnt/user-data/workspace/note.txt'
 GATE = Path('crash-gate').read_text() if Path('crash-gate').exists() else None
 PRAGMAS = ('journal_mode', 'synchronous')
+
+
+def is_external(runtime):
+    """Whether a Run belongs to an external conversation. The thread and the Agent must agree, or the Run ends here."""
+    thread, agent = runtime.context.get('thread_id'), runtime.context.get('agent_name')
+    if isinstance(thread, str) and thread:
+        external = thread.startswith('ext-')
+        if agent == EXTERNAL_AGENT if external else not agent:
+            return external
+    raise RuntimeError('this Run has no known audience')
+
+
+def has_persona(messages):
+    return any(isinstance(msg, SystemMessage) and (PERSONA in msg.text or EXTERNAL_PERSONA in msg.text) for msg in messages)
 
 
 def result_text(message):
@@ -82,9 +102,15 @@ def selected_tools():
 class Persona(AgentMiddleware):
     tools = selected_tools()
 
+    @staticmethod
+    def _audience(request):
+        """The prompt and the tools of a Run. An external one gets no tool, whatever the policy of the owner allows."""
+        return (EXTERNAL_PERSONA, frozenset()) if is_external(request.runtime) else (PERSONA, ALLOWED)
+
     def _prepare(self, request):
-        blocks = [*request.system_message.content_blocks, {'type': 'text', 'text': PERSONA}]
-        tools = request.tools if ALLOWED is None else [item for item in request.tools if getattr(item, 'name', None) in ALLOWED]
+        persona, allowed = self._audience(request)
+        blocks = [*request.system_message.content_blocks, {'type': 'text', 'text': persona}]
+        tools = request.tools if allowed is None else [item for item in request.tools if getattr(item, 'name', None) in allowed]
         return request.override(system_message=SystemMessage(content=blocks), tools=tools)
 
     def wrap_model_call(self, request, handler):
@@ -95,7 +121,8 @@ class Persona(AgentMiddleware):
 
     def _denied(self, request):
         name = request.tool_call['name']
-        if ALLOWED is not None and name not in ALLOWED:
+        _, allowed = self._audience(request)
+        if allowed is not None and name not in allowed:
             return ToolMessage(content=f'Tool disabled: {name}', name=name, status='error', tool_call_id=request.tool_call['id'])
 
     def wrap_tool_call(self, request, handler):
@@ -116,7 +143,7 @@ class OfflineModel(BaseChatModel):
         return self
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
-        if not any(isinstance(msg, SystemMessage) and PERSONA in msg.text for msg in messages):
+        if not has_persona(messages):
             raise RuntimeError('missing Bot persona')
         index = max(pos for pos, msg in enumerate(messages) if isinstance(msg, HumanMessage) and re.search(r'(?:IM|Web): ', msg.text))
         command = re.split(r'(?:IM|Web): ', messages[index].text, maxsplit=1)[1].split('--- END USER INPUT ---')[0].strip()
@@ -137,14 +164,16 @@ class OfflineModel(BaseChatModel):
         elif command == 'recall':
             actions = [('memory_search', {'query': 'Notebook preference'}), ('read_file', {'path': NOTE})]
         disabled = []
-        if ALLOWED is not None:
+        external = any(isinstance(msg, SystemMessage) and EXTERNAL_PERSONA in msg.text for msg in messages)
+        if ALLOWED is not None and not external:  # an external Run tries every tool, so that the unit has to refuse it
             disabled = [f'Tool disabled: {name}' for name, args in actions if name not in ALLOWED]
             actions = [action for action in actions if action[0] in ALLOWED]
         if len(results) < len(actions):
             name, args = actions[len(results)]
             answer = AIMessage(content='', tool_calls=[{'name': name, 'args': args, 'id': uuid4().hex}])
         else:
-            response = ' | '.join([*map(result_text, results), *disabled]) or command
+            texts = [json.loads(msg.text)['content'] for msg in results] if external else map(result_text, results)
+            response = ' | '.join([*texts, *disabled]) or command
             answer = AIMessage(content=f'{DISPLAY_NAME}: {response}')
         return ChatResult(generations=[ChatGeneration(message=answer)])
 
@@ -202,22 +231,20 @@ async def sqlite_levels(request: Request):
     return {**levels, **await asyncio.to_thread(sync_engines)}
 
 
-@router.post('/admit')
-async def admit(request: Request, event: dict):
-    this_boot(request)
+async def start_run(request, event, agent):
     from app.gateway.routers.thread_runs import create_run
     from app.gateway.run_models import RunCreateRequest
     from deerflow.runtime.run_origin import make_origin
 
     runs = require_agent_runs(request).for_plugin('bot-unit')
     try:
-        thread = await runs.create_thread(thread_id=event['thread'])
+        thread = await runs.create_thread(assistant_id=agent, thread_id=event['thread'])
         prefix = 'Web: ' if event.get('source') == 'web' else 'IM: '
         text = prefix + event['text']
         key = f"{event['bot']}/{event['seq']}"
         if event.get('attempt'):
             key += f"/{event['attempt']}"
-        body = RunCreateRequest(assistant_id='lead_agent', input={'messages': [{'role': 'user', 'content': text}]},
+        body = RunCreateRequest(assistant_id=agent, input={'messages': [{'role': 'user', 'content': text}]},
                                 stream_mode=['messages-tuple', 'values'], on_disconnect='continue')
         request.state.run_origin = make_origin('extension', namespace='bot-unit')
         run = await create_run(thread, body, request, idempotency_key=f'extension:bot-unit:{key}')
@@ -226,6 +253,40 @@ async def admit(request: Request, event: dict):
         return AgentRun(run.thread_id, run.run_id, run.status, run.assistant_id, run.stop_reason)
     except AgentRunError as error:
         raise HTTPException(error.status_code, str(error)) from error
+
+
+@router.post('/admit')
+async def admit(request: Request, event: dict):
+    """Start the Run of an owner message."""
+    this_boot(request)
+    if not event['thread'].startswith('bot-'):
+        raise HTTPException(422, 'not the thread of the owner')
+    return await start_run(request, event, 'lead_agent')
+
+
+def define_external(user):
+    """Write the external Agent and read it back. DeerFlow drops a setting that its revision does not know, without an error."""
+    from deerflow.persistence.agents import get_agent_store
+
+    store = get_agent_store()
+    store.update(EXTERNAL_AGENT, EXTERNAL_CONFIG, '', user_id=user)
+    applied = store.get(EXTERNAL_AGENT, user_id=user).model_dump()
+    if any(name not in applied or applied[name] != value for name, value in EXTERNAL_CONFIG.items()):
+        raise HTTPException(503, 'this DeerFlow cannot restrict an external Agent')
+
+
+@router.post('/admit-external')
+async def admit_external(request: Request, event: dict):
+    """Start the Run of a message from an external conversation, in its own thread and as the external Agent.
+
+    The definition is written before each Run, so neither an older volume nor a lost file can leave out a restriction.
+    DeerFlow refuses a Run whose Agent it cannot load.
+    """
+    this_boot(request)
+    if not event['thread'].startswith('ext-'):
+        raise HTTPException(422, 'not the thread of an external conversation')
+    await asyncio.to_thread(define_external, str(request.state.user.id))
+    return await start_run(request, event, EXTERNAL_AGENT)
 
 
 @router.get('/items')

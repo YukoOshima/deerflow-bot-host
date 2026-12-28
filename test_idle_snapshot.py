@@ -1466,7 +1466,7 @@ def test_a_real_unit_is_backed_up_without_host_credentials_and_wakes_again(tmp_p
 
 
 @pytest.mark.skipif(not (SOURCE.parent / 'revision').is_file(), reason='needs the snapshot of setup.sh')
-def test_a_real_gateway_wakes_on_a_recovered_unit_with_its_memory_and_files(tmp_path, enabled):
+def test_a_real_gateway_wakes_on_a_recovered_unit_with_its_memory_files_and_external_thread(tmp_path, enabled):
     def answered(service, seq):
         until(lambda: service.store.receipt('heron', seq)['reply'] or service.pumps['heron'].error, timeout=90)
         until(lambda: snapshot(service)['state'] in ('failed', 'skipped') or snapshot(service)['epoch'] == seq, timeout=60)
@@ -1478,30 +1478,37 @@ def test_a_real_gateway_wakes_on_a_recovered_unit_with_its_memory_and_files(tmp_
         service.execute('register', 'heron', 'chat')
         send(service, 1, 'remember cedar')
         assert 'write_file: OK' in answered(service, 1)
+        thread = service.execute('external', 'heron', 'group')['thread']
+        service.execute('send', 'group', 'a', 'hello')
+        assert answered(service, 2) == 'Heron: hello'
         unit, root = identity(service), service.pumps['heron'].runtime.root
         until(lambda: service.pumps['heron'].phase == 'stopped')
         root.rename(tmp_path / 'aside')
-        send(service, 2, 'recall')
+        send(service, 3, 'recall')
+        service.execute('send', 'group', 'b', 'recall')
         until(lambda: service.pumps['heron'].phase == 'blocked')
         assert 'the unit is lost' in service.pumps['heron'].error and not root.exists()
         row, = service.execute('status')
-        assert (row['tail'], row['imported'], row['ack'], row['boot']) == (2, 1, 1, None)
+        assert (row['tail'], row['imported'], row['ack'], row['boot']) == (4, 2, 2, None)
     finally:
         service.close()
     report = unit_recovery.inspect(service.root, 'heron')
-    assert report['ready'] and (report['epoch'], report['waiting']) == (1, 1), report
-    unit_recovery.recover(service.root, 'heron', unit, 1, True)
+    assert report['ready'] and (report['epoch'], report['waiting']) == (2, 2), report
+    unit_recovery.recover(service.root, 'heron', unit, 2, True)
     assert not [name for name in ('.permit', 'unit.yaml', 'home/.jwt_secret', 'home/.credentials_key') if (root / name).exists()]
     later = Host(service.root, ProcessRuntime, idle=.2)
     try:
-        reply = answered(later, 2)
+        outside = until(lambda: later.store.receipt('heron', 4)['reply'] or later.pumps['heron'].error, timeout=90)
+        reply = later.store.receipt('heron', 3)['reply']
         assert 'Notebook preference: cedar' in reply and 'File entry: cedar' in reply, reply
+        assert 'cedar' not in outside and 'Tool disabled: memory_search' in outside, outside
+        until(lambda: later.pumps['heron'].phase == 'stopped', timeout=60)
         assert dict(later.store.db.execute('SELECT unit,issued,confirmed FROM generations').fetchone()) == {
-            'unit': unit, 'issued': 2, 'confirmed': 2}
-        receipts = [later.store.receipt('heron', seq) for seq in (1, 2)]
-        assert [receipt['attempt'] for receipt in receipts] == [1, 1]
+            'unit': unit, 'issued': 3, 'confirmed': 3}
+        receipts = [later.store.receipt('heron', seq) for seq in (1, 2, 3, 4)]
+        assert [receipt['attempt'] for receipt in receipts] == [1] * 4
         with closing(sqlite3.connect(f'{(root / "db/deerflow.db").as_uri()}?mode=ro', uri=True)) as connection:
-            runs = [run for run, in connection.execute('SELECT run_id FROM runs')]
-        assert sorted(runs) == sorted(receipt['run_id'] for receipt in receipts)
+            runs = dict(connection.execute('SELECT run_id,thread_id FROM runs').fetchall())
+        assert runs == dict(zip([receipt['run_id'] for receipt in receipts], ['bot-heron', thread, 'bot-heron', thread], strict=True))
     finally:
         later.close()

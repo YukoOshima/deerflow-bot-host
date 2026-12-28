@@ -63,7 +63,9 @@ def deliver(job, *, watchdog=False):
         run_id = event['run_id']
         interrupted = False
         if not run_id:
-            admission = checked(client.post('/api/bot-unit/admit', json=event))
+            # A route of its own: a unit from before external conversations answers 404 instead of running it as the owner's.
+            path = '/api/bot-unit/admit' + ('-external' if event.get('external') else '')
+            admission = checked(client.post(path, json=event))
             run_id = admission['run_id']
             interrupted = admission.get('status') == 'interrupted' and admission.get('stop_reason') is None
         print(json.dumps({'run_id': run_id, 'interrupted': interrupted}), flush=True)

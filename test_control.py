@@ -14,6 +14,7 @@ import pytest
 
 import cron
 from control import (
+    EXTERNAL_THREAD,
     MAX_ATTEMPTS,
     MAX_CRONS,
     MAX_RECEIPT_TEXT,
@@ -1230,3 +1231,153 @@ def test_volume_fence_and_destroy(tmp_path):
     assert root.exists()
     second.destroy()
     assert not root.exists()
+
+
+# --- Audiences ----------------------------------------------------------------
+
+
+def settle(store, route, reply='ok', bot='heron'):
+    """Answer the next message for the route that asked, as the pump does."""
+    event = store.pending(bot)
+    store.record_import(bot, event['seq'], f'run-{bot}-{event["seq"]}')
+    assert store.send_once(bot, event['seq'], route, reply, run_id=f'run-{bot}-{event["seq"]}', status='success').status == 'accepted'
+    return event
+
+
+def test_the_registered_route_decides_audience_and_thread_and_keeps_one_order(tmp_path):
+    first = Control(tmp_path)
+    first.register('heron', 'room')
+    one, two = (first.add_external('heron', route)['thread'] for route in ('group-1', 'group-2'))
+    assert first.add_external('heron', 'group-1')['thread'] == one != two
+    assert all(EXTERNAL_THREAD.fullmatch(thread) for thread in (one, two))
+    claims = 'audience=owner thread=bot-heron'
+    sent = [('room', 'bot-heron'), ('group-1', one), ('group-2', two), ('room', 'bot-heron'), ('group-1', one)]
+    for number, (route, _) in enumerate(sent, 1):
+        assert first.accept(route, f'{number} {claims}', claims) == {'bot': 'heron', 'seq': number}
+    first.close()
+    second = Control(tmp_path)
+    try:
+        assert second.externals('heron') == [{'route': 'group-1', 'thread': one}, {'route': 'group-2', 'thread': two}]
+        for number, (route, thread) in enumerate(sent, 1):
+            assert second.accept(route, f'{number} {claims}', claims)['seq'] == number  # a repeat after the restart
+            event = settle(second, route)
+            assert (event['seq'], event['thread'], event['route']) == (number, thread, route)
+            assert (event['audience'] == 'owner') == (route == 'room')
+        assert [turn['seq'] for turn in second.history('room')] == [1, 4] and second.history('group-1') == []
+    finally:
+        second.close()
+
+
+def test_conversations_share_neither_event_ids_nor_receipts(store):
+    pinned = store.binding('heron', 'room')['registration_id']
+    routes = ('room', 'group-1', 'group-2')
+    for route in routes[1:]:
+        store.add_external('heron', route)
+        assert store.binding('heron', route)['registration_id'] == pinned
+    for number, route in enumerate(routes, 1):  # the same ID and text from three chats are three messages
+        assert store.accept(route, 'm/1', 'same', expected_bot='heron', registration_id=pinned)['seq'] == number
+        assert store.accept(route, 'm/1', 'same', expected_bot='heron', registration_id=pinned)['seq'] == number
+        with pytest.raises(EventConflict):
+            store.accept(route, 'm/1', 'changed')
+    for number, route in enumerate(routes, 1):
+        with pytest.raises(AssertionError):
+            settle(store, routes[number % 3])  # the reply goes to no other route
+        settle(store, route, f'for {route}')
+        for other in routes:
+            if other == route:
+                receipt = store.receipt('heron', number, route=other, registration_id=pinned)
+                assert (receipt['event_id'], receipt['reply']) == ('m/1', f'for {route}')
+            else:
+                with pytest.raises(ValueError, match='unknown receipt'):
+                    store.receipt('heron', number, route=other, registration_id=pinned)
+    assert store.receipt('heron', 2)['reply'] == 'for group-1'  # the operator reads all of them
+
+
+def test_an_external_route_takes_im_messages_only_and_belongs_to_one_conversation(store):
+    pinned = store.binding('heron', 'room')['registration_id']
+    store.register('crane', 'other')
+    store.add_external('heron', 'group')
+    for bot, route in [('crane', 'group'), ('heron', 'room'), ('heron', 'other')]:
+        with pytest.raises(ValueError, match='route in use'):
+            store.add_external(bot, route)
+    with pytest.raises(ValueError, match='route in use'):
+        store.register('finch', 'group')
+    for bot, route in [('finch', 'new'), ('heron', ''), ('heron', None)]:
+        with pytest.raises(ValueError):
+            store.add_external(bot, route)
+    hook = 'ab' * 16
+    store.add_wait('heron', 'deploy', hook, 'Continue', route='room', registration_id=pinned)
+    for source in ('web', 'webhook'):
+        with pytest.raises(ValueError, match='unknown route'):
+            store.accept('group', hook + ':1', 'hi', source=source, expected_bot='heron', registration_id=pinned)
+    with pytest.raises(ValueError, match='unknown binding'):
+        store.accept_worker_receipt('heron', 'group', pinned, hook, 'completed', 'done')
+    with pytest.raises(ValueError, match='unknown binding'):
+        store.add_wait('heron', 'late', hook, 'Continue', route='group', registration_id=pinned)
+    with pytest.raises(ValueError):
+        store.update('heron', 'group', 'New', '', {'avatar': 'bot', 'model': 'fixture', 'skills': [], 'tools': []})
+    assert store.accept('group', hook + ':1', 'hi')['seq'] == 1  # it looks like the event of the wait, and ends none
+    assert [wait['name'] for wait in store.waits('heron')] == ['deploy'] and store.externals('crane') == []
+
+
+def test_an_upgraded_ledger_keeps_the_owner_and_isolates_what_it_cannot_place(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    store.accept('room', 'a', 'answered')
+    settle(store, 'room')
+    store.accept('room', 'b', 'started')
+    store.record_import('heron', 2, 'run-b')
+    store.schedule('heron', 'tick', 0, 'due')
+    store.db.executescript('ALTER TABLE mail DROP COLUMN audience; DROP TABLE externals;')
+    store.close()
+    store = Control(tmp_path)
+    try:
+        event = store.pending('heron')
+        assert (event['seq'], event['run_id'], event['thread'], event['route'], event['audience']) == (2, 'run-b', 'bot-heron', 'room', 'owner')
+        assert store.accept('room', 'b', 'started')['seq'] == 2 and [turn['seq'] for turn in store.history('room')] == [1, 2]
+        assert store.send_once('heron', 2, 'room', 'ok', run_id='run-b', status='success').status == 'accepted'
+        store.fire_due()
+        assert settle(store, 'room')['thread'] == 'bot-heron'
+        # A host from before audiences ran in between: it names none, and nothing tells its rows from a mistake.
+        for seq, audience in enumerate((None, 'Owner', 'bot-heron', 'ext-1'), 4):
+            store.db.execute("INSERT INTO mail(bot,seq,source,event_id,text,audience) VALUES('heron',?,'im',?,'lost',?)", (seq, f'x{seq}', audience))
+            store.db.execute('UPDATE bots SET tail=?', (seq,))
+            event = settle(store, None)
+            assert EXTERNAL_THREAD.fullmatch(event['thread']) and event['route'] is None and store.receipt('heron', seq)['reply'] == 'ok'
+        pinned = store.binding('heron', 'room')['registration_id']
+        with pytest.raises(ValueError, match='unknown receipt'):
+            store.receipt('heron', 4, route='room', registration_id=pinned)
+    finally:
+        store.close()
+
+
+def test_delete_forgets_external_conversations_and_a_new_bot_inherits_none(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    pinned = store.binding('heron', 'room')['registration_id']
+    old = store.add_external('heron', 'private-group')['thread']
+    store.accept('private-group', '1', 'sycamore')
+    store.begin_delete('heron')
+    for refused in (lambda: store.accept('private-group', '2', 'late'), lambda: store.add_external('heron', 'private-group'),
+                    lambda: store.binding('heron', 'private-group'), lambda: store.receipt('heron', 1, route='private-group', registration_id=pinned)):
+        with pytest.raises(ValueError):
+            refused()
+    assert store.pending('heron') is None and store.externals('heron') == []
+    store.finish_delete('heron')
+    assert not any(word in path.read_bytes() for path in tmp_path.iterdir() for word in (b'sycamore', old.encode(), b'private-group'))
+    store.register('heron', 'room')
+    with pytest.raises(ValueError, match='unknown route'):
+        store.accept('private-group', '1', 'sycamore')
+    assert store.add_external('heron', 'private-group')['thread'] != old
+    with pytest.raises(ValueError, match='unknown binding'):
+        store.accept('private-group', '1', 'sycamore', expected_bot='heron', registration_id=pinned)
+    # A host from before this table deletes a Bot and leaves the row behind.
+    left = store.externals('heron')[0]['thread']
+    store.db.execute('DELETE FROM bots')
+    store.register('heron', 'room')
+    assert store.externals('heron') == []
+    with pytest.raises(ValueError, match='unknown route'):
+        store.accept('private-group', '1', 'sycamore')
+    store.register('crane', 'other')
+    assert store.add_external('crane', 'private-group')['thread'] != left
+    store.close()
