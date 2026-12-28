@@ -4,6 +4,8 @@ import {createRequire} from 'node:module';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 
+import {compareItemCalls} from './native_browser_audit.mjs';
+import {isItemPath, itemsPanel, RELOAD} from './native_browser_items.mjs';
 import {auditFrames, auditRequests, auditResidue, refusedAt} from './owner_browser_audit.mjs';
 import {observe} from './owner_browser_observe.mjs';
 
@@ -28,7 +30,8 @@ const {chromium} = createRequire(join(job.frontend, 'package.json'))('@playwrigh
 const home = job.origin + '/workspace/bots';
 const scopes = {A: {bot: ['Alder', 'alder-'], classic: ['classic-a-']}, B: {bot: ['Birch', 'birch-'], classic: ['classic-b-']}, operator: {}};
 const botNames = {A: 'Alder', B: 'Birch'};
-const bots = {A: {sent: []}, B: {sent: []}};
+const bots = {A: {sent: [], items: []}, B: {sent: [], items: []}};
+const clicks = [];
 const threads = {};
 const tokens = {};
 const checks = {};
@@ -283,16 +286,20 @@ const clean = async (name, page, viewer, kinds) => {
 async function intrude(page, caller, target, live) {
   const victim = {bot: bots[target].bot, route: bots[target].route};
   const text = `intruder-${caller}`;
+  const selection = {...victim, config_version: bots[target].version};
   const bodies = {bots: {}, options: {}, history: victim, send: {...victim, id: text, text}, delete: victim,
     update: {...victim, display_name: text, instructions: '', policy: {avatar: 'bot', model: 'default', skills: [], tools: []}},
     handoff: {...victim, id: text + '-handoff', text, display_name: botNames[target]}, retry: {...victim, retry_token: 'x'},
-    stream: {...victim, ...(live ?? {seq: 1, run_id: 'unknown'})}, create: {display_name: text}};
+    stream: {...victim, ...(live ?? {seq: 1, run_id: 'unknown'})}, create: {display_name: text}, items: selection,
+    'item create': {...selection, action: 'create', key: text, title: text},
+    'item move': {...selection, action: 'move', key: text + '-move', id: bots[target].items[0][0], revision: 2, state: 'canceled'}};
   const results = {};
   for (const [operation, body] of Object.entries(bodies)) {
-    const answer = await call(page, `/bot-desk/${scopes[target].id}/${operation}`, {body, probe: true});
+    const path = operation.split(' ')[0];
+    const answer = await call(page, `/bot-desk/${scopes[target].id}/${path}`, {body, probe: true});
     results[`${operation} at the address of ${target}`] = answer.status;
     if (['bots', 'options', 'create'].includes(operation)) continue;
-    results[`${operation} on the Bot of ${target}`] = (await call(page, `/bot-desk/${scopes[caller].id}/${operation}`, {body, probe: true})).status;
+    results[`${operation} on the Bot of ${target}`] = (await call(page, `/bot-desk/${scopes[caller].id}/${path}`, {body, probe: true})).status;
   }
   for (const operation of ['history', 'send']) {
     const {bot, ...unnamed} = bodies[operation];
@@ -300,6 +307,17 @@ async function intrude(page, caller, target, live) {
   }
   results['own list without the CSRF header'] = (await call(page, `/bot-desk/${scopes[caller].id}/bots`, {body: {}, csrf: false, probe: true})).status;
   return results;
+}
+
+const saved = ({id, title, state, prompt, revision}) => [id, title, state, prompt, revision];
+
+/** Open the panel in the session of `who`, load it by a click, and compare it with what this user saved. */
+async function showItems(page, who) {
+  const panel = itemsPanel(page, clicks);
+  await panel.open();
+  const {items} = await panel.load(who);
+  for (const [, title] of bots[who].items) await panel.row(title).waitFor();
+  return {panel, same: JSON.stringify(items.map(saved)) === JSON.stringify(bots[who].items)};
 }
 
 const refusedAll = results => Object.values(results).every(status => status >= 400 && status < 500);
@@ -352,7 +370,18 @@ try {
   await tell(first, 'A', 'alder-first');
   await shown(first, 'Alder: alder-first', 90000);
   check('A gets a private Bot reply and a Classic reply', true);
+  const alder = (await showItems(first, 'A')).panel;
+  await alder.create('A', 'alder-private-item');
+  bots.A.items = [saved(await alder.askOwner('A', 'alder-private-item', 'alder-private-question'))];
+  const own = JSON.parse((await call(first, `/bot-desk/${scopes.A.id}/bots`, {body: {}})).answer);
+  bots.A.version = own.find(({bot}) => bot === bots.A.bot).config_version;
   const live = await hold(first, 'A', 'hold-alder-switch');
+  clicks.push({view: 'A', action: 'items'});
+  const loading = first.waitForRequest(request => isItemPath(request.url()));
+  await alder.button(RELOAD).click();
+  await loading;
+  check('A signs out with its Items on screen and another load in progress',
+    await alder.row('alder-private-item').isVisible() && await alder.region.getByRole('status').isVisible());
 
   step = 'switch A to B';
   await signOut(first);
@@ -375,6 +404,13 @@ try {
   await shown(first, 'Birch: birch-first', 90000);
   await first.locator('a[href="/workspace/bots"]').first().click();
   await main(first).getByText('Birch', {exact: true}).waitFor();
+  await openBot(first, 'B');
+  const birch = await showItems(first, 'B');
+  check('B starts with no Item', birch.same && await birch.panel.rows() === 0);
+  bots.B.items = [saved(await birch.panel.create('B', 'birch-private-item'))];
+  await clean('the Items panel of B holds nothing of A', first, 'B', ALL);
+  await first.locator('a[href="/workspace/bots"]').first().click();
+  await main(first).locator(`a[href="/workspace/bots?bot=${bots.B.bot}"]`).waitFor();
   const listed = await main(first).innerText();
   check('B sees its own Bot only', !listed.includes('Alder') && await main(first).locator('a[href*="?bot="]').count() === 1);
   await clean('nothing of A remains in the session of B', first, 'B', ALL);
@@ -392,6 +428,8 @@ try {
   await openBot(first, 'A');
   await shown(first, 'Alder: alder-first');
   const finished = await settles(shown(first, 'Alder: hold-alder-switch', 60000));
+  const kept = await showItems(first, 'A');
+  check('A finds its own Item unchanged after the session of B', kept.same && await kept.panel.rows() === 1);
   check('A returns to its own conversation, and the turn finished while B was signed in', finished);
   await clean('nothing of B remains in the session of A', first, 'A', ALL);
   const back = await classicReads(first, 'B');
@@ -404,6 +442,7 @@ try {
   step = 'stale tab';
   await openBot(first, 'A');
   await shown(first, 'Alder: alder-first');
+  await showItems(first, 'A');
   await main(first).getByLabel('Message this Bot…').fill('alder-draft');
   second = await open(user, 'second');
   await second.goto(home);
@@ -424,6 +463,8 @@ try {
   const returned = await settles(shown(first, 'Alder: alder-first'));
   const draft = returned ? await main(first).getByLabel('Message this Bot…').inputValue() : undefined;
   check('the Bot returns to that tab once A is verified again, without the draft', returned && draft === '', {returned});
+  const empty = returned && !(await first.evaluate(() => window.ownerBrowser.residue().text)).includes('alder-private');
+  check('the Items do not return with the Bot, until A loads them again', empty && (await showItems(first, 'A')).same);
   await second.close();
 
   step = 'suspend';
@@ -546,6 +587,8 @@ frames.push(...['first', 'second', 'third'].map(page => ({page, at: settled, tex
 const labels = Object.fromEntries(Object.entries(scopes).filter(([, scope]) => scope.id).map(([label, scope]) => [scope.id, label]));
 for (const entry of network) entry.viewer = labels[entry.subject];
 const context = {scopes, sessions, requests: network};
+const itemCalls = network.filter(entry => isDesk(entry) && isItemPath(entry.url) && !entry.probe)
+  .map(entry => ({view: labels[new URL(entry.url).pathname.split('/')[2]], action: entry.url.endsWith('/items') ? 'items' : JSON.parse(entry.body).action}));
 const classicText = auditFrames(frames, context, ['classic']);
 const readable = network.filter(entry => entry.status >= 200 && entry.status < 300 && entry.text !== undefined);
 const seen = label => readable.filter(entry => entry.viewer === label && scopes[label].bot.some(marker => entry.text.includes(marker))).length;
@@ -556,7 +599,8 @@ const delays = sessions.flatMap((change, index) => {
 });
 Object.assign(report, {
   checks, timings,
-  violations: [...auditRequests(network, {scopes, origin: job.origin}), ...auditFrames(frames, context), ...classicText.filter(item => item.same_tab)],
+  violations: [...auditRequests(network, {scopes, origin: job.origin}), ...auditFrames(frames, context), ...classicText.filter(item => item.same_tab),
+    ...compareItemCalls(itemCalls, clicks)],
   classic_text_after_switch: classicText.filter(item => !item.same_tab),
   counts: {requests: network.length, desk: tally(network.filter(isDesk), entry => `${kindOf(entry).slice(5)} ${entry.status ?? 'cancelled'}${entry.probe ? ' probe' : ''}`), frames: frames.length, session_changes: sessions.length,
     responses_with_own_bot_data: {A: seen('A'), B: seen('B')}, first_refusal_in_the_open_tab: delays,

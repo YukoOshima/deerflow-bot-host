@@ -24,8 +24,8 @@ It needs `setup.sh` to have run, the frontend packages installed in the source c
 
 Three synthetic accounts: users A and B, and an administrator in a separate browser profile. A and B share one profile, like two people at one computer. All sign-ups, sign-ins and sign-outs use the native pages.
 
-1. **A → B → A in one tab, without a reload.** Each user creates a Classic chat and a private Bot. A signs out while its Bot is answering. B then sends every desk operation to A's address, and to A's Bot from B's own address, with B's real session. B also reads A's Classic chat by ID. Later A tries the reverse on Classic. The administrator repeats the desk calls.
-2. **Stale tab.** A's conversation and an unsent draft stay open while another tab signs in as B, and then as A again.
+1. **A → B → A in one tab, without a reload.** Each user creates a Classic chat and a private Bot. A signs out while its Bot is answering. B then sends every desk operation to A's address, and to A's Bot from B's own address, with B's real session. B also reads A's Classic chat by ID. Later A tries the reverse on Classic. The administrator repeats the desk calls. A also signs out with a private Item and its question on screen, while another load of its Items waits behind the turn. B's calls include listing, creating and moving Items of A. B starts with an empty list and saves its own Item. A then finds its Item unchanged.
+2. **Stale tab.** A's conversation, its loaded Items and an unsent draft stay open while another tab signs in as B, and then as A again. The Items must not return until A loads them.
 3. **Suspension with an open stream.** The administrator disables A while a reply is streaming. A second tab opens the login page with A's suspended session, and B signs in there.
 4. **Gateway outage.** The Classic Gateway stops. A's tab from step 3 stays open, and a third tab is opened during the outage. The Gateway starts again while A is still suspended, and B continues. Then A is restored and its interrupted turn runs again.
 5. **Token revocation.** A deletes the token of the Bot Host while a reply is streaming, and later enrolls a new one.
@@ -36,7 +36,8 @@ Three synthetic accounts: users A and B, and an administrator in a separate brow
 - **Every request of the browser profile**, by the account in its own session cookie: the desk accepts a request only at the address of that account; no accepted response that can be read holds an ID, name, message or Run of another account; no Bot data goes to Classic and no Classic data to the desk; no third origin.
 - **Every change of the visible text**, including text fields. The tab that signs out must be clean within 250 ms of the answer. Another tab must be clean within 1 second of its first refused desk request, and at most 10 seconds after the change.
 - **What a page holds** at each step: text, the live QueryClient, and browser storage. For the switches in one tab this covers Classic chats as well as Bots, and so do the text rules above.
-- **What was stored**, after all processes stopped: the owner of each Bot, exactly the messages its owner sent, one reply per message, one extra attempt per interruption, the user of each Classic Run, and no Bot path in the Classic log.
+- **Item requests**: their order and account must equal the clicks of the drill. The page may not load Items on its own.
+- **What was stored**, after all processes stopped: the owner of each Bot, exactly the messages its owner sent and the Items its owner saved, one reply per message, one extra attempt per interruption, the user of each Classic Run, and no Bot path in the Classic log.
 
 Each check of absence follows a check that the same data was visible before, or returns afterwards.
 
@@ -61,7 +62,7 @@ Each check of absence follows a check that the same data was visible before, or 
 
 ## Signed-in browser result
 
-All 34 checks passed with DeerFlow `afb20b462` and Bot Host `f3c0c12`. The [recorded run](evidence/owner_browser.json) used clean source snapshots and found no drift during the build or run.
+All 39 checks passed with DeerFlow `aa03b842e` and Bot Host `d4e1363`. The [recorded run](evidence/owner_browser.json) found no drift during the build or run. The only uncommitted file in its snapshots was `native_browser.py`, which belongs to the drill. The findings below are from the earlier run with DeerFlow `afb20b462` and Bot Host `f3c0c12`.
 
 - With the suspended account's session still present, the login page explained the suspension and B signed in without clearing cookies. The earlier HTTP 500 on DeerFlow `e1a2f5d92` came from rendering a client context's provider directly in a server layout. The layout now renders a named client component.
 - Signing out from Settings no longer carried an open dialog into the next account. Both `settings_dialog_reopened` and `page_errors` were empty.
