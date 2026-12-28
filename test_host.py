@@ -805,7 +805,9 @@ def test_item_commands_wake_a_sleeping_unit_without_a_message(visited):
     for invalid in (True, False, -1, 10**18):
         assert visited.request('item', 'heron', 'move', 'key-4', 'one', invalid, 'done')['error']
     assert visited.request('items', 'unknown') == {'error': 'unknown bot'}
-    assert visited.request('desk', None, ['items', 'heron']) == {'error': 'not a desk command'}
+    for command in (['items', 'heron'], ['items', 'heron', 'chat'], ['item', 'heron', 'chat', 'v', 'delete', 'key-4'], ['items', [], 'chat', 'v']):
+        assert visited.request('desk', None, command) == {'failure': 'invalid', 'sent': False}
+    assert visited.request('desk', 'someone', ['items', 'heron', 'chat', 'v']) == {'failure': 'invalid', 'sent': False}
     row = heron(visited.service)
     assert (row['tail'], row['imported'], row['ack'], row['error']) == (0, 0, 0, None)
     assert boots >= 1 and visited.worker.runtime.boots == boots and len(changes(visited)) == sent

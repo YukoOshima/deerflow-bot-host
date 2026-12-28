@@ -2,14 +2,18 @@
 import argparse
 import base64
 import contextlib
+import json
 import re
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import httpx
@@ -22,6 +26,9 @@ from control import Control, StaleProfile
 from fake_classic import ALICE, BOB, FakeClassic, write_token
 from fake_provider import FakeProvider
 from fixtures import until
+from test_items import Store
+from test_owner import Answers, FakeUnit
+from unit import items
 
 WORKSPACE = 'http://localhost:2026'
 
@@ -116,7 +123,7 @@ def test_explicit_workspace_origin_only(api):
         assert response.status_code == 403 and 'Access-Control-Allow-Origin' not in response.headers
     assert client.options('/create', headers={**headers, 'Access-Control-Request-Method': 'DELETE'}).status_code == 403
     assert client.options('/create', headers={**headers, 'Access-Control-Request-Headers': 'authorization'}).status_code == 403
-    for path in ('/bots', '/options', '/create', '/update', '/delete', '/send', '/history', '/stream'):
+    for path in ('/bots', '/options', '/create', '/update', '/delete', '/send', '/history', '/stream', '/items', '/item'):
         response = client.options(path, headers=headers)
         assert response.status_code == 204 and response.headers['Access-Control-Allow-Origin'] == WORKSPACE
         assert response.headers['Access-Control-Allow-Methods'] == 'POST'
@@ -582,6 +589,362 @@ def test_status_masks_the_profile_of_a_bot_that_is_being_deleted(tmp_path, monke
             masked, live = sorted(rows, key=lambda row: row['bot'])
             assert masked['deleting'] and [masked[key] for key in ('display_name', 'instructions', 'policy', 'config_version')] == ['', '', None, None]
             assert live['display_name'] == 'local reader' and live['policy'] == GRANTED and live['config_version']
+
+
+class ItemRoute:
+    """The Item route of every ItemUnit. It records what reaches a unit. `during` runs after a change is stored."""
+
+    def __init__(self):
+        self.seen, self.during, self.answer = [], None, None
+
+    def items(self, unit, change):
+        self.seen.append((unit.root.name, change))
+        if unit.database is None:
+            unit.root.mkdir(parents=True, exist_ok=True)
+            unit.database = Store(unit.root / 'items.db')
+        try:
+            result = unit.database.list() if change is None else unit.database.apply(**change)
+        except items.Refused as refusal:
+            result = {'error': str(refusal), 'status': refusal.status}
+        if self.during:
+            self.during()
+        return result if self.answer is None else self.answer
+
+
+@pytest.fixture
+def panel(monkeypatch):
+    """A desk and a host in owner mode for two owners. The units are fakes that keep Items by the rules of the real ones."""
+    for name in ('BOT_MODEL_API_KEY', 'BOT_MODEL_BASE_URL', 'BOT_MODEL', 'BOT_DEERFLOW_ROOT'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(host.model_proxy, '_shared', None)
+    route, classic = ItemRoute(), FakeClassic()
+
+    class ItemUnit(FakeUnit):
+        database = None
+
+        def items(self, change=None):
+            return route.items(self, change)
+
+        def destroy(self):
+            if self.database:
+                self.database.engine.dispose()
+                self.database = None
+                (self.root / 'items.db').unlink()
+
+    with (tempfile.TemporaryDirectory(dir='/tmp') as state, ThreadingHTTPServer(('127.0.0.1', 0), desk.Desk) as server,
+          ThreadPoolExecutor() as pool):
+        root = Path(state)
+        server.control, server.workspace_origin = str(root / 'control.sock'), 'https://deerflow.example'
+        server.gateway, server.address = owner.Gateway(classic.url), f'127.0.0.1:{server.server_port}'
+        with host.Server(server.control, host.Handler) as commands:
+            service = commands.host = host.Host(root, ItemUnit, idle=600, pump=Answers, owner_gateway=classic.url)
+            threads = [threading.Thread(target=running.serve_forever, args=(.01,)) for running in (server, commands)]
+            for thread in threads:
+                thread.start()
+            try:
+                for name in ('alice', 'bob'):
+                    service.ingress(['enroll-owner', write_token(root, name)])
+                with browser(server, 'alice', ALICE) as alice, browser(server, 'bob', BOB) as bob:
+                    for bot in ('heron', 'crane'):
+                        host.request_host(server.control, ['register-for', ALICE, bot, bot + '-room', bot, ''])
+                    yield SimpleNamespace(alice=alice, bob=bob, service=service, classic=classic, route=route, server=server,
+                                          later=lambda *arguments, **fields: pool.submit(ask_item, *arguments, **fields))
+            finally:
+                route.during = None
+                server.shutdown()
+                commands.shutdown()
+                for thread in threads:
+                    thread.join()
+                service.close()
+                classic.close()
+
+
+def selected(client, bot='heron'):
+    row, = [row for row in client.post('/bots', json={}).json() if row['bot'] == bot]
+    return {key: row[key] for key in ('bot', 'route', 'config_version')}
+
+
+def ask_item(client, target, action=None, **fields):
+    """The status and the JSON body of one Item request. Without an action it lists."""
+    response = client.post('/item' if action else '/items', json={**target, **({'action': action} if action else {}), **fields})
+    assert response.headers['content-type'].startswith('application/json') and response.headers['cache-control'] == 'no-store'
+    return response.status_code, response.json()
+
+
+def failure(code, outcome='unchanged'):
+    return {'error': code, 'outcome': outcome}
+
+
+def register_again(store):
+    """End the registration and give its name, route and owner to a new one, faster than any worker notices."""
+    store.begin_delete('heron')
+    store.finish_delete('heron')
+    store.register('heron', 'heron-room', 'heron', '', account=ALICE)
+
+
+class Hold:
+    """Keeps every request inside the unit, after its change is stored, until `release`."""
+
+    def __init__(self, route):
+        self.entered, self.release = threading.Event(), threading.Event()
+        route.during = self
+
+    def __call__(self):
+        self.entered.set()
+        assert self.release.wait(20)
+
+
+def test_an_owner_reads_creates_and_moves_items_and_polling_never_wakes_a_bot(panel):
+    alice, worker = panel.alice, panel.service.pumps['heron']
+    target = selected(alice)
+    for _ in range(3):
+        alice.post('/bots', json={}).raise_for_status()
+        alice.post('/history', json={'bot': 'heron', 'route': 'heron-room'}).raise_for_status()
+    assert worker.runtime.boots == 0 and panel.route.seen == []
+    assert ask_item(alice, target) == (200, {'items': []}) and worker.runtime.boots == 1
+    status, created = ask_item(alice, target, 'create', key='create-1', title='发布 1.4')
+    item = created['item']
+    assert status == 200 and item.keys() == set(items.FIELDS) and (item['state'], item['revision']) == ('planned', 1)
+    assert ask_item(alice, target, 'create', key='create-1', title='发布 1.4') == (200, created)
+    move = {'id': item['id'], 'revision': 1}
+    status, asked = ask_item(alice, target, 'move', key='ask-1', state='needs_you', prompt='现在发布吗?', **move)
+    assert status == 200 and (asked['item']['revision'], asked['item']['prompt']) == (2, '现在发布吗?')
+    for expected, message, fields in (
+            (409, 'stale revision: the Item is at 2', {'key': 'late', 'state': 'canceled', **move}),
+            (409, 'another request', {'key': 'ask-1', 'state': 'waiting', **move}),
+            (409, 'from needs_you to done', {'key': 'skip', 'state': 'done', 'id': item['id'], 'revision': 2}),
+            (404, 'unknown Item', {'key': 'lost', 'state': 'done', 'id': '0' * 32, 'revision': 1}),
+            (422, 'six states', {'key': 'odd', 'state': 'paused', **move})):
+        status, refused = ask_item(alice, target, 'move', **fields)
+        assert status == expected and message in refused.pop('message') and refused == failure('refused')
+    assert ask_item(alice, target) == (200, {'items': [asked['item']]})
+    assert [ask_item(alice, selected(alice, 'crane'))[1], panel.service.store.catalog()[0]['tail']] == [{'items': []}, 0]
+
+
+@pytest.mark.parametrize(('path', 'change'), [
+    ('/items', {'action': 'create'}), ('/items', {'key': 'a'}), ('/items', {'route': None}), ('/items', {'config_version': 7}),
+    ('/item', {}), ('/item', {'action': 'delete', 'key': 'a'}), ('/item', {'action': ['create']}),
+    ('/item', {'action': 'create', 'key': 'a'}), ('/item', {'action': 'create', 'key': 'a', 'title': '\ud800'}),
+    ('/item', {'action': 'create', 'key': 'a', 'title': 'b', 'policy': {}}),
+    *(('/item', {'action': 'move', 'key': 'a', 'id': 'b', 'state': 'done', 'revision': revision}) for revision in ('1', True, 0, -1, 1.0, 10**18)),
+    ('/item', {'action': 'move', 'key': 'a', 'id': 'b', 'state': 'done', 'revision': 1, 'prompt': None})])
+def test_a_malformed_item_request_never_reaches_the_host(api, path, change):
+    client, server, _ = api
+    server.control = '/nonexistent'
+    body = {'bot': 'heron', 'route': 'room', 'config_version': 'opened', **change}
+    response = client.post(path, headers={'Origin': 'http://' + server.address, 'Content-Type': 'application/json'}, content=json.dumps(body))
+    assert (response.status_code, response.json()) == (400, failure('invalid'))
+
+
+def test_items_are_out_of_reach_without_the_exact_selection(panel):
+    alice, bob = panel.alice, panel.bob
+    target = selected(alice)
+    change = {'key': 'steal', 'title': 'x'}
+    for client, wrong in ((bob, target), (alice, {**target, 'route': 'crane-room'}), (alice, {**target, 'bot': 'crane'}),
+                          (alice, {**target, 'bot': 'nobody'})):
+        assert ask_item(client, wrong) == ask_item(client, wrong, 'create', **change) == (409, failure('unknown_bot'))
+    assert ask_item(alice, {**target, 'config_version': 'older'}, 'create', **change) == (412, failure('stale_selection'))
+    host.request_host(panel.server.control, ['delete', 'heron'])
+    until(lambda: panel.service.store.registration_id('heron') is None, timeout=5)
+    until(lambda: 'heron' not in panel.service.pumps, timeout=5)
+    host.request_host(panel.server.control, ['register-for', ALICE, 'heron', 'heron-room', 'heron', ''])
+    assert ask_item(alice, target, 'create', **change) == (412, failure('stale_selection'))
+    assert panel.route.seen == [] and [worker.runtime.boots for worker in panel.service.pumps.values()] == [0, 0]
+    assert ask_item(alice, selected(alice)) == (200, {'items': []})
+
+
+@pytest.mark.parametrize(('end', 'expected'), [
+    ('logout', (401, 'session')), ('other account', (403, 'session')), ('token', (403, 'owner')), ('delete', (409, 'unknown_bot')),
+    ('register again', (409, 'unknown_bot'))])
+def test_an_answer_is_withheld_when_access_ends_while_the_unit_works(panel, end, expected):
+    alice, store, status, code = panel.alice, panel.service.store, *expected
+    target = selected(alice)
+    assert ask_item(alice, target, 'create', key='first', title='private title')[0] == 200
+
+    def cut():
+        if end == 'logout':
+            del panel.classic.sessions['alice.session']
+        elif end == 'other account':
+            panel.classic.sessions['alice.session'] = BOB
+        elif end == 'token':
+            panel.classic.tokens.clear()
+        elif end == 'delete':
+            store.begin_delete('heron')
+        else:
+            register_again(store)
+        panel.route.during = None
+
+    panel.route.during = cut
+    assert ask_item(alice, target, 'create', key='second', title='private title') == (status, failure(code, 'unknown'))
+    assert len(panel.route.seen) == 2
+
+
+def test_a_listing_is_withheld_after_a_logout_and_changed_nothing(panel):
+    target = selected(panel.alice)
+    panel.route.during = panel.classic.sessions.clear
+    assert ask_item(panel.alice, target) == (401, failure('session'))
+
+
+@pytest.mark.parametrize(('end', 'expected'), [
+    ('logout', (401, 'session')), ('gateway', (403, 'owner')), ('token', (403, 'owner')), ('delete', (409, 'unknown_bot')),
+    ('register again', (409, 'unknown_bot'))])
+def test_a_queued_request_is_never_sent_after_access_ended(panel, monkeypatch, end, expected):
+    monkeypatch.setattr(panel.service, 'tick', lambda: None)
+    target, store, worker = selected(panel.alice), panel.service.store, panel.service.pumps['heron']
+    hold = Hold(panel.route)
+    running = worker.ask_items()
+    assert hold.entered.wait(5)
+    queued = panel.later(panel.alice, target, 'create', key='late', title='x')
+    until(lambda: worker.visits, timeout=5)
+    if end == 'logout':
+        panel.classic.sessions.clear()
+    elif end == 'gateway':
+        panel.classic.fault = 503
+    elif end == 'token':
+        panel.classic.tokens.clear()
+    elif end == 'delete':
+        store.begin_delete('heron')
+    else:
+        register_again(store)
+    hold.release.set()
+    status, code = expected
+    assert running.result(5) == [] and queued.result(10) == (status, failure(code))
+    assert panel.route.seen == [('heron', None)]
+
+
+def test_a_profile_change_before_an_item_wake_rejects_the_old_selection(panel, monkeypatch):
+    target, worker = selected(panel.alice), panel.service.pumps['heron']
+    enqueue = worker.ask_items
+
+    def change_profile(*arguments):
+        panel.service.store.update('heron', 'heron-room', 'Reader', '', REVOKED, version=target['config_version'])
+        return enqueue(*arguments)
+
+    monkeypatch.setattr(worker, 'ask_items', change_profile)
+    assert ask_item(panel.alice, target, 'create', key='late', title='x') == (412, failure('stale_selection'))
+    assert worker.runtime.boots == 0 and not panel.route.seen
+
+
+def test_a_session_that_ended_wakes_no_bot(panel, monkeypatch):
+    target, worker = selected(panel.alice), panel.service.pumps['heron']
+    ask_items = worker.ask_items
+    monkeypatch.setattr(worker, 'ask_items', lambda *arguments: (panel.classic.sessions.clear(), ask_items(*arguments))[1])
+    assert ask_item(panel.alice, target, 'create', key='late', title='x') == (401, failure('session'))
+    assert worker.runtime.boots == 0 and worker.phase == 'stopped' and worker.is_alive() and panel.route.seen == []
+
+
+@pytest.mark.parametrize(('keys', 'expected'), [(('one', 'two'), [200, 409]), (('same', 'same'), [200, 200])])
+def test_simultaneous_moves_have_one_effect(panel, keys, expected):
+    target = selected(panel.alice)
+    item = ask_item(panel.alice, target, 'create', key='create-1', title='x')[1]['item']
+    answers = [panel.later(panel.alice, target, 'move', key=key, id=item['id'], revision=1, state='in_progress') for key in keys]
+    answers = sorted((answer.result(10) for answer in answers), key=lambda answer: answer[0])
+    assert [status for status, _ in answers] == expected
+    current, = ask_item(panel.alice, target)[1]['items']
+    assert current['revision'] == 2 and answers[0][1] == {'item': current}
+    assert answers[1][1] == {'item': current} or 'stale revision' in answers[1][1]['message']
+
+
+def test_a_slow_bot_holds_up_no_other_bot_and_its_queue_is_bounded(panel, monkeypatch):
+    alice, worker = panel.alice, panel.service.pumps['heron']
+    heron, crane = selected(alice), selected(alice, 'crane')
+    hold = Hold(panel.route)
+    slow = panel.later(alice, heron)
+    assert hold.entered.wait(5)
+    panel.route.during = None
+    ticks, tick = [], panel.service.tick
+    monkeypatch.setattr(panel.service, 'tick', lambda: (tick(), ticks.append(1)))
+    assert ask_item(alice, crane, 'create', key='create-1', title='x')[0] == 200
+    assert {row['bot'] for row in alice.post('/bots', json={}).json()} == {'heron', 'crane'}
+    until(lambda: len(ticks) > 2, timeout=5)
+    monkeypatch.setattr(host, 'DESK_WAIT', .2)
+    assert ask_item(alice, heron, 'create', key='late', title='x') == (503, failure('unavailable'))
+    waiting = [worker.ask_items() for _ in range(host.MAX_VISITS)]
+    assert ask_item(alice, heron, 'create', key='late', title='x') == (503, failure('unavailable'))
+    assert not slow.done()
+    hold.release.set()
+    assert slow.result(10) == (200, {'items': []}) and [future.result(5) for future in waiting] == [[]] * host.MAX_VISITS
+    assert [change for _, change in panel.route.seen if change and change['key'] == 'late'] == []
+
+
+def test_a_lost_answer_is_unknown_and_the_same_key_settles_it(panel):
+    target = selected(panel.alice)
+
+    def lose():
+        panel.route.during = None
+        raise httpx.ReadTimeout('secret detail')
+
+    panel.route.during = lose
+    assert ask_item(panel.alice, target, 'create', key='create-1', title='x') == (504, failure('no_answer', 'unknown'))
+    status, repeated = ask_item(panel.alice, target, 'create', key='create-1', title='x')
+    assert status == 200 and ask_item(panel.alice, target) == (200, {'items': [repeated['item']]})
+    panel.route.during = lose
+    assert ask_item(panel.alice, target) == (504, failure('no_answer'))
+
+
+def test_only_the_public_fields_of_an_item_leave_the_desk(panel):
+    target = selected(panel.alice)
+    item = ask_item(panel.alice, target, 'create', key='create-1', title='x')[1]['item']
+    panel.route.answer = [{**item, 'x-boot': 'secret', 'registration_id': 'secret'}]
+    assert ask_item(panel.alice, target) == (200, {'items': [item]})
+    for answer in ([{'id': 'secret'}], [{**item, 'revision': 'secret'}], [{**item, 'revision': True}], ['secret'], {'failure': 'secret'}):
+        panel.route.answer = answer
+        assert ask_item(panel.alice, target) == (504, failure('no_answer'))
+        assert ask_item(panel.alice, target, 'create', key='create-2', title='x') == (504, failure('no_answer', 'unknown'))
+    for status in (401, 403, 404, 503):
+        panel.route.answer = {'error': 'secret', 'status': status}
+        assert ask_item(panel.alice, target) == (503, failure('unavailable'))
+
+
+@pytest.mark.parametrize(('reply', 'status', 'code', 'outcome'), [
+    (None, 503, 'unavailable', 'unchanged'), (b'', 504, 'no_answer', 'unknown'), (b'[]\n', 504, 'no_answer', 'unknown'),
+    (b'{"error":"secret"}\n', 504, 'no_answer', 'unknown'), (b'{"failure":"other","sent":true}\n', 504, 'no_answer', 'unknown')])
+def test_a_host_that_disappears_leaves_an_explicit_outcome(api, reply, status, code, outcome):
+    client, server, _ = api
+    target = {'bot': 'heron', 'route': 'room', 'config_version': 'opened'}
+    client.headers['Origin'] = 'http://' + server.address
+    with tempfile.TemporaryDirectory(dir='/tmp') as state, socket.socket(socket.AF_UNIX) as control:
+        server.control = str(Path(state) / 'control.sock')
+
+        def serve():
+            connection, _ = control.accept()
+            with connection, connection.makefile('rb') as source:
+                source.readline()
+                connection.sendall(reply)
+
+        if reply is not None:
+            control.bind(server.control)
+            control.listen()
+            thread = threading.Thread(target=serve)
+            thread.start()
+        assert ask_item(client, target, 'create', key='create-1', title='x') == (status, failure(code, outcome))
+        if reply is not None:
+            thread.join(5)
+
+
+def test_the_desk_changes_items_of_a_real_unit(editor):
+    client, control, account = editor
+    client.timeout = 60
+    created = client.post('/create', json={'display_name': 'Reader'}).json()
+    target = selected(client, created['bot'])
+
+    def patient(*arguments, **fields):
+        return until(lambda: (answer := ask_item(client, target, *arguments, **fields))[0] != 503 and answer, timeout=90)
+
+    status, first = patient('create', key='create-1', title='发布 1.4')
+    assert status == 200 and patient('create', key='create-1', title='发布 1.4') == (200, first)
+    move = {'id': first['item']['id'], 'revision': 1, 'state': 'needs_you', 'prompt': '现在发布吗?'}
+    status, asked = patient('move', key='ask-1', **move)
+    assert status == 200 and asked['item']['revision'] == 2
+    status, refused = patient('move', key='ask-2', **move)
+    assert (status, refused) == (409, {**failure('refused'), 'message': 'stale revision: the Item is at 2'})
+    assert host.request_host(control, ['items', created['bot']]) == [asked['item']]
+    if account:
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setitem(client.headers, 'X-CSRF-Token', 'other')
+            assert client.post('/items', json=target).status_code == 403
+    assert client.post('/delete', json={key: created[key] for key in ('bot', 'route')}).status_code == 200
+    assert ask_item(client, target) == (409, failure('unknown_bot'))
 
 
 @pytest.mark.parametrize('arguments', [['--owner-gateway', 'http://gateway.example','--workspace-origin', 'https://deerflow.example'],

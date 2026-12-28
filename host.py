@@ -38,7 +38,34 @@ REVISION = re.compile('[0-9]{1,18}')
 MAX_VISITS = 8
 VISIT_WAIT = 180
 VISIT_ANSWER = 60
+DESK_WAIT = 20
+CONFIRM_WAIT = 10
 REPEAT = 'The outcome is unknown: repeat the same command with the same key'
+
+
+class Unsent(RuntimeError):
+    """An Item request that no unit received."""
+
+
+class SessionEnded(PermissionError):
+    """The desk did not confirm the session of the browser that waits for an Item request."""
+
+
+class UnknownBot(ValueError):
+    """No live registration matches. The reason stays out of the answer."""
+
+    def __init__(self):
+        super().__init__('unknown bot')
+
+
+ITEM_FAILURES = ((SessionEnded, 'session'), (PermissionError, 'owner'), (UnknownBot, 'unknown_bot'), (StaleProfile, 'stale_selection'),
+                 (ValueError, 'invalid'))
+
+
+def item_failure(error, sent):
+    """What a desk may know about an Item request that failed. The text of the error is for the operator only."""
+    code = next((code for kind, code in ITEM_FAILURES if isinstance(error, kind)), 'no_answer' if sent else 'unavailable')
+    return {'failure': code, 'sent': sent}
 
 
 class Resolved(dict):
@@ -79,19 +106,20 @@ class Pump(threading.Thread):
         self.visiting = threading.Lock()
         self.visits_closed = False
 
-    def ask_items(self, change=None):
+    def ask_items(self, change=None, gate=None):
         """Queue one Item request for this pump, which alone starts, uses and stops the unit. Returns its future.
 
         A future that is cancelled in time was never sent. Requests live in memory only: the operator repeats a lost one.
+        `gate` raises when the request may no longer be sent. The pump calls it before a wake and right before it sends.
         """
         with self.visiting:
             if self.visits_closed:
-                raise RuntimeError(self.no_visits())
+                raise Unsent(self.no_visits())
             self.visits = deque(visit for visit in self.visits if not visit[0].cancelled())
             if len(self.visits) >= MAX_VISITS:
-                raise RuntimeError(f'{MAX_VISITS} Item requests already wait for this Bot; nothing was sent')
+                raise Unsent(f'{MAX_VISITS} Item requests already wait for this Bot; nothing was sent')
             future = Future()
-            self.visits.append((future, change))
+            self.visits.append((future, change, gate))
             return future
 
     def no_visits(self):
@@ -102,8 +130,8 @@ class Pump(threading.Thread):
         with self.visiting:
             self.visits_closed = True
             visits, self.visits = self.visits, deque()
-        for future, change in visits:
-            self.refuse_visit(future, RuntimeError(self.no_visits()))
+        for future, *_ in visits:
+            self.refuse_visit(future, Unsent(self.no_visits()))
 
     @staticmethod
     def refuse_visit(future, error):
@@ -118,13 +146,28 @@ class Pump(threading.Thread):
                     return visit
         return None
 
-    def serve_visit(self, future, change):
+    def admit_visit(self, future, gate):
+        """Whether the request may still be sent. A gate that breaks refuses, and never ends the pump."""
+        if future.cancelled():
+            return False
+        try:
+            if gate:
+                gate()
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+            known = isinstance(error, (PermissionError, UnknownBot, StaleProfile))
+            self.refuse_visit(future, error if known else Unsent(f'the last check broke: {type(error).__name__}; nothing was sent'))
+            return False
+        return True
+
+    def serve_visit(self, future, change, gate=None):
         """Answer one Item request between two turns, and wake the unit for it. False: a stop was not confirmed.
 
         No Run and no message is created. A wake that fails is the answer to this request and leaves the Bot asleep:
         without a waiting message there would be no retry token to release a blocked one.
         """
         if self.phase == 'stopped':
+            if not self.admit_visit(future, gate):
+                return True
             if not self.admit_wake():
                 self.refuse_visit(future, PermissionError(f'owner not verified: {self.held}; nothing was sent'))
                 return True
@@ -133,14 +176,16 @@ class Pump(threading.Thread):
             except (*BOOT_ERRORS, sqlite3.Error) as error:
                 self.provision_refused = False
                 traceback.print_exc()
-                self.refuse_visit(future, RuntimeError(f'the unit did not start: {error}; nothing was sent'))
+                self.refuse_visit(future, Unsent(f'the unit did not start: {error}; nothing was sent'))
                 return self.shutdown.is_set() or self.revoked.is_set() or self.leave_unit()
+        admitted = self.shutdown.is_set() or self.revoked.is_set() or self.admit_visit(future, gate)
         if self.shutdown.is_set() or self.revoked.is_set():
-            self.refuse_visit(future, PermissionError(f'owner not verified: {self.held}; nothing was sent') if self.revoked.is_set()
-                              else RuntimeError('the Bot is stopping; nothing was sent'))
+            if not future.done():
+                self.refuse_visit(future, PermissionError(f'owner not verified: {self.held}; nothing was sent') if self.revoked.is_set()
+                                  else Unsent('the Bot is stopping; nothing was sent'))
             return True
         self.phase = 'idle'
-        if not future.set_running_or_notify_cancel():
+        if not admitted or not future.set_running_or_notify_cancel():
             return True
         try:
             future.set_result(self.runtime.items(change))
@@ -853,18 +898,50 @@ class Host:
                                  'item <bot> move <key> <id> <revision> <state> [<prompt>]')
         worker = self.pumps.get(bot)
         if not worker or self.store.registration_id(bot) != worker.registration_id or self.store.deleting(bot):
-            raise ValueError('unknown bot')
+            raise UnknownBot
         return worker, change
 
-    def answer_items(self, worker, change):
+    def desk_item_request(self, account, command, confirm):
+        """The worker, the change and the gate of an Item command from a desk. Like `item_request` it only reads the store.
+
+        A desk names the route and the configuration version that it shows, so a Bot registered again under the same
+        name and route is refused. The gate asks everything again: the owner, then the session through `confirm`, and
+        last the registration, which is a local read. The worker belongs to one registration, whose ID never returns.
+        """
+        if (account is not None) != bool(self.owners):
+            raise ValueError('the desk and the host run in different modes')
+        match command:
+            case ['items' | 'item' as name, str() as bot, str() as route, str() as version, *change]:
+                worker, change = self.item_request([name, bot, *change])
+            case _:
+                raise ValueError('a desk Item command must name the Bot, its route and its configuration version')
+
+        def selected():
+            found = self.store.selection(bot, route, account)
+            if not found or found[0] != worker.registration_id:
+                raise UnknownBot
+            if found[1] != version:
+                raise StaleProfile('the Bot changed since this version')
+
+        def gate():
+            if worker.refusal and (refusal := worker.refusal()):
+                raise PermissionError(f'owner not verified: {refusal}')
+            confirm()
+            selected()
+
+        selected()
+        return worker, change, gate
+
+    def answer_items(self, worker, change, gate=None, patience=None):
         """Wait for the pump of one registration, without the command lock. Every wait here has an end."""
+        patience = VISIT_WAIT if patience is None else patience
         if worker.refusal and (refusal := worker.refusal()):
             raise PermissionError(f'owner not verified: {refusal}; nothing was sent')
-        future = worker.ask_items(change)
-        wait([future], VISIT_WAIT)
+        future = worker.ask_items(change, gate)
+        wait([future], patience)
         if future.cancel():
-            raise RuntimeError(f'the Bot had no time for an Item request within {VISIT_WAIT} seconds (phase {worker.phase}, '
-                               f'snapshot {worker.snapshot}); nothing was sent. Repeat the command later')
+            raise Unsent(f'the Bot had no time for an Item request within {patience} seconds (phase {worker.phase}, '
+                         f'snapshot {worker.snapshot}); nothing was sent. Repeat the command later')
         wait([future], VISIT_ANSWER)
         if not future.done():
             raise RuntimeError(f'the unit did not answer in time. {REPEAT}')
@@ -1025,6 +1102,41 @@ class Handler(socketserver.StreamRequestHandler):
         except (httpx.HTTPError, OSError, ValueError, RuntimeError, sqlite3.Error):
             return
 
+    def confirm(self):
+        """Ask the waiting desk whether its session still holds. No answer in time is a refusal."""
+        try:
+            self.request.settimeout(CONFIRM_WAIT)
+            self.wfile.write(b'{"confirm":true}\n')
+            held = json.loads(self.rfile.readline(4096)) == {'confirmed': True}
+        except (OSError, ValueError):
+            held = False
+        if not held:
+            raise SessionEnded('the desk did not confirm the session')
+
+    def desk_items(self, account, command):
+        """Answer an Item command of a desk with `answer`, or with `failure` and whether the unit may have received it.
+
+        The command lock covers the lookup only. The answer passes the same gate as the request, so a session, an owner
+        or a registration that ended in between gets no Item.
+        """
+        host = self.server.host
+        try:
+            with self.server.commands:
+                if self.server.closing:
+                    raise Unsent('host stopping')
+                worker, change, gate = host.desk_item_request(account, command, self.confirm)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+            return item_failure(error, sent=False)
+        try:
+            answer = host.answer_items(worker, change, gate, DESK_WAIT)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+            return item_failure(error, sent=not isinstance(error, (Unsent, PermissionError, UnknownBot, StaleProfile)))
+        try:
+            gate()
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+            return item_failure(error, sent=True)
+        return {'answer': answer}
+
     def run(self, command):
         host = self.server.host
         if isinstance(command, list) and command[:1] and command[0] in ('enroll-owner', 'im-binding', 'im-registrations', 'im-send', 'im-receipt', 'webhook-send'):
@@ -1062,7 +1174,10 @@ class Handler(socketserver.StreamRequestHandler):
                         return self.stream(account, bot, route, seq, run_id)
                     finally:
                         self.server.subscribers.release()
-            result = self.run(command)
+                case ['desk', account, ['items' | 'item', *_] as item_command]:
+                    result = self.desk_items(account, item_command)
+                case _:
+                    result = self.run(command)
         except (OSError, RuntimeError, ValueError, TypeError, sqlite3.Error, subprocess.SubprocessError, owner.Unverified) as error:
             result = {'error': str(error), **({'denied': True} if isinstance(error, (PermissionError, owner.Unverified)) else {})}
         self.wfile.write(json.dumps(result).encode() + b'\n')

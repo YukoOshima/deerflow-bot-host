@@ -12,6 +12,7 @@ Owner mode is opt-in through `--owner-gateway`. Without it the host and the desk
 | Who sends this browser request? | The DeerFlow session cookie | Every request, and every 30 seconds of an open stream |
 | May this IM adapter reach the Bot? | `registration_id`, and the owner's PAT | Every `im-*` command |
 | May the operator read or change [Items](README.md#items)? | The owner's PAT | Every `items` and `item` command, and again before a wake |
+| May this browser read or change Items? | The session cookie, and the owner's PAT | On arrival, before a wake, right before the request reaches the unit, and before its answer leaves the host. See the [Item API](README.md#item-api-of-the-desk). |
 
 Both credentials go to `GET /api/v1/auth/me` of the classic Gateway, which rejects a revoked or expired token, a changed session version and a disabled account. The account ID comes from that answer only. An administrator gets no access to the Bots of others.
 
@@ -86,7 +87,7 @@ The older operator command `send ROUTE EVENT_ID TEXT` still queues a message for
 
 - A verdict can be up to 30 seconds old. A Gateway that hangs adds up to 10 seconds, and ending a local unit about 3 more. A Kubernetes Pod also gets its termination grace period, and its boot wait can delay the stop.
 - One failed check pauses the unit, so a Gateway restart interrupts running turns. Three interruptions of one turn block its queue until the owner retries it.
-- A PAT survives a logout and a password change. The classic Gateway also accepts a copied session cookie after a logout until it expires. Disable the account or revoke the PAT to stop the Bots.
+- A PAT survives a logout and a password change. The classic Gateway also accepts a copied session cookie after a logout until it expires. Disable the account or revoke the PAT to stop the Bots. For the same reason an Item request that waits during a plain logout still counts as signed in: the desk sees only what the Gateway refuses. A page must drop its pending Item requests and answers when its user signs out.
 - An external write that was already sent cannot be recalled.
 - The frontend process must reach the desk at `127.0.0.1`. The stock Compose frontend cannot: it runs in its own network namespace, and its image was built without the `/bot-desk/` rewrite. Run the frontend on the host, or build an image and share the network namespace.
 - When a stop fails twice, the Bot is `blocked` and may still run. Stop it by hand, then use `confirm-stop`. The host shows the `stop_token` for it once the revocation has ended. It remembers the interrupted Run until a stop is confirmed and records it before the queue continues. That memory ends with the host process.
