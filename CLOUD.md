@@ -176,7 +176,7 @@ These need changes outside the cloud modules:
 
 ## Limits
 
-- Snapshots are manual and need a stopped host. A Bot returns to service from one only by a [manual restore](SNAPSHOTS.md#restore-a-lost-kubernetes-volume) after its volume was lost; see [the limits](SNAPSHOTS.md#limits-of-the-restore).
+- Snapshots are off by default. They are made by hand with a stopped host, or [at every idle stop](SNAPSHOTS.md#idle-snapshots-on-kubernetes) as an opt-in that needs an image with the DeerFlow drain API. A Bot returns to service from one only by a [manual restore](SNAPSHOTS.md#restore-a-lost-kubernetes-volume) after its volume was lost; see [the limits](SNAPSHOTS.md#limits-of-the-restore).
 - Every abrupt node loss needs a manual release, including a reclaimed spot node and a deleted Node object. Use nodes that end gracefully.
 - While the host is down, a deleted Pod stays `Terminating` because of the finalizer. This also holds up `kubectl drain`. Start the host or run `stop`.
 - The proof trusts the kubelet, the Kubernetes API and its administrators. Someone who edits Pod status or finalizers can forge it.

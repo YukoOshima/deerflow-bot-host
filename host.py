@@ -331,10 +331,16 @@ class Pump(threading.Thread):
         """Back up the stopped unit. Mail, a delete, a shutdown and a revoked owner end the wait and the publication."""
         def admitted():
             self.snapshot = 'publishing'
+            refusal = self.refusal and self.refusal()
+            return f'owner not verified: {refusal}' if refusal else None
 
         self.snapshot = 'queued'
         self.snapshot = self.snapshots.take(self.bot, self.runtime, self.drained,
                                             lambda: self.shutdown.is_set() or self.revoked.is_set(), admitted)
+
+    def settle_snapshot(self):
+        """Whether no maintenance Pod of the snapshot can still write. An unproven end blocks the Bot like any other stop."""
+        return not getattr(self.runtime, 'owns_boot', False) or self.finish_idle_stop()
 
     def loop(self):
         last = time.monotonic()
@@ -397,6 +403,8 @@ class Pump(threading.Thread):
                     return
                 if self.snapshots and not self.shutdown.is_set() and not self.revoked.is_set():
                     self.take_snapshot()
+                    if not self.settle_snapshot():
+                        return
                 self.end_watch()
             else:
                 self.shutdown.wait(.025)
@@ -419,11 +427,16 @@ class Host:
         proxy = model_proxy.shared()
         self.model = proxy.model if proxy else None
         self.cloud = None
+        publisher = idle_snapshot.IdleSnapshots
         if backend == 'kubernetes':
             from cloud import Cluster
+            from cloud_snapshot import CloudIdleSnapshots
             if proxy:
                 raise ValueError('Kubernetes units cannot reach the host loopback model proxy')
             self.cloud = Cluster()
+            publisher = CloudIdleSnapshots
+            if target:
+                target = self.cloud.bucket, self.cloud.endpoint
         elif issubclass(self.backend, CellRuntime):
             cells.shared()
         self.catalog = None
@@ -440,7 +453,7 @@ class Host:
             raise
         self.sentinel = sentinel.Sentinel(self.store)
         self.owners = owner.Owners(gateway, self.store) if gateway else None
-        self.snapshots = idle_snapshot.IdleSnapshots(self.store, target, publishers) if target else None
+        self.snapshots = publisher(self.store, target, publishers) if target else None
         self.sweeper = idle_snapshot.RetiredSweeper(self.store)
         self.pumps = {}
         self.tick()

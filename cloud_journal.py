@@ -157,3 +157,9 @@ def stop_evidence(pod):
         if not all(map(_ended, statuses.values())):
             return None
     return TERMINATED
+
+
+def exit_code(pod, name):
+    """How one container of a Pod with stop evidence ended, or None if the kubelet reported no such container."""
+    statuses = _by_name(pod.get('status', {}).get('containerStatuses')) or {}
+    return statuses[name]['state']['terminated']['exitCode'] if name in statuses else None

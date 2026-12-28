@@ -2,12 +2,13 @@
 import json
 import os
 import re
+import signal
 import subprocess
 import time
 
 import httpx
 
-from cloud_journal import BootJournal, WriterFence, is_name, stop_evidence
+from cloud_journal import BootJournal, WriterFence, exit_code, is_name, stop_evidence
 from object_store import Snapshots
 from runtime import ProcessRuntime
 
@@ -133,6 +134,8 @@ class Cluster:
 
 
 class KubernetesRuntime(ProcessRuntime):
+    needs_drain = True
+
     def __init__(self, root, cluster, store):
         super().__init__(root)
         self.cluster, self.store = cluster, store
@@ -143,6 +146,7 @@ class KubernetesRuntime(ProcessRuntime):
         self.snapshots = Snapshots(cluster.bucket, f'bots/{self.unit}/', cluster.endpoint) if cluster.bucket else None
         self.owns_boot = False
         self.pod_uid = None
+        self.gateway_exit = None
         self.reconnected_run = None
         self.journal = BootJournal(self._beside('.boot'), self.unit, lambda: self.volume)
 
@@ -356,6 +360,7 @@ class KubernetesRuntime(ProcessRuntime):
         """Record the boot on the host disk before the first request that can start a writer."""
         boot = self.journal.open(boot)['boot']
         self.owns_boot = True
+        self.gateway_exit = None
         self._create('secrets', 'Secret', immutable=True, stringData=secret)
         self.journal.update(requested=True)
         try:
@@ -474,7 +479,18 @@ class KubernetesRuntime(ProcessRuntime):
         if evidence:
             seen = {'node': pod['spec']['nodeName']} if pod['spec'].get('nodeName') else {}
             self.journal.update(stopped=evidence, **seen)
+            self.gateway_exit = exit_code(pod, 'gateway')
         return evidence is not None
+
+    def unquiesced(self):
+        """The child here is only the port-forward, so the report of the kubelet on the Gateway container decides."""
+        if self.child or self.lease or self.owns_boot or self.journal.read():
+            return 'no confirmed stop'
+        if self.gateway_exit is None:
+            return 'the kubelet did not report how the Gateway ended'
+        if self.gateway_exit not in (0, 128 + signal.SIGTERM):
+            return f'the Gateway ended with {self.gateway_exit} instead of a clean stop'
+        return None
 
     def _pod_released(self):
         """Take off this backend's own finalizer only. The API server and the kubelet still decide on the removal."""

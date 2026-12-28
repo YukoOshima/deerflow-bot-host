@@ -41,6 +41,7 @@ from fixtures import until
 from host import Host, Pump
 from object_store import SnapshotConflict, Snapshots
 from runtime import PLUGIN, ProcessRuntime, exclusive
+from test_idle_snapshot import Bridge
 from unit.launch import advance
 from unit_snapshot import SnapshotRefused, restore_unit
 
@@ -129,7 +130,7 @@ class Api(BaseHTTPRequestHandler):
         if current['kind'] == 'Pod':
             current['metadata']['deletionTimestamp'] = 'now'
             if self.server.kubelet and current['spec'].get('nodeName'):
-                ended = {'terminated': {'exitCode': self.server.end_containers()}}
+                ended = {'terminated': {'exitCode': self.server.end_containers(current)}}
                 current['status'] = {'phase': 'Succeeded', 'containerStatuses': container_statuses(current, ended)}
                 detach(self.server, current)
             self.collect(current)
@@ -183,14 +184,14 @@ def loopback_client(port):
 @pytest.fixture
 def cluster(monkeypatch):
     kubernetes = pytest.importorskip('kubernetes')
-    for key in ('BOT_MODEL_API_KEY', 'BOT_SNAPSHOT_ENDPOINT', 'BOT_SNAPSHOT_BUCKET'):
+    for key in ('BOT_MODEL_API_KEY', 'BOT_SNAPSHOT_ENDPOINT', 'BOT_SNAPSHOT_BUCKET', 'BOT_SNAPSHOT_ON_IDLE', 'BOT_SNAPSHOT_PUBLISHERS'):
         monkeypatch.delenv(key, raising=False)
     for key, value in [('CONTEXT', 'local-test'), ('NAMESPACE', 'sandbox'), ('IMAGE', 'test:1'), ('STORAGE_CLASS', 'csi')]:
         monkeypatch.setenv('BOT_KUBE_' + key, value)
     with HTTPServer(('127.0.0.1', 0), Api) as server:
         server.reclaim, server.posts = True, []
         server.kubelet, server.forced, server.conflicts = True, False, 0
-        server.end_containers = lambda: 0
+        server.end_containers = lambda pod: 0
         server.patches, server.rejects, server.forbidden = [], set(), set()
         server.renewed, server.created, server.unanswered = False, 0, set()
         server.resources = {'/api/v1/namespaces/sandbox': {'metadata': {'uid': 'cluster-a'}},
@@ -1575,7 +1576,7 @@ class MaintenanceNode:
         self.process = None
         self.forwards = []
         self.exits = []
-        cluster.end_containers, cluster.node = self.end, self
+        cluster.end_containers, cluster.node = lambda pod: self.end(), self
 
     def fill(self, unit, epoch):
         (self.volume / 'db').mkdir(parents=True)
@@ -3319,6 +3320,380 @@ def test_only_the_exact_restored_status_after_an_upload_counts(monkeypatch, repo
     else:
         delivery.deliver(Path('archive'), JOB)
         delivery._send.assert_called_once_with(Path('archive'), 7)
+
+
+class IdleNodes:
+    """A volume for each unit, with the real boot guard for its Gateway Pods and the real program for its maintenance Pods."""
+
+    def __init__(self, cluster, root):
+        self.cluster, self.root = cluster, root
+        self.units, self.events, self.overlaps = {}, [], []
+        self.drained, self.exit, self.before_stop, self.patience = 'drained', 0, lambda: None, 0
+        cluster.end_containers = self.end
+
+    def unit(self, runtime):
+        if runtime.name not in self.units:
+            root = self.root / runtime.name
+            root.mkdir()
+            node = MaintenanceNode(self.cluster, root)
+            self.cluster.end_containers = self.end
+            node.fill(runtime.unit, 1)
+            (node.volume / '.generation').unlink()
+            self.units[runtime.name] = node, GatewayPod(self.cluster, node.volume)
+        return self.units[runtime.name]
+
+    def forward(self, runtime, log):
+        node, gateway = self.unit(runtime)
+        secret = self.cluster.resources[f'{runtime.base}/secrets/{runtime.name}']['stringData']
+        kind = 'maintenance' if 'JOB' in secret else 'gateway'
+        self.events.append((runtime.root.name, kind))
+        if kind == 'gateway' and node.process:
+            self.overlaps.append(runtime.root.name)
+        return (node if kind == 'maintenance' else gateway).forward(runtime, log)
+
+    def drain(self, runtime):
+        self.before_stop()
+        return self.drained
+
+    def end(self, pod):
+        if pod['spec']['containers'][0]['name'] == 'maintenance' and pod['metadata']['name'] in self.units:
+            return self.units[pod['metadata']['name']][0].end()
+        return self.exit
+
+    def maintained(self):
+        return [bot for bot, kind in self.events if kind == 'maintenance']
+
+
+@pytest.fixture
+def idling(cluster, tmp_path, monkeypatch):
+    """A host with snapshots at idle and one publisher. The upload runs in the real child process against a loopback S3."""
+    moto = pytest.importorskip('moto')
+    monkeypatch.delenv('BOT_DEERFLOW_ROOT', raising=False)
+    for name, value in {'idle_snapshot.SETTLE': 0, 'idle_snapshot.SWEEP_POLL': .02, 'idle_snapshot.SWEEP_FIRST': .1,
+                        'idle_snapshot.SWEEP_LAST': .4, 'owner.INTERVAL': .1, 'host.HELD_RETRY': .05, 'host.REVOKE_GRACE': .1}.items():
+        monkeypatch.setattr(name, value)
+    monkeypatch.setattr(cloud_snapshot, 'POLL', .02)
+    wait_for, nodes = cloud.wait_for, IdleNodes(cluster, tmp_path / 'nodes')
+    nodes.root.mkdir()
+    monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=nodes.patience))
+    monkeypatch.setattr(cloud.KubernetesRuntime, '_forward', lambda runtime, log: nodes.forward(runtime, log))
+    monkeypatch.setattr(cloud.KubernetesRuntime, 'drain', lambda runtime: nodes.drain(runtime))
+    with moto.mock_aws():
+        for key, value in {**CREDENTIALS, 'AWS_DEFAULT_REGION': 'us-east-1'}.items():
+            monkeypatch.setenv(key, value)
+        Snapshots(BUCKET, 'bots/').client.create_bucket(Bucket=BUCKET)
+        bridge = Bridge()
+        for key, value in {'ON_IDLE': '1', 'BUCKET': BUCKET, 'ENDPOINT': bridge.url, 'PUBLISHERS': '1'}.items():
+            monkeypatch.setenv('BOT_SNAPSHOT_' + key, value)
+        host = Host(tmp_path / 'state', 'kubernetes', idle=0, pump=RehearsedPump)
+        try:
+            host.execute('register', 'heron', 'chat')
+            yield SimpleNamespace(host=host, nodes=nodes, bridge=bridge, state=tmp_path / 'state', pump=host.pumps['heron'])
+        finally:
+            bridge.gate = lambda method, path: None
+            for release in bridge.releases:
+                release.set()
+            host.close()
+            for node, _ in nodes.units.values():
+                node.end()
+            bridge.close()
+    assert nodes.overlaps == []
+
+
+def ask(idling, seq, route='chat'):
+    idling.host.execute('send', route, str(seq), 'hello')
+
+
+def snapshot_of(idling, bot='heron'):
+    return next(row['snapshot'] for row in idling.host.execute('status') if row['bot'] == bot)
+
+
+def reaches(idling, state, epoch, bot='heron'):
+    return until(lambda: snapshot_of(idling, bot) == {'state': state, 'epoch': epoch}, timeout=20)
+
+
+def hold_transfer(monkeypatch):
+    """Hold the first transfer from a maintenance Pod until it is released or cancelled."""
+    receive, arrived, release = cloud_snapshot.Tunnel._receive, threading.Event(), threading.Event()
+
+    def held(tunnel, target, size):
+        if not arrived.is_set():
+            arrived.set()
+            until(lambda: release.is_set() or tunnel.cancelled())
+        return receive(tunnel, target, size)
+
+    monkeypatch.setattr(cloud_snapshot.Tunnel, '_receive', held)
+    return arrived, release
+
+
+def hold_at(idling, monkeypatch, stage):
+    """Hold the first snapshot at the check of the bucket, at the transfer from the Pod or at the upload."""
+    if stage == 'transfer':
+        return hold_transfer(monkeypatch)
+    return idling.bridge.hold(*(('GET', '/MANIFEST') if stage == 'probe' else ('PUT', '/payload-')))
+
+
+def assert_no_boot(cluster, idling, bot='heron'):
+    assert not {'pods', 'secrets'} & kinds(cluster) and not (idling.state / f'units/{bot}.boot').exists()
+    assert not (idling.state / f'units/{bot}.snapshot').exists()
+
+
+def test_every_idle_stop_of_a_cloud_unit_stores_its_epoch_through_the_maintenance_pod(cluster, idling, tmp_path, monkeypatch):
+    created, create_pod = [], cloud.KubernetesRuntime._create_pod
+
+    def observe(runtime, *arguments):
+        if runtime.journal.read()['boot'].startswith('maintenance-'):
+            created.append((json.dumps(cluster.resources), runtime.gateway_exit, runtime.status(), runtime.lease, stored()))
+        return create_pod(runtime, *arguments)
+
+    monkeypatch.setattr(cloud.KubernetesRuntime, '_create_pod', observe)
+    for seq in (1, 2):
+        ask(idling, seq)
+        reaches(idling, 'stored', seq)
+    assert idling.nodes.events == [('heron', 'gateway'), ('heron', 'maintenance')] * 2
+    resources, *stopped = created[0]
+    assert '/pods/' not in resources and stopped == [None, 'stopped', None, []]
+    assert not any(value in resources for value in (*CREDENTIALS.values(), BUCKET, 'AWS_'))
+    assert_no_boot(cluster, idling)
+    unit = idling.pump.runtime.unit
+    (row,) = ledger(idling.state, 'SELECT unit,bucket,endpoint,epoch,tail FROM snapshots')
+    assert row == (unit, BUCKET, idling.bridge.url, 2, 2) and 'snapshot' not in idling.host.as_desk(None, ['status'])[0]
+    storage = Snapshots(BUCKET, f'bots/{unit}/')
+    for epoch in (1, 2):
+        restore_unit(storage, unit, epoch, tmp_path / f'restored-{epoch}')
+    idling.host.close()
+    assert take(idling.state, unit, 2)['manifest'] == storage.published(2)
+
+
+def test_a_bucket_alone_starts_no_maintenance_pod(idling, tmp_path, monkeypatch):
+    monkeypatch.delenv('BOT_SNAPSHOT_ON_IDLE')
+    host = Host(tmp_path / 'other', 'kubernetes', idle=0, pump=RehearsedPump)
+    try:
+        host.execute('register', 'crane', 'other')
+        host.execute('send', 'other', '1', 'hello')
+        until(lambda: host.store.receipt('crane', 1)['reply'] and host.pumps['crane'].phase == 'stopped')
+        assert host.snapshots is None and 'snapshot' not in host.execute('status')[0]
+    finally:
+        host.close()
+    assert idling.nodes.maintained() == stored() == idling.bridge.seen == []
+
+
+@pytest.mark.parametrize('drained,code,reason', [
+    (None, 0, 'no drain API'), ('timed_out', 0, 'drain ended with timed_out'), ('failed: ConnectError', 0, 'drain ended with failed'),
+    ('drained', 137, 'ended with 137'), ('drained', 1, 'ended with 1 ')])
+def test_a_cloud_stop_without_a_proven_quiet_end_is_not_backed_up(idling, capfd, drained, code, reason):
+    idling.nodes.drained, idling.nodes.exit = drained, code
+    ask(idling, 1)
+    reaches(idling, 'skipped', None)
+    assert reason in capfd.readouterr().out and idling.nodes.maintained() == idling.bridge.seen == []
+    assert idling.host.store.snapshot('heron') is None and idling.pump.error is None
+    idling.nodes.drained, idling.nodes.exit = 'drained', 128 + signal.SIGTERM
+    ask(idling, 2)
+    reaches(idling, 'stored', 2)
+
+
+def test_only_the_kubelet_report_on_the_gateway_shows_a_quiet_stop(cluster, booted):
+    assert booted.unquiesced() == 'no confirmed stop'
+    cluster.conflicts = 1
+    with pytest.raises(RuntimeError, match='unconfirmed'):
+        booted.pause()
+    assert booted.unquiesced() == 'no confirmed stop'
+    booted.pause()
+    assert booted.unquiesced() is None
+    booted.provision()
+    booted._launch(BOOT, 8080, None)
+    pod = cluster.resources[pod_path(booted)]
+    detach(cluster, pod)
+    pod['spec'].pop('nodeName')
+    pod['status'] = {'phase': 'Pending'}
+    booted.journal.path.write_text(json.dumps({**booted.journal.read(), 'node': None}))
+    booted.pause()
+    assert booted.journal.read() is None and 'did not report' in booted.unquiesced()
+
+
+@pytest.mark.parametrize('stage', ['probe', 'transfer', 'upload'])
+def test_mail_ends_a_cloud_snapshot_and_is_answered_after_the_pod_stopped(cluster, idling, monkeypatch, stage):
+    arrived, release = hold_at(idling, monkeypatch, stage)
+    ask(idling, 1)
+    assert arrived.wait(15) and snapshot_of(idling) == {'state': 'publishing', 'epoch': None}
+    ask(idling, 2)
+    until(lambda: idling.host.store.receipt('heron', 2)['reply'])
+    release.set()
+    reaches(idling, 'stored', 2)
+    pods = ['gateway', *(['maintenance'] if stage != 'probe' else []), 'gateway', 'maintenance']
+    assert [kind for _, kind in idling.nodes.events] == pods
+    assert not any('/epochs/1/MANIFEST' in key for key in stored())
+    assert_no_boot(cluster, idling)
+
+
+@pytest.mark.parametrize('stage', ['probe', 'transfer', 'upload'])
+def test_a_delete_during_a_cloud_snapshot_leaves_no_resource_and_no_late_object(cluster, idling, monkeypatch, stage):
+    arrived, release = hold_at(idling, monkeypatch, stage)
+    ask(idling, 1)
+    assert arrived.wait(15)
+    unit = idling.pump.runtime.unit
+    idling.host.execute('delete', 'heron')
+    until(lambda: not idling.host.store.catalog())
+    assert stored() == [] and kinds(cluster) == set() and not list((idling.state / 'units').iterdir())
+    retired, = idling.host.execute('retired-snapshots')
+    assert (retired['unit'], retired['bucket'], retired['endpoint']) == (unit, BUCKET, idling.bridge.url)
+    if stage == 'upload':
+        idling.bridge.gate = lambda method, path: 403
+        release.set()
+        until(stored)
+        idling.bridge.gate = lambda method, path: None
+        until(lambda: not stored())
+    assert ledger(idling.state, 'SELECT * FROM snapshots') == []
+
+
+@pytest.mark.parametrize('stage', ['probe', 'transfer', 'upload'])
+def test_a_host_stop_ends_a_cloud_snapshot_and_the_next_host_continues(cluster, idling, monkeypatch, stage):
+    arrived, release = hold_at(idling, monkeypatch, stage)
+    ask(idling, 1)
+    assert arrived.wait(15)
+    idling.host.close()
+    release.set()
+    assert idling.pump.snapshot == 'interrupted' and idling.pump.error is None
+    assert ledger(idling.state, 'SELECT epoch FROM snapshots') == [(None,)]
+    assert_no_boot(cluster, idling)
+    idling.host = Host(idling.state, 'kubernetes', idle=0, pump=RehearsedPump)
+    try:
+        ask(idling, 2)
+        reaches(idling, 'stored', 2)
+    finally:
+        idling.host.close()
+
+
+@pytest.mark.parametrize('stage', ['admission', 'transfer', 'upload'])
+def test_a_refused_owner_gets_no_cloud_snapshot(cluster, idling, monkeypatch, stage):
+    refusals = []
+    idling.pump.refusal = lambda: refusals[0] if refusals else None
+    if stage == 'admission':
+        monkeypatch.setattr('owner.INTERVAL', 60)
+        idling.nodes.before_stop = lambda: refusals.append('revoked')
+        ask(idling, 1)
+        reaches(idling, 'skipped', None)
+        assert idling.nodes.maintained() == idling.bridge.seen == []
+    else:
+        arrived, release = hold_at(idling, monkeypatch, stage)
+        ask(idling, 1)
+        assert arrived.wait(15)
+        refusals.append('revoked')
+        reaches(idling, 'interrupted', None)
+        until(lambda: idling.pump.watch is None and not idling.pump.revoked.is_set())
+        assert idling.pump.held == 'revoked'
+        release.set()
+    assert_no_boot(cluster, idling)
+    idling.nodes.before_stop = lambda: None
+    refusals.clear()
+    ask(idling, 2)
+    reaches(idling, 'stored', 2)
+
+
+def test_mail_never_ends_a_maintenance_pod_that_does_not_run_yet(cluster, idling, monkeypatch):
+    """The kubelet may never report how a container ended that did not start, and that would fence the Bot."""
+    idling.nodes.patience = 15
+    running, asked, started = cloud.KubernetesRuntime._running, threading.Event(), threading.Event()
+
+    def starting(runtime, **options):
+        if runtime.journal.read()['boot'].startswith('maintenance-') and not started.is_set():
+            asked.set()
+            return False
+        return running(runtime, **options)
+
+    monkeypatch.setattr(cloud.KubernetesRuntime, '_running', starting)
+    ask(idling, 1)
+    assert asked.wait(15)
+    ask(idling, 2)
+    asked.clear()
+    assert asked.wait(5)
+    pod = cluster.resources[pod_path(idling.pump.runtime)]
+    assert 'deletionTimestamp' not in pod['metadata'] and not idling.host.store.receipt('heron', 2)['reply']
+    started.set()
+    until(lambda: idling.host.store.receipt('heron', 2)['reply'])
+    reaches(idling, 'stored', 2)
+    assert idling.pump.error is None
+
+
+def test_a_maintenance_pod_without_a_proven_stop_blocks_only_its_bot(cluster, idling, monkeypatch):
+    host = idling.host
+    host.execute('register', 'crane', 'other')
+    host.pumps['crane'].idle = 60
+    arrived, release = hold_transfer(monkeypatch)
+    ask(idling, 1)
+    assert arrived.wait(15)
+    cluster.kubelet = False
+    release.set()
+    until(lambda: not idling.pump.is_alive())
+    ask(idling, 2)
+    ask(idling, 1, 'other')
+    until(lambda: host.store.receipt('crane', 1)['reply'])
+    row = next(row for row in host.execute('status') if row['bot'] == 'heron')
+    assert (row['phase'], row['snapshot']) == ('blocked', {'state': 'failed', 'epoch': None}) and 'stop not confirmed' in row['error']
+    assert row['cloud_boot']['state'] == 'writer may run' and row['cloud_boot']['boot'].startswith('maintenance-')
+    assert stored() == [] and host.store.receipt('heron', 2)['reply'] is None and cluster.patches[1:] == []
+    unit = idling.pump.runtime
+    node, _ = idling.nodes.units[unit.name]
+    pod = cluster.resources[pod_path(unit)]
+    pod['status']['containerStatuses'] = container_statuses(pod, {'terminated': {'exitCode': node.end()}})
+    detach(cluster, pod)
+    cluster.kubelet = True
+    host.execute('confirm-stop', 'heron', row['stop_token'])
+    until(lambda: host.store.receipt('heron', 2)['reply'])
+    reaches(idling, 'stored', 2)
+
+
+@pytest.mark.parametrize('case,pods', [('rejected pod', 0), ('open restore', 0), ('no bucket', 0), ('foreign file', 1), ('damaged archive', 1)])
+def test_a_failed_cloud_snapshot_leaves_no_fence_and_the_bot_keeps_working(cluster, idling, monkeypatch, case, pods):
+    store, fetch = idling.host.store, cloud_snapshot.Tunnel.fetch
+
+    def damaged(tunnel, target):
+        fetch(tunnel, target)
+        target.write_bytes(target.read_bytes()[:-1] + b'x')
+
+    def before_stop():
+        match case:
+            case 'rejected pod':
+                cluster.rejects = {'Pod'}
+            case 'open restore':
+                store.db.execute("INSERT INTO restores(bot,operation,unit,epoch,lost_volume) VALUES('heron','one','one',1,'pv')")
+            case 'no bucket':
+                idling.bridge.gate = lambda method, path: 403
+            case 'foreign file':
+                (idling.nodes.unit(idling.pump.runtime)[0].volume / 'notes.txt').write_text('unsupported')
+            case 'damaged archive':
+                monkeypatch.setattr(cloud_snapshot.Tunnel, 'fetch', damaged)
+
+    idling.nodes.before_stop = before_stop
+    ask(idling, 1)
+    reaches(idling, 'failed', None)
+    assert len(idling.nodes.maintained()) == pods and stored() == [] and idling.pump.is_alive() and idling.pump.error is None
+    assert_no_boot(cluster, idling)
+    idling.nodes.before_stop, cluster.rejects = lambda: None, set()
+    idling.bridge.gate = lambda method, path: None
+    store.db.execute('DELETE FROM restores')
+    (idling.nodes.unit(idling.pump.runtime)[0].volume / 'notes.txt').unlink(missing_ok=True)
+    monkeypatch.setattr(cloud_snapshot.Tunnel, 'fetch', fetch)
+    ask(idling, 2)
+    reaches(idling, 'stored', 2)
+
+
+def test_one_publisher_runs_one_maintenance_pod_and_holds_up_no_other_bot(cluster, idling, monkeypatch):
+    arrived, release = hold_transfer(monkeypatch)
+    ask(idling, 1)
+    assert arrived.wait(15)
+    idling.host.execute('register', 'crane', 'other')
+    ask(idling, 1, 'other')
+    reaches(idling, 'queued', None, 'crane')
+    assert not (idling.state / 'units/crane.boot').exists() and idling.host.store.snapshot('crane') is None
+    ask(idling, 2, 'other')
+    until(lambda: idling.host.store.receipt('crane', 2)['reply'])
+    reaches(idling, 'queued', None, 'crane')
+    assert snapshot_of(idling) == {'state': 'publishing', 'epoch': None} and idling.nodes.maintained() == ['heron']
+    release.set()
+    reaches(idling, 'stored', 1)
+    reaches(idling, 'stored', 2, 'crane')
+    assert idling.nodes.maintained() == ['heron', 'crane']
 
 
 def test_a_discard_needs_the_exact_operation_and_an_empty_cluster(cluster, lost, monkeypatch, capsys):
