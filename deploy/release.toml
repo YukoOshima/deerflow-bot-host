@@ -24,6 +24,7 @@ assets = [
     "deploy/requirements-cloud.in",
     "deploy/requirements-cloud.lock",
     "requirements-im.txt",
+    "unit/answers.py",
     "unit/bot.py",
     "unit/config.yaml",
     "unit/extensions.json",

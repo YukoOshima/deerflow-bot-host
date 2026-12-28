@@ -1735,7 +1735,8 @@ def test_external_conversations_and_an_upgraded_owner_share_a_real_gateway_but_n
         assert answered(third, 8)['reply'] == 'Heron: after the restart'
         for thread, seqs in (('bot-heron', (1, 2, 7)), (one, (3, 5, 8)), (two, (4, 6))):
             receipts = [third.store.receipt('heron', seq) for seq in seqs]
-            assert native_runs(third, thread) == {receipt['run_id']: 'error' if receipt['failure'] else 'success' for receipt in receipts}
+            assert native_runs(third, thread) == {receipt['run_id']: 'success' for receipt in receipts}
+            assert [bool(receipt['failure']) for receipt in receipts] == [seq in range(3, 7) for seq in seqs]
         third.execute('delete', 'heron')
         until(lambda: not third.store.catalog(), timeout=60)
         assert not list((tmp_path / 'units').iterdir())
@@ -1955,6 +1956,36 @@ def test_failed_external_runs_are_answered_and_leave_the_queue_to_the_owner(tmp_
         service.execute('send', 'chat', '7', 'hi')
         until(lambda: service.pumps['heron'].error, timeout=60)
         assert service.store.pending('heron')['seq'] == 7  # a failed turn of the owner still waits for the operator
+    finally:
+        service.close()
+        provider.close()
+
+
+def test_the_next_external_run_sees_each_answer_as_the_chat_got_it(tmp_path, monkeypatch):
+    def block(text, kind='text', **fields):
+        return {'type': kind, 'text': text, **fields}
+
+    answers = [([block('ordinary '), block('private', hidden=True), block('tail', 'output_text')], 'stop', 'ordinary tail'),
+               ([block('whole', 'output_text')], 'stop', 'whole'), ([block('part', 'output_text')], 'length', 'part'),
+               ('cut off', 'length', 'cut off'), ([block('private', 'thinking')], 'length', EXTERNAL_FAILURE),
+               ('', 'content_filter', EXTERNAL_FAILURE)]
+    provider = FakeProvider()
+    monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
+    monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
+    monkeypatch.setenv('BOT_MODEL', 'model-a')
+    service = Host(tmp_path)
+    try:
+        service.execute('register', 'heron', 'chat')
+        service.execute('external', 'heron', 'group')
+        for seq, (content, finish, sent) in enumerate(answers, 1):
+            provider.answer = lambda body, content=content, finish=finish: ({'role': 'assistant', 'content': content}, finish)
+            service.execute('send', 'group', str(seq), 'hi')
+            assert answered(service, seq)['reply'] == sent
+            assert len(provider.seen) == seq
+        provider.answer = lambda body: ({'role': 'assistant', 'content': 'done'}, 'stop')
+        service.execute('send', 'group', 'last', 'hi')
+        assert answered(service, len(answers) + 1)['reply'] == 'done'
+        assert [message['content'] for message in provider.seen[-1][2]['messages'] if message['role'] == 'assistant'] == [sent for *_, sent in answers]
     finally:
         service.close()
         provider.close()

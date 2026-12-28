@@ -7,7 +7,7 @@ import time
 import httpx
 
 from runtime import checked
-from stream_events import hidden, visible_text
+from unit.answers import answer_text
 
 
 def turn_timeout():
@@ -21,32 +21,19 @@ class NoAnswer(RuntimeError):
     """A Run that ended, and whose messages are readable, without text for the chat."""
 
 
-def readable(content):
-    """Whether a missing text in this content means that there is none, and not that this code cannot read it."""
-    if not isinstance(content, list):
-        return isinstance(content, str)
-    return all(isinstance(block, str) or isinstance(block, dict) and (
-        block.get('type') not in ('text', 'output_text') or isinstance(block.get('text'), str)) for block in content)
-
-
 def reply_text(messages):
     answered = False
     for row in reversed(messages):
         message = row['content']
         if message['type'] != 'ai':
             continue
+        text = answer_text(message)
         answered = True
-        parts = (message, message.get('additional_kwargs', {}), message.get('response_metadata', {}))
-        if not all(isinstance(fields, dict) and isinstance(fields.get('tags') or [], list) for fields in parts):
-            raise RuntimeError('malformed Run-scoped response')
-        if any(hidden(fields) for fields in parts):
+        if text is None:
             continue
-        if not readable(message.get('content')):
-            raise RuntimeError('malformed Run-scoped response')
-        content = visible_text(message['content'])
-        if not content.strip():
+        if not text.strip():
             raise NoAnswer('missing visible text in Run-scoped response')
-        return content
+        return text
     raise (NoAnswer if answered else RuntimeError)('missing Run-scoped response')
 
 
