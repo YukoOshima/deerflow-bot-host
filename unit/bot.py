@@ -44,7 +44,8 @@ if POLICY is not None:
         text = instructions[skill[6:]] if skill.startswith('skill:') else SKILLS[skill]
         PERSONA += f'\n{skill}: {text}'
 # The native Agent of external conversations. DeerFlow builds a Run of it without any part of DeerMem: no memory tool,
-# no memory in the context, no extraction and no flush before a summary. The Persona below is a second barrier.
+# no memory in the context, no extraction and no flush before a summary. The Persona below is a second barrier for the
+# prompt, the context and the tools.
 EXTERNAL_AGENT = 'external'
 EXTERNAL_CONFIG = {'name': EXTERNAL_AGENT, 'memory_enabled': False, 'tool_groups': [], 'skills': [], 'mcp_plugins': [], 'allowed_subagents': []}
 EXTERNAL_PERSONA = (f'You are {DISPLAY_NAME}. The people in this chat are not your owner. You have no tools and no memory here, '
@@ -110,7 +111,10 @@ def selected_tools():
 
 
 class AudienceGuard(AgentMiddleware):
-    """Runs before every native middleware, so a Run without a known audience neither reads nor writes any memory."""
+    """Runs before every native middleware, so a new Run without a known audience neither reads nor writes any memory.
+
+    A resumed Run starts at its paused node and skips this. The Host never resumes one.
+    """
 
     def before_agent(self, state, runtime):
         is_external(runtime)
