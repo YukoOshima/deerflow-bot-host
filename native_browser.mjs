@@ -4,7 +4,7 @@ import {createRequire} from 'node:module';
 import {createConnection} from 'node:net';
 import {join} from 'node:path';
 
-import {audit} from './native_browser_audit.mjs';
+import {audit, reconcile} from './native_browser_audit.mjs';
 import {isItemPath, itemsPanel, LOAD, REFUSED, RELOAD} from './native_browser_items.mjs';
 import {observe} from './native_browser_observe.mjs';
 
@@ -34,13 +34,16 @@ const context = await browser.newContext({locale: 'en-US', viewport: {width: 144
 context.setDefaultTimeout(15000);
 let calls = recording.calls;
 await context.exposeBinding('nativeBrowserCall', (source, entry) => { calls.push({...entry, step}); });
+const outcomes = new Map();
+await context.exposeBinding('nativeBrowserOutcome', (source, id, outcome) => { outcomes.set(id, outcome); });
 await context.addInitScript(observe);
 const page = await context.newPage();
+const replacements = [];
 page.on('pageerror', error => pageErrors.push({at: Date.now() - began, step, message: error.message, url: page.url(), stack: error.stack?.slice(0, 1200)}));
 context.on('requestfailed', request => failedRequests.push({at: Date.now() - began, step, method: request.method(), url: request.url(),
   failure: request.failure()?.errorText}));
 context.on('request', request => {
-  const entry = {url: request.url(), method: request.method(), body: request.postData() ?? undefined, headers: {}, kind: request.resourceType()};
+  const entry = {url: request.url(), method: request.method(), body: request.postData() ?? undefined, headers: {}, kind: request.resourceType(), seen: Date.now()};
   network.push(entry);
   request.allHeaders().then(headers => { entry.headers = headers; }, () => undefined);
 });
@@ -62,7 +65,9 @@ async function collect(target = recording) {
 async function load(url) {
   if (documents) await collect();
   pageLoads.push(Date.now() - began);
+  const from = Date.now();
   await (url ? page.goto(url) : page.reload());
+  replacements.push({from, to: Date.now()});
   documents += 1;
   await page.waitForFunction(() => window.nativeBrowser.client);
 }
@@ -457,7 +462,7 @@ function named(list) {
 
 function judge(source, requests) {
   return audit({requests: [...requests, ...named(source.calls)], cache: named(source.cache), storage: named(source.storage),
-    screens: named(source.screens), clicks: source.clicks}, {scopes, bots: Object.keys(bots), origin: job.origin, desk: job.desk ?? 'http://disabled.invalid'});
+    screens: named(source.screens), clicks: source.clicks}, {scopes, bots: Object.keys(bots), identities: bots, origin: job.origin, desk: job.desk ?? 'http://disabled.invalid'});
 }
 
 const INJECTED = ['bot-call-from-other-view', 'bot-data-to-classic', 'cache-foreign-data', 'foreign-text-on-screen', 'item-call-without-click',
@@ -466,6 +471,7 @@ const INJECTED = ['bot-call-from-other-view', 'bot-data-to-classic', 'cache-fore
 async function negativeControl(thread) {
   await open('Birch', thread);
   await collect();
+  await matched();
   const start = network.length;
   const part = {calls: [], cache: [], storage: [], screens: [], clicks: []};
   calls = part.calls;
@@ -486,6 +492,17 @@ async function negativeControl(thread) {
 
 const isDesk = entry => job.desk && entry.url.startsWith(job.desk + '/');
 const isApi = entry => entry.url.startsWith(job.origin + '/api/');
+const known = entry => isApi(entry) || isDesk(entry);
+
+function compared() {
+  const answered = recording.calls.filter(entry => !entry.unsent && known(entry)).map(entry => ({...entry, outcome: outcomes.get(entry.id)}));
+  return reconcile(answered, network.filter(known), replacements);
+}
+
+/** The page reports a call before the browser reports its request. Give the last requests time to arrive before the lists are compared. */
+async function matched() {
+  for (let count = 0; count < 60 && compared().missing.length; count += 1) await pause(50);
+}
 const report = {browser: browser.version(), violations: []};
 try {
   const thread = await classicJourney();
@@ -527,6 +544,7 @@ try {
   classic.runs = finalRuns.length;
   scopes.classic.push(...finalRuns.map(item => item.run_id));
   await collect();
+  await matched();
   step = 'negative-control';
   if (job.variant === 'enabled') report.negative_control = await negativeControl(thread);
 } catch (error) {
@@ -543,14 +561,8 @@ for (const {url, body} of desk.filter(entry => entry.url.endsWith('/stream') && 
   if (!scopes[name].includes(run)) scopes[name].push(run);
 }
 report.violations = judge(recording, network);
-const known = entry => isApi(entry) || isDesk(entry);
-const sentKeys = network.filter(known).map(entry => `${entry.method} ${entry.url} ${entry.body}`);
-const neverSent = recording.calls.filter(entry => {
-  if (entry.unsent || !known(entry)) return false;
-  const place = sentKeys.indexOf(`${entry.method} ${entry.url} ${entry.body}`);
-  if (place >= 0) sentKeys.splice(place, 1);
-  return place < 0;
-}).map(entry => ({step: entry.step, method: entry.method, path: new URL(entry.url).pathname}));
+const {missing, replaced, extra, gap} = compared();
+const brief = entry => ({step: entry.step, view: named([entry])[0].view, method: entry.method, path: new URL(entry.url).pathname, outcome: entry.outcome ?? 'pending'});
 const paths = {};
 for (const entry of desk) {
   const key = `${entry.method} ${new URL(entry.url).pathname}`;
@@ -559,7 +571,9 @@ for (const entry of desk) {
 Object.assign(report, {classic, bots, switches, phases, page_errors: pageErrors, failed_requests: failedRequests, page_loads: pageLoads, counts: {
   requests: network.length, classic_api: network.filter(isApi).length, bot_host: desk.length, bot_host_paths: paths,
   observed_calls_api: recording.calls.filter(isApi).length, observed_calls_bot_host: recording.calls.filter(isDesk).length,
-  observed_but_not_in_network: neverSent, in_network_but_not_observed: sentKeys.length,
+  observed_but_not_in_network: missing.map(brief), lost_with_replaced_document: replaced.map(entry => ({...brief(entry),
+    milliseconds_into_load: Math.round(entry.at - entry.load.from), load_took: entry.load.to - entry.load.from, document_age: Math.round(entry.at - entry.document)})),
+  in_network_but_not_observed: extra.map(entry => ({method: entry.method, path: new URL(entry.url).pathname, at: entry.seen - began})), largest_pairing_gap: Math.round(gap),
   aborted_before_send: recording.calls.filter(entry => entry.unsent && (isApi(entry) || isDesk(entry))).length,
   shell_feed_with_thread_cursor_from_other_views: recording.calls.filter(entry => !entry.unsent && entry.view !== 'classic'
     && new URL(entry.url).pathname === '/api/thread-activity' && scopes.classic.some(marker => decodeURIComponent(entry.url).includes(marker))).length,
@@ -570,5 +584,8 @@ Object.assign(report, {classic, bots, switches, phases, page_errors: pageErrors,
 }});
 await browser.close();
 writeFileSync(job.output, JSON.stringify(report, null, 2));
+const plain = network.map(({headers, ...entry}) => ({...entry, headers: Object.fromEntries(Object.keys(headers).map(name => [name, '']))}));
+writeFileSync(job.output.replace('.json', '-recording.json'), JSON.stringify({recording: {...recording, calls: recording.calls.map(entry =>
+  ({...entry, outcome: outcomes.get(entry.id)}))}, network: plain, replacements, scopes, bots, origin: job.origin, desk: job.desk}));
 console.log(JSON.stringify({variant: job.variant, counts: report.counts, phases, error: report.error}, null, 1));
 process.exitCode = report.error || (job.variant === 'enabled' && (report.negative_control?.missed.length ?? 1)) ? 1 : 0;
