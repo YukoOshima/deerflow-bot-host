@@ -20,12 +20,23 @@ export function observe() {
     list.push(entry);
   };
   const nativeFetch = window.fetch;
+  let issued = 0;
+  const report = (id, outcome) => { window.nativeBrowserOutcome(id, outcome).catch(() => undefined); };
   window.fetch = function(input, init) {
     const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, window.location.href).href;
     const body = typeof init?.body === 'string' ? init.body : undefined;
-    window.nativeBrowserCall({view: view(), url, method: init?.method ?? input.method ?? 'GET', body, since_switch: sinceSwitch(),
-      unsent: (init?.signal ?? input.signal)?.aborted === true});
-    return nativeFetch.apply(this, arguments);
+    const id = `${performance.timeOrigin}:${issued += 1}`;
+    const signal = init?.signal ?? input.signal;
+    window.nativeBrowserCall({id, document: performance.timeOrigin, at: performance.timeOrigin + performance.now(), view: view(), url, method: init?.method ?? input.method ?? 'GET', body, since_switch: sinceSwitch(),
+      unsent: signal?.aborted === true});
+    // The page gets the derived promise, so a rejection that it ignores is still reported as unhandled.
+    return nativeFetch.apply(this, arguments).then(response => {
+      report(id, response.status);
+      return response;
+    }, error => {
+      report(id, String(error));
+      throw error;
+    });
   };
   for (const method of ['setItem', 'removeItem', 'clear']) {
     const original = Storage.prototype[method];

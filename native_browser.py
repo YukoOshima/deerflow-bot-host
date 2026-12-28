@@ -327,7 +327,7 @@ def main():
     parser.add_argument('action', choices=('prepare', 'run'))
     parser.add_argument('--work', type=Path, default=Path('/tmp/native-browser'))
     parser.add_argument('--source', type=Path, default=os.environ.get('DEERFLOW_SRC'))
-    parser.add_argument('--revision', default='aa03b842e')
+    parser.add_argument('--revision', default='903680a1e')
     parser.add_argument('--rounds', type=int, default=6)
     parser.add_argument('--headed', action='store_true')
     parser.add_argument('--only', choices=VARIANTS)
