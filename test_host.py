@@ -755,6 +755,53 @@ def test_a_malformed_policy_of_one_running_bot_does_not_end_the_server_loop(slow
     assert service.pumps == pumps and all(worker.is_alive() for worker in pumps.values())
 
 
+def test_a_retry_that_cannot_build_its_worker_changes_nothing_until_the_profile_is_repaired(slow, monkeypatch):
+    service, policy = slow.service, {**CATALOG_POLICY, 'model': 'fixture'}
+    blocked, crane = service.pumps['heron'], service.pumps['crane']
+
+    def fail(event):
+        service.store.record_import('heron', event['seq'], 'failed-run')
+        raise RuntimeError('failed run')
+
+    def orphans():
+        with service.store.lock:
+            return [tuple(row) for row in service.store.db.execute('SELECT bot,seq,attempt,run_id FROM orphans')]
+
+    monkeypatch.setattr(blocked, 'attempt', fail)
+    slow.request('send', 'chat', '1', 'first')
+    slow.request('send', 'chat', '2', 'second')
+    blocked.join(5)
+    token = heron(service)['retry_token']
+    held, receipt = dict(service.store.pending('heron')), service.store.receipt('heron', 1)
+    assert held['run_id'] == 'failed-run'
+    ticks, tick = [], service.tick
+    monkeypatch.setattr(service, 'tick', lambda: (tick(), ticks.append(1)))
+    with service.store.lock:
+        assert service.store.db.execute("UPDATE profiles SET policy='{' WHERE bot='heron'").rowcount == 1
+    for command in (['retry', 'heron', 'chat', token], ['desk', None, ['retry', 'heron', 'chat', token]]):
+        assert 'property name' in slow.request(*command)['error']
+        assert service.pumps == {'heron': blocked, 'crane': crane}
+        assert blocked.recoverable() and blocked.retry_token == token
+        assert dict(service.store.pending('heron')) == held and service.store.receipt('heron', 1) == receipt
+        assert orphans() == []
+    seen = len(ticks)
+    until(lambda: len(ticks) > seen + 2, timeout=5)
+    assert slow.request('send', 'other', '1', 'hi') == {'bot': 'crane', 'seq': 1}
+    until(lambda: slow.request('receipt', 'crane', 1).get('reply') == 'ok', timeout=5)
+
+    assert slow.request('update', 'heron', 'chat', 'Heron', '', policy) == {'bot': 'heron', 'route': 'chat'}
+    assert 'error' in slow.request('retry', 'heron', 'wrong', token)
+    assert service.pumps['heron'] is blocked and dict(service.store.pending('heron')) == held and orphans() == []
+    assert slow.request('retry', 'heron', 'chat', token) == {'retrying': 'heron'}
+    assert 'stale retry' in slow.request('retry', 'heron', 'chat', token)['error']
+    until(lambda: slow.request('receipt', 'heron', 2).get('reply') == 'ok', timeout=5)
+    assert [service.store.receipt('heron', seq)['attempt'] for seq in (1, 2)] == [held['attempt'] + 1, 1]
+    assert orphans() == [('heron', 1, held['attempt'], 'failed-run')]
+    replacement = service.pumps['heron']
+    assert replacement.runtime is not blocked.runtime and replacement.runtime.policy == policy
+    assert replacement.registration_id == blocked.registration_id and service.pumps['crane'] is crane
+
+
 def test_a_malformed_policy_stops_a_starting_host_before_any_worker(tmp_path):
     store = Control(tmp_path)
     store.register('heron', 'chat', 'Heron', '', CATALOG_POLICY)
@@ -1150,6 +1197,26 @@ def test_a_worker_that_failed_after_its_bot_was_forgotten_does_not_hold_the_name
     ended.join(5)
     assert ended.phase == 'blocked' and not built.store.catalog()
     built.store.register('heron', 'chat', 'New', 'new instructions')
+    assert_only_the_catalog_runs(built, True)
+
+
+def test_a_retry_does_not_reach_the_mail_of_a_later_registration(built, monkeypatch):
+    blocked = built.pumps['heron']
+
+    def fail(event):
+        raise RuntimeError('failed run')
+
+    monkeypatch.setattr(blocked, 'attempt', fail)
+    built.execute('send', 'chat', '1', 'old')
+    blocked.join(5)
+    token = blocked.retry_token
+    assert blocked.recoverable()
+    forget(built, replace=True)
+    built.execute('send', 'chat', '1', 'hi')
+    queued = dict(built.store.pending('heron'))
+    with pytest.raises(ValueError, match='stale retry'):
+        built.execute('retry', 'heron', 'chat', token)
+    assert dict(built.store.pending('heron')) == queued and built.pumps['heron'] is blocked
     assert_only_the_catalog_runs(built, True)
 
 

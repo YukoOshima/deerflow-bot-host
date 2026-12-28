@@ -769,9 +769,12 @@ class Host:
                 worker = self.pumps.get(bot)
                 if not worker or not worker.recoverable() or token != worker.retry_token:
                     raise ValueError('stale retry or stop not confirmed')
+                replacement = self.build(worker.registration_id)
+                if not replacement:
+                    raise ValueError('stale retry: the registration has ended')
                 self.store.operator_retry(bot, route)
-                del self.pumps[bot]
-                self.tick()
+                self.pumps[bot] = replacement
+                replacement.start()
                 return {'retrying': bot}
             case 'send', (route, event_id, text):
                 return self.store.accept(route, event_id, text)
