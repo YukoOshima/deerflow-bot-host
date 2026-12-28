@@ -566,6 +566,14 @@ def test_the_example_sender_works_and_the_program_listens_on_loopback_only(hook,
         webhook.main(['--root', str(hook.state), 'serve', '--host', '0.0.0.0'])
 
 
+@pytest.mark.parametrize('answer', [{}, {'registration_id': None}, {'registration_id': ''}, {'registration_id': 5}])
+def test_a_rule_needs_a_registration_in_the_answer_of_the_host(monkeypatch, tmp_path, secret_file, answer):
+    monkeypatch.setattr(webhook, 'ask', lambda *command, **options: answer)
+    with pytest.raises(ValueError, match='no registration ID'):
+        webhook.bind(tmp_path / 'root', 'heron', 'chat', str(secret_file))
+    assert not (tmp_path / 'root').exists()
+
+
 def test_a_rule_cannot_be_bound_to_an_external_conversation(service, state, secret_file):
     service.execute('external', 'heron', 'group')
     with pytest.raises(ValueError, match='takes no webhook'):

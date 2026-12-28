@@ -1909,6 +1909,7 @@ def test_failed_external_runs_are_answered_and_leave_the_queue_to_the_owner(tmp_
     plain = provider.answer
     calls = {'role': 'assistant', 'content': None, 'tool_calls': [
         {'index': 0, 'id': 'c', 'type': 'function', 'function': {'name': 'ask_clarification', 'arguments': '{"question": "Which?"}'}}]}
+    calls['content'] = 'I did it'
     monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
     monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
     monkeypatch.setenv('BOT_MODEL', 'model-a')
@@ -1936,14 +1937,19 @@ def test_failed_external_runs_are_answered_and_leave_the_queue_to_the_owner(tmp_
         assert (first['reply'], first['failure'], first['attempt']) == (EXTERNAL_FAILURE, 'error/None: Run failed.', 1)
         assert first['run_id'] == run_id and len(provider.seen) == asked
         provider.fail = None
-        for seq, answer in ((2, ({'role': 'assistant', 'content': ''}, 'stop')), (4, (calls, 'tool_calls'))):
+        for seq, answer, requests in ((2, ({'role': 'assistant', 'content': ''}, 'stop'), 2), (4, (calls, 'tool_calls'), 1)):
             provider.answer = lambda body, answer=answer: answer
+            asked = len(provider.seen)
             service.execute('send', 'group', str(seq), 'hi')
             assert answered(service, seq)['reply'] == EXTERNAL_FAILURE and service.store.receipt('heron', seq)['failure']
+            assert len(provider.seen) - asked == requests  # DeerFlow asks once more after an empty answer
             provider.answer = plain
             service.execute('send', 'chat', str(seq), 'hi')
             assert answered(service, seq + 1)['reply'].startswith('provider reply')
         service.execute('send', 'group', '6', 'hi')
+        answered(service, 6)
+        history = [message['content'] for message in provider.seen[-1][2]['messages'] if message['role'] == 'assistant']
+        assert history == [EXTERNAL_FAILURE] * 3  # what the chat saw: no error of the provider and no unsent text
         assert answered(service, 6)['failure'] is None and len(native_runs(service, thread)) == 4
         provider.fail = 400
         service.execute('send', 'chat', '7', 'hi')

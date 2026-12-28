@@ -1003,6 +1003,8 @@ class Control:
         An external Run has no tool and so no outside effect. That is why nobody has to look at it first, unlike a Run
         of the owner, which this refuses.
         """
+        if not isinstance(failure, str) or not failure.strip():  # without a reason it would pass for an ordinary answer
+            return Delivery('rejected_before_send')
         return self._settle(bot, seq, route, run_id, EXTERNAL_FAILURE, failure)
 
     def _settle(self, bot, seq, route, run_id, reply, failure=None):

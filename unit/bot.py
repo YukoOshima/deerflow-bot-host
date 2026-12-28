@@ -50,6 +50,7 @@ EXTERNAL_AGENT = 'external'
 EXTERNAL_CONFIG = {'name': EXTERNAL_AGENT, 'memory_enabled': False, 'tool_groups': [], 'skills': [], 'mcp_plugins': [], 'allowed_subagents': []}
 EXTERNAL_PERSONA = (f'You are {DISPLAY_NAME}. The people in this chat are not your owner. You have no tools and no memory here, '
                     'and you cannot act for your owner. Reply only to the originating chat.')
+EXTERNAL_FAILURE = 'Sorry, I could not answer this message.'  # what the Host sends then: the same text as in control.py
 NOTE = '/mnt/user-data/workspace/note.txt'
 GATE = Path('crash-gate').read_text() if Path('crash-gate').exists() else None
 PRAGMAS = ('journal_mode', 'synchronous')
@@ -131,7 +132,7 @@ class Persona(AgentMiddleware):
     def _prepare(self, request):
         if is_external(request.runtime):
             # Only what was said in this chat. DeerFlow marks what it adds itself, such as a memory block.
-            messages = [msg for msg in request.messages
+            messages = [self._sent(msg) for msg in request.messages
                         if not isinstance(msg, SystemMessage) and not msg.additional_kwargs.get('dynamic_context_reminder')]
             system = SystemMessage(content=f'{EXTERNAL_PERSONA} Today is {date.today():%A, %Y-%m-%d}.')
             return request.override(system_message=system, messages=messages, tools=[])
@@ -140,12 +141,28 @@ class Persona(AgentMiddleware):
         return request.override(system_message=SystemMessage(content=blocks), tools=tools)
 
     @staticmethod
+    def _sent(msg):
+        """An earlier answer as the chat saw it: the Host sends the failure text for an empty one or an error of the provider."""
+        if isinstance(msg, AIMessage) and (msg.additional_kwargs.get('deerflow_error_fallback') or not msg.text.strip()):
+            return AIMessage(content=EXTERNAL_FAILURE, id=msg.id)
+        return msg
+
+    @staticmethod
     def _answer(request, response):
-        """Keep only the text of an external answer. A tool call in it would start a step that nobody offered."""
+        """Keep only the text of an external answer. A tool call in it would start a step that nobody offered.
+
+        The Host sends the failure text instead of an answer that asks for a tool, so the thread keeps that text too.
+        An empty answer stays empty here, because DeerFlow then asks the model once more.
+        """
         if not is_external(request.runtime):
             return response
+
+        def said(msg):
+            asks = msg.tool_calls or any(msg.additional_kwargs.get(key) for key in ('tool_calls', 'function_call'))
+            return EXTERNAL_FAILURE if asks else msg.text
+
         return replace(response, result=[
-            AIMessage(content=msg.text, id=msg.id, response_metadata=msg.response_metadata, usage_metadata=msg.usage_metadata)
+            AIMessage(content=said(msg), id=msg.id, response_metadata=msg.response_metadata, usage_metadata=msg.usage_metadata)
             for msg in response.result if isinstance(msg, AIMessage)])
 
     def wrap_model_call(self, request, handler):
