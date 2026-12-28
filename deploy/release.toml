@@ -27,6 +27,7 @@ assets = [
     "unit/bot.py",
     "unit/config.yaml",
     "unit/extensions.json",
+    "unit/items.py",
     "unit/launch.py",
     "unit/native_model.py",
     "unit/native_tools.py",

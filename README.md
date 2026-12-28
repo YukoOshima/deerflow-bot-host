@@ -152,7 +152,39 @@ Continue the release
 - **Webhook rule.** The rule must belong to this Bot. After `webhook unbind` its events are refused, so the wait ends at its deadline.
 - **Downtime and owner.** A deadline that passes while the Host is down is handled at the next start. As with every message, an owner who is not verified holds the queue. A webhook event is not accepted during that time, so it ends no wait.
 
-**Scope.** This is an operator rule of the Edge, for the one-shot Wait clause of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332). It lives in `control.db` and needs no running unit. Only the operator CLI can add, list or cancel one; the desk, the IM bridge and the webhook sender cannot. The Bot cannot create a wait in its own turn, suspend a Run or resume one: the message starts a new turn in the same thread. Waits as runtime Items need support inside DeerFlow and are not part of this.
+**Scope.** This is an operator rule of the Edge, for the one-shot Wait clause of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332). It lives in `control.db` and needs no running unit. Only the operator CLI can add, list or cancel one; the desk, the IM bridge and the webhook sender cannot. The Bot cannot create a wait in its own turn, suspend a Run or resume one: the message starts a new turn in the same thread. A wait has no link to an [Item](#items) in state `waiting`.
+
+### Items
+
+A unit keeps Items, its durable work records, in its own `db/deerflow.db`. This is the first slice of "Items / `needs-you`" from [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332), sections 1 and 5. The host has no copy: `control.db` knows nothing about Items.
+
+The interface is two routes of the `bot-unit` extension. Like `/admit`, they need the unit's login and the `x-boot` value of the running boot. The host gives neither to the desk, the workspace or an IM bridge.
+
+| Request | Effect |
+| --- | --- |
+| `GET /api/bot-unit/items` | One consistent snapshot: every open Item, oldest first, then the 20 that closed last |
+| `POST /api/bot-unit/items` with `{"key", "action": "create", "title"}` | A new Item in state `planned`, revision 1 |
+| `POST /api/bot-unit/items` with `{"key", "action": "move", "id", "revision", "state"}` | The Item in the new state, with the next revision. `needs_you` also takes the required `prompt`, the question to the owner. |
+
+The RFC names the six states. The transitions and limits are choices of this repository:
+
+| From | To |
+| --- | --- |
+| `planned` | `in_progress`, `waiting`, `needs_you`, `canceled` |
+| `in_progress` | `waiting`, `needs_you`, `done`, `canceled` |
+| `waiting` | `in_progress`, `needs_you`, `canceled` |
+| `needs_you` | `in_progress`, `waiting`, `canceled` |
+| `done`, `canceled` | nothing |
+
+- **Limits.** A title has at most 200 characters and a prompt 500. A Bot has at most 100 open Items, and at most 3 of them in `needs_you`. Leaving `needs_you` removes the prompt from the Item; the record of the request keeps its text.
+- **Retries.** `key` names one request, for creates and moves together. The same key with the same request returns the first result, even after later moves, a restart or a restored snapshot. The same key with another request gets 409. A refused request does not use up its key.
+- **Refusals.** 422 is a malformed request and 404 an unknown Item. 409 is a stale `revision`, a transition outside the table or a full limit. 503 is a connection without WAL and `synchronous=FULL`. None of them changes anything.
+- **Durability.** Each change runs in one `BEGIN IMMEDIATE` transaction on the application engine, whose level the host checks at every boot. The transaction reads both levels back from its own connection before it writes.
+- **Snapshots and delete.** Items are tables in `deerflow.db`, so snapshots, restores and `delete` include them.
+
+**Not in this slice.** There is no `bot` command, desk page or model tool, so today only code in the host process and tests can use the routes, and only while the unit is awake. A request does not wake a unit. Nothing sends a prompt to the owner, and an answer in the chat does not move the Item. `waiting` sets no alarm or wait. There are no Workers and no Worker receipts. Request records and closed Items stay until the Bot is deleted. Rebuild cloud images to get the routes.
+
+Run `.venv/bin/python -m pytest -q test_items.py test_object_store.py` for the offline tests. They start two real units on loopback with the fixture model.
 
 ## Local Bot desk
 
@@ -280,6 +312,7 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 | `idle_snapshot.py`, `test_idle_snapshot.py` | [Opt-in snapshot at every idle stop](SNAPSHOTS.md#snapshot-at-every-idle-stop) of a `process` or `kubernetes` unit, and its offline tests; those for Kubernetes are in `test_cloud.py`. |
 | `runtime.py`, `unit/launch.py` | `BotSandboxRuntime` with `provision`, `attach_volume`, `resume`, `pause`, `destroy`, `status`; process and Docker backends. One-use boot permit, host attachment lock and inherited writer lock before `exec` of single-worker Uvicorn. |
 | `unit/config.yaml`, `unit/extensions.json`, `unit/bot.py` | Required extension router, trusted lead middleware for persona, deterministic LangChain provider for event rules. Native tool-mode DeerMem plus read/write tools, optional catalog models, skills and approved read-only MCP tools. |
+| `unit/items.py`, `test_items.py` | [Items](#items): schema, transitions, limits and request keys in the unit database, and tests against a file and two real units. |
 | `demo.py`, `crash.py`, `test_control.py` | A–D, Gateway SIGKILL/replay matrix and offline controller tests including attempt exhaustion. |
 | `probe.py`, `passive.py`, `fixtures.py`, `unit/fixture.py` | Admission probes, gated model and passive extraction fixture. |
 | `shutdown.py`, `unit/shutdown_model.py` | Native graceful stop and reboot matrix, including overlapping extractions. Each case uses a private plugin copy under `.state-shutdown-*`. |
