@@ -655,15 +655,41 @@ def test_no_error_of_a_snapshot_reaches_the_pump(service, monkeypatch, operation
     settled(service, 'stored', 2)
 
 
-def test_a_publication_that_hangs_ends_at_its_deadline(service, bridge, monkeypatch):
-    monkeypatch.setattr(idle_snapshot, 'TIMEOUT', 2)
+class HeldClock:
+    """The time that `idle_snapshot` alone sees. It stands still until `expired` is set, then a deadline read before is reached."""
+
+    def __init__(self):
+        self.sampled, self.expired = threading.Event(), threading.Event()
+        self.sleep = time.sleep
+
+    def monotonic(self):
+        now = idle_snapshot.TIMEOUT if self.expired.is_set() else 0
+        self.sampled.set()
+        return now
+
+
+def test_a_publication_that_hangs_ends_at_its_deadline(service, bridge, monkeypatch, capfd):
+    clock = HeldClock()
+    monkeypatch.setattr(idle_snapshot, 'time', clock)
+    unit = service.pumps['heron'].runtime
+    locks = unit.root / '.writer', unit.root.with_suffix('.lock')
     arrived, release = bridge.hold()
-    send(service, 1)
-    assert arrived.wait(15)
-    settled(service, 'failed', None)
-    assert not service.snapshots.line.tickets
-    exclusive(service.pumps['heron'].runtime.root / '.writer').close()
-    release.set()
+    try:
+        send(service, 1)
+        assert arrived.wait(60), 'the publisher did not reach its upload'
+        assert clock.sampled.wait(5), 'the host did not read the deadline'
+        assert snapshot(service) == {'state': 'publishing', 'epoch': None} and len(service.snapshots.line.tickets) == 1
+        for lock in locks:
+            with pytest.raises(BlockingIOError):
+                exclusive(lock)
+        clock.expired.set()
+        until(lambda: snapshot(service) == {'state': 'failed', 'epoch': None}, timeout=30)
+        assert f'the publication exceeded {idle_snapshot.TIMEOUT} seconds' in capfd.readouterr().out
+        assert not service.snapshots.line.tickets and not unit.scratch.exists()
+        for lock in locks:
+            exclusive(lock).close()
+    finally:
+        release.set()
 
 
 def test_a_host_stop_ends_a_publication_and_the_next_host_continues(service, bridge):
