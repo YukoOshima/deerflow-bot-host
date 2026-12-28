@@ -19,8 +19,12 @@ from im_core import (
     quiet,
     read_secret,
     registration,
+    retire_deleted,
     say,
 )
+
+REVIEW_SECONDS = 5
+UNUSABLE = (OSError, ValueError, KeyError, TypeError, HostError, sqlite3.Error)
 
 
 def feishu():
@@ -55,7 +59,10 @@ def channels(config, ledger):
 
 
 def bind(ledger, control, config, provider, sender, bot, route):
-    """Pin one sender to the registration that the Bot has now. Nothing else ever writes a registration ID."""
+    """Pin one sender to the registration that the Bot has now. Nothing else ever writes a registration ID.
+
+    Bindings of deleted Bots end first, because they would hold the sender or the name while no bridge serves.
+    """
     if provider not in config:
         raise ValueError(f'no {provider} section in the config')
     pattern = im_telegram.SENDER if provider == 'telegram' else feishu().SENDER
@@ -65,6 +72,8 @@ def bind(ledger, control, config, provider, sender, bot, route):
     account = channel.account
     channel.close()
     pinned = registration(control, bot, route)
+    with contextlib.suppress(*UNUSABLE):
+        retire_deleted(ledger, control)
     number = ledger.bind(provider, account, sender, bot, route, pinned)
     return {'binding': number, 'provider': provider, 'account': account, 'sender': sender,
             'bot': bot, 'route': route, 'registration_id': pinned}
@@ -76,6 +85,8 @@ class Bridge:
         self.stop = threading.Event()
         self.couriers = {}
         self.foreign = set()
+        self.next_review = 0
+        self.review_problem = None
         self.listeners = [threading.Thread(target=adapter.listen, args=(self.stop,), name=name, daemon=True)
                           for name, adapter in adapters.items()]
 
@@ -84,8 +95,25 @@ class Bridge:
         for listener in self.listeners:
             listener.start()
 
+    def review(self):
+        """End the bindings of deleted Bots, also idle, stale and foreign ones, for which no courier asks the Host."""
+        if time.monotonic() < self.next_review:
+            return
+        problem = None
+        try:
+            retire_deleted(self.ledger, self.control)
+        except HostError as error:
+            problem = f'the Host refused: {error}'
+        except UNUSABLE as error:
+            problem = f'no usable answer: {type(error).__name__}'
+        self.next_review = time.monotonic() + REVIEW_SECONDS
+        if problem != self.review_problem:
+            self.review_problem = problem
+            say(f'deleted Bots are {"not detected: " + problem if problem else "detected again"}')
+
     def tick(self):
         """Follow the bindings. A thread that died unexpectedly ends the process, so a supervisor can restart it."""
+        self.review()
         for number, courier in list(self.couriers.items()):
             if not courier.is_alive():
                 if courier.crashed:

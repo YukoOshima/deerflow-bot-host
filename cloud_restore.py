@@ -9,8 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from cloud import STORAGE_API, Cluster, KubernetesRuntime, section
-from cloud_journal import is_name
+import cloud
+from cloud import Cluster, KubernetesRuntime
+from cloud_journal import VolumeIdentity, is_name
+from control import VOLUME_IDENTITY, volume_identity_columns
 from unit_recovery import (
     continuity_blockers,
     host_file_blockers,
@@ -32,15 +34,30 @@ def refuse(blockers):
 
 
 def read_registration(root, bot):
-    """The cloud registration of the Bot, its owner, and whether its queue is numbered and answered without a gap."""
+    """The cloud registration of the Bot, its owner, and whether its queue is numbered and answered without a gap.
+
+    A ledger that no newer host opened has no columns for the identity of the volume. It reads like an empty identity.
+    """
     with open_ledger(root) as connection:
-        return dict(connection.execute('''
-            SELECT account, target, cloud_units.unit, volume,
+        present = volume_identity_columns(connection)
+        identity = ', '.join(column if column in present else f'NULL AS {column}' for column in VOLUME_IDENTITY)
+        return dict(connection.execute(f'''
+            SELECT account, target, cloud_units.unit, volume, {identity},
                 EXISTS(SELECT 1 FROM owners WHERE owners.account=bots.account AND token_file!='') AS enrolled,
                 tail=(SELECT count(*) FROM mail WHERE mail.bot=bots.bot)
                     AND tail=(SELECT count(*) FROM mail WHERE mail.bot=bots.bot AND seq BETWEEN 1 AND tail)
                     AND NOT EXISTS(SELECT 1 FROM mail WHERE mail.bot=bots.bot AND seq<=ack AND reply IS NULL) AS continuous
             FROM bots LEFT JOIN cloud_units USING(bot) WHERE bots.bot=?''', (bot,)).fetchone())
+
+
+def recorded_identity(registration):
+    return VolumeIdentity(*(registration[column] for column in VOLUME_IDENTITY))
+
+
+def identity_blockers(registration):
+    """A lost volume without any recorded identity can still be replaced, because nothing of it is used again."""
+    identity = recorded_identity(registration)
+    return [] if identity.valid or identity.unknown else ['the registration has an incomplete or malformed volume identity']
 
 
 def registration_blockers(row, registration, owner_mode):
@@ -59,7 +76,7 @@ def registration_blockers(row, registration, owner_mode):
         'the owner of the Bot is not enrolled': owner_mode and not registration['enrolled'],
         'the stored messages do not match the queue': not registration['continuous'],
     }
-    return [message for message, blocked in checks.items() if blocked] + continuity_blockers(row)
+    return [message for message, blocked in checks.items() if blocked] + identity_blockers(registration) + continuity_blockers(row)
 
 
 def open_restore(root, bot):
@@ -71,29 +88,9 @@ def open_restore(root, bot):
         return dict(row) if row else None
 
 
-def is_inline_csi(volume):
-    """Whether this is the complete CSI source of a volume that a Pod defines inline, so that no PersistentVolume belongs to it."""
-    source = volume.get('csi') if isinstance(volume, dict) else None
-    return (isinstance(source, dict) and is_name(source.get('driver'))
-            and isinstance(source.get('volumeHandle'), str) and source['volumeHandle'] != '')
-
-
 def attached_nodes(unit, *others):
-    """Nodes that still have the lost volume or one of the others, by one listing: another one could differ from the validated answer.
-
-    Every attachment must have exactly one valid source, because an unclear one could be the one of the lost volume.
-    """
-    volumes, nodes = {unit.volume, *others}, []
-    for item in unit.cluster.listing(STORAGE_API + '/volumeattachments'):
-        spec = section(item, 'spec', 'volume attachment')
-        source = section(spec, 'source', 'source of a volume attachment')
-        name, node = source.get('persistentVolumeName'), spec.get('nodeName')
-        valid = is_inline_csi(source.get('inlineVolumeSpec')) if 'inlineVolumeSpec' in source else is_name(name)
-        if len(source) != 1 or not valid or (name in volumes and not is_name(node)):
-            raise RuntimeError('malformed volume attachment; cannot show that the volume is detached')
-        if name in volumes:
-            nodes.append(node)
-    return nodes
+    """Nodes that still have the lost volume or one of the others, by one listing: another one could differ from the validated answer."""
+    return cloud.attached_nodes(unit.cluster, {unit.volume, unit.identity.disk, *others} - {None})
 
 
 def cluster_blockers(unit, *others):
@@ -130,8 +127,9 @@ def registered_unit(state, bot, volume):
     with closing(Cluster()) as cluster:
         if registration['target'] != cluster.target:
             raise SnapshotRefused('the cloud target differs from the registration or its snapshot')
-        registered = registration['unit'], registration['volume']
-        yield registration, cluster.runtime(volume, SimpleNamespace(cloud_unit=lambda name: registered))
+        registered, identity = (registration['unit'], registration['volume']), recorded_identity(registration)
+        yield registration, cluster.runtime(volume, SimpleNamespace(cloud_unit=lambda name: registered,
+                                                                    volume_identity=lambda name: identity))
 
 
 @contextmanager

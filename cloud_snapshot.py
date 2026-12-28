@@ -181,6 +181,7 @@ def snapshot(unit, identity, epoch):
     try:
         archive = unit.scratch / ARCHIVE
         with maintenance_pod(unit, {'unit': unit.unit, 'epoch': epoch}, 'nothing was uploaded') as tunnel:
+            unit.require_bound()
             tunnel.fetch(archive)
         check_archive(archive, identity, epoch, unit.scratch)
         manifest = storage.publish(epoch, archive)
@@ -218,6 +219,7 @@ class CloudIdleSnapshots(IdleSnapshots):
         tunnel = partial(Tunnel, cancelled=cancelled, timeout=IDLE_PATIENCE)
         try:
             with maintenance_pod(unit, {'unit': plan['unit'], 'epoch': plan['epoch']}, 'nothing was uploaded', tunnel=tunnel) as connected:
+                unit.require_bound()
                 connected.fetch(unit.scratch / ARCHIVE)
         except Interrupted:
             return False

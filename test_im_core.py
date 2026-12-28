@@ -24,25 +24,36 @@ from im_core import (
     ask,
     cut,
     read_secret,
+    retire_deleted,
 )
 
 
 class HostStandIn(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    """The three commands of the Host contract. Every Bot answers with the text it got, in upper case."""
+    """The four commands of the Host contract. Every Bot answers with the text it got, in upper case."""
     daemon_threads = True
 
     def __init__(self, path):
         super().__init__(str(path), Answer)
         self.registrations, self.mail, self.commands = {('heron', 'chat'): 'reg-1'}, [], []
+        self.deleted, self.states = set(), None
         self.error = self.silent = None
         self.cut_after_commit = False
         self.reply = str.upper
         threading.Thread(target=self.serve_forever, args=(.01,), daemon=True).start()
 
+    def state(self, registration_id):
+        if registration_id in self.deleted:
+            return 'deleted'
+        return 'live' if registration_id in self.registrations.values() else 'unknown'
+
     def execute(self, command):
         self.commands.append(command)
+        if command[0] == 'im-registrations' and self.states is not None:
+            return self.states
         if self.error:
             raise ValueError(self.error)
+        if command[0] == 'im-registrations':
+            return {'registrations': {item: self.state(item) for item in command[1:]}}
         name, bot, route, *values = command
         if (bot, route) not in self.registrations:
             raise ValueError('unknown binding')
@@ -474,6 +485,146 @@ def test_a_poll_that_ends_after_the_stop_does_not_change_the_status(chat):
 def test_the_host_client_reports_errors(bot_host, state):
     with pytest.raises(HostError, match='unknown binding'):
         ask(state / 'control.sock', ['im-binding', 'crane', 'chat'])
+
+
+def delete_bot(bot_host, registration_id='reg-1', replacement=None):
+    """Delete the Bot on the stand-in, and register it again under the same names if there is a replacement."""
+    bot_host.deleted.add(registration_id)
+    del bot_host.registrations['heron', 'chat']
+    if replacement:
+        bot_host.registrations['heron', 'chat'] = replacement
+
+
+@pytest.mark.parametrize('replacement', [None, 'reg-2'])
+def test_a_deleted_registration_ends_its_binding_and_frees_the_names(chat, bot_host, capsys, replacement):
+    chat.receive('secret words')
+    delete_bot(bot_host, replacement=replacement)
+    assert chat.courier.turn() is None
+    assert not bot_host.mail and not chat.channel.sent
+    assert (chat.event()['state'], chat.event()['text'], chat.event()['detail']) == ('dropped', None, 'the Bot was deleted')
+    status = chat.ledger.status()
+    assert not status['bindings'] and not status['attention']
+    assert [(row['id'], row['bot'], row['dropped']) for row in status['ended']] == [(chat.number, 'heron', 1)]
+    assert chat.receive('later') == 'unbound'
+    number = chat.ledger.bind('telegram', '10001', '42', 'heron', 'chat', 'reg-2')
+    assert chat.channel.receive('42', 'event-1', 'secret words', time.time() + 1) == 'duplicate'
+    assert not retire_deleted(chat.ledger, chat.control)
+    assert [row['id'] for row in chat.ledger.kept()] == [number]
+    chat.ledger.unbind(chat.number)
+    assert [row['id'] for row in chat.ledger.kept()] == [number]
+    output = capsys.readouterr().out
+    assert output.count('ended: Bot heron was deleted; dropped 1 open') == 1 and 'secret words' not in output
+
+
+def test_a_deletion_drops_every_open_state_and_keeps_what_was_delivered(chat, bot_host):
+    for text in ('one', 'two', 'three', 'four'):
+        chat.receive(text)
+    chat.channel.script = ['sent', 'unknown', 'refused']
+    for turn in range(3):
+        chat.courier.turn()
+    chat.receive('five')
+    assert [row['state'] for row in chat.ledger.rows('SELECT state FROM events ORDER BY id')] == [
+        'delivered', 'unknown', 'rejected', 'accepted', 'received']
+    delete_bot(bot_host)
+    assert retire_deleted(chat.ledger, chat.control) == [chat.number]
+    assert [row['state'] for row in chat.ledger.rows('SELECT state FROM events ORDER BY id')] == ['delivered'] + ['dropped'] * 4
+    assert chat.ledger.claim(4, 0, 4, chat.now) is None
+    with pytest.raises(ValueError, match='waits for this decision'):
+        chat.ledger.settle(2, 'retry')
+
+
+def test_a_deletion_during_a_request_sends_no_further_part(chat, bot_host, monkeypatch):
+    chat.receive('0123456789abcde')
+    refuse_after_a_part(chat, monkeypatch, lambda: (delete_bot(bot_host, replacement='reg-2'),
+                                                    retire_deleted(chat.ledger, chat.control)))
+    chat.courier.turn()
+    assert chat.courier.turn() is None
+    assert [text for sender, text, key in chat.channel.sent] == ['0123456789']
+    assert chat.event()['state'] == 'dropped'
+
+
+def test_a_deletion_frees_a_full_queue(chat, bot_host, monkeypatch):
+    monkeypatch.setattr('im_core.MAX_WAITING', 1)
+    chat.receive()
+    with pytest.raises(Full):
+        chat.receive()
+    delete_bot(bot_host)
+    retire_deleted(chat.ledger, chat.control)
+    assert chat.receive() == 'unbound'
+
+
+def test_a_deletion_ends_a_stale_binding(chat, bot_host):
+    chat.ledger.mark_stale(chat.number)
+    delete_bot(bot_host, replacement='reg-2')
+    assert retire_deleted(chat.ledger, chat.control) == [chat.number]
+    chat.ledger.bind('telegram', '10001', '42', 'heron', 'chat', 'reg-2')
+
+
+@pytest.mark.parametrize('answer', [{'error': 'expected options, register'}, {'error': 'host stopping'}, {}, {'registrations': []},
+                                    {'registrations': {}}, {'registrations': {'reg-1': 'gone'}},
+                                    {'registrations': {'reg-2': 'deleted'}}, {'registrations': {'reg-1': 'unknown'}}])
+def test_only_an_explicit_deletion_of_this_registration_ends_a_binding(chat, bot_host, answer):
+    chat.receive('hello')
+    bot_host.states, bot_host.error = answer, 'owner not verified: revoked'
+    assert chat.courier.turn() == 2
+    assert chat.event()['state'] == 'received' and chat.ledger.kept()[0]['state'] == 'active'
+    bot_host.error = None
+    chat.courier.turn()
+    assert chat.event()['state'] == 'delivered' and chat.channel.sent[0][:2] == ('42', 'HELLO')
+
+
+def test_a_registration_without_a_record_is_shown_and_kept(chat, bot_host):
+    bot_host.states = {'registrations': {'reg-1': 'unknown'}}
+    for turn in range(2):
+        assert not retire_deleted(chat.ledger, chat.control)
+        chat.restart()
+        chat.courier.turn()
+        assert chat.ledger.status()['bindings'][0]['problem'] == 'the Host has no record of this registration'
+    assert chat.receive() == 'stored'
+    bot_host.states = None
+    assert not retire_deleted(chat.ledger, chat.control)
+    assert chat.ledger.status()['bindings'][0]['problem'] is None
+
+
+def test_a_review_asks_for_many_bindings_in_batches(chat, bot_host, monkeypatch):
+    monkeypatch.setattr('im_core.REVIEW_BATCH', 2)
+    for number in range(4):
+        chat.ledger.bind('telegram', '10001', f'7{number}', f'bot-{number}', 'chat', f'other-{number}')
+    bot_host.deleted.update({'other-0', 'other-3'})
+    assert len(retire_deleted(chat.ledger, chat.control)) == 2
+    assert [len(command) - 1 for command in bot_host.commands] == [2, 2, 1]
+    assert [row['registration_id'] for row in chat.ledger.kept()] == ['reg-1', 'other-1', 'other-2']
+
+
+def test_the_bridge_reviews_before_it_listens_and_reports_a_host_that_cannot_answer_once(state, bot_host, ledger, monkeypatch, capsys):
+    """An idle binding of another account has no courier, and it still ends while the bridge runs."""
+    first = ledger.bind('telegram', '10001', '42', 'heron', 'chat', 'reg-1')
+    idle = ledger.bind('telegram', '999', '7', 'crane', 'other', 'reg-9')
+    delete_bot(bot_host)
+    found = []
+    channel = Recorder(ledger)
+
+    def listen(stop):
+        found.append([row['id'] for row in ledger.kept()])
+        stop.wait()
+
+    channel.listen = listen
+    monkeypatch.setattr(im_bridge, 'REVIEW_SECONDS', 0)
+    bridge = im_bridge.Bridge(ledger, state / 'control.sock', {'telegram': channel})
+    bridge.start()
+    until(lambda: found)
+    assert found == [[idle]] and first not in bridge.couriers
+    bot_host.states = {'error': 'expected options, register'}
+    for turn in range(3):
+        bridge.tick()
+    assert [row['id'] for row in ledger.kept()] == [idle]
+    bot_host.states = None
+    bot_host.deleted.add('reg-9')
+    bridge.tick()
+    assert not ledger.kept()
+    bridge.close()
+    output = capsys.readouterr().out
+    assert output.count('deleted Bots are not detected') == output.count('detected again') == 1
 
 
 def test_the_bridge_follows_bindings_and_a_dead_thread_ends_it(state, bot_host, ledger, monkeypatch, capsys):
