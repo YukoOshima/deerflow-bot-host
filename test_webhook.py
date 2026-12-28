@@ -48,7 +48,7 @@ def service(state, monkeypatch):
 def replace_bot(service):
     control = service.root / 'control.sock'
     ask(control, ['delete', 'heron'])
-    until(lambda: not service.store.catalog() and 'heron' not in service.pumps)
+    until(lambda: service.store.registration_id('heron') is None and 'heron' not in service.pumps)
     ask(control, ['register', 'heron', 'chat'])
 
 
@@ -339,8 +339,67 @@ def test_the_secret_stays_in_the_adapter_and_a_message_grants_nothing(hook, monk
     assert SECRET not in json.dumps(commands) and str(hook.secret_file) not in json.dumps(commands)
     for path in hook.state.rglob('*'):
         assert not path.is_file() or SECRET.encode() not in path.read_bytes(), path
-    for table in ('grants', 'intents', 'owners', 'alarms', 'crons'):
+    for table in ('grants', 'intents', 'owners', 'alarms', 'crons', 'waits'):
         assert hook.service.store.db.execute(f'SELECT count(*) FROM {table}').fetchone()[0] == 0
+
+
+def wait_for(hook, name='deploy', *seconds, rule=None):
+    return ask(hook.state / 'control.sock', ['wait', 'heron', name, rule or hook.rule, 'continue', *seconds])
+
+
+def endings(hook):
+    return [turn['text'] for turn in hook.service.store.history('chat') if turn['source'] == 'wait']
+
+
+def test_a_signed_event_ends_a_wait_once(hook):
+    waiting = wait_for(hook)
+    assert waiting['webhook'] == hook.rule and wait_for(hook) == waiting
+    assert post(hook.adapter, hook.rule, encoded(), secret='x' * 40)[0] == 401 and endings(hook) == []
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(post(hook.adapter, hook.rule, encoded()))) for request in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results == [(202, {'seq': 1})] * 6
+    assert post(hook.adapter, hook.rule, encoded('two')) == (202, {'seq': 3})
+    assert endings(hook) == ['{"wait": "deploy", "match_confirmed": true, "event_seq": 1}\ncontinue']
+    assert hook.service.store.waits('heron') == []
+    with pytest.raises(HostError, match='already ended with message 2'):
+        wait_for(hook)
+
+
+def test_the_host_fires_a_wait_deadline_on_its_own(hook):
+    assert wait_for(hook, 'deploy', '1')['deadline'].endswith('Z')
+    until(lambda: hook.tail() == 1)
+    assert endings(hook) == ['{"wait": "deploy", "match_confirmed": false}\ncontinue']
+    assert post(hook.adapter, hook.rule, encoded()) == (202, {'seq': 2}) and len(endings(hook)) == 1
+
+
+def test_a_wait_needs_a_rule_of_the_same_live_registration(hook):
+    ask(hook.state / 'control.sock', ['register', 'crane', 'other'])
+    foreign = webhook.bind(hook.state, 'crane', 'other', str(hook.secret_file))['rule']
+    for rule, reason in ((foreign, 'no such webhook rule'), ('0' * 32, 'no such webhook rule'), ('../../control', 'hexadecimal')):
+        with pytest.raises(HostError, match=reason):
+            wait_for(hook, rule=rule)
+    wait_for(hook)
+    replace_bot(hook.service)
+    with pytest.raises(HostError, match='unknown binding'):
+        wait_for(hook)
+    current = webhook.bind(hook.state, 'heron', 'chat', str(hook.secret_file))['rule']
+    wait_for(hook, rule=current)
+    assert post(hook.adapter, hook.rule, encoded())[0] == 410 and post(hook.adapter, foreign, encoded())[0] == 202
+    assert [wait['webhook'] for wait in hook.service.store.waits('heron')] == [current] and endings(hook) == []
+    assert post(hook.adapter, current, encoded()) == (202, {'seq': 1}) and len(endings(hook)) == 1
+
+
+def test_an_event_without_a_verified_owner_ends_no_wait(hook):
+    wait_for(hook)
+    hook.service.owners = Mock(check=lambda account: 'the Gateway answered 401')
+    assert post(hook.adapter, hook.rule, encoded())[0] == 503
+    hook.service.owners = None
+    assert hook.tail() == 0 and len(hook.service.store.waits('heron')) == 1
+    assert post(hook.adapter, hook.rule, encoded()) == (202, {'seq': 1}) and len(endings(hook)) == 1
 
 
 def test_the_example_sender_works_and_the_program_listens_on_loopback_only(hook, tmp_path):
