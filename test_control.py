@@ -10,7 +10,17 @@ from datetime import UTC, datetime
 import pytest
 
 import cron
-from control import MAX_ATTEMPTS, MAX_CRONS, Control, Delivery, StaleProfile
+from control import (
+    MAX_ATTEMPTS,
+    MAX_CRONS,
+    MAX_WAIT_SECONDS,
+    MAX_WAITS,
+    OPEN_WAIT_SECONDS,
+    Control,
+    Delivery,
+    EventConflict,
+    StaleProfile,
+)
 from host import Pump
 from runtime import CellRuntime, DockerRuntime, ProcessRuntime, exclusive
 
@@ -399,6 +409,209 @@ def test_deleted_crons_do_not_come_back(tmp_path):
     row = next(row for row in store.catalog() if row['bot'] == 'heron')
     assert (row['tail'], row['alarm']) == (0, None) and store.crons('heron') == []
     assert [rule['text'] for rule in store.crons('crane')] == ['kept']
+    store.close()
+
+
+HOOK, OTHER_HOOK = 'a' * 32, 'b' * 32
+
+
+def add_wait(store, name='deploy', text='continue', *seconds, bot='heron', route='room', hook=HOOK):
+    return store.add_wait(bot, name, hook, text, *seconds, route=route, registration_id=store.registration_id(bot))
+
+
+def hooked(store, event_id='one', text='passed', hook=HOOK):
+    return store.accept('room', f'{hook}:{event_id}', text, source='webhook', expected_bot='heron',
+                        registration_id=store.registration_id('heron'))['seq']
+
+
+def expire(store, name='deploy', due=60):
+    store.db.execute('UPDATE alarms SET due=? WHERE event_id=(SELECT rule FROM waits WHERE name=?)', (due, name))
+
+
+def queued(store):
+    return [(row['source'], row['event_id'], row['text']) for row in store.db.execute('SELECT source,event_id,text FROM mail ORDER BY seq')]
+
+
+def alarm_revision(store):
+    return store.db.execute("SELECT alarm_rev FROM bots WHERE bot='heron'").fetchone()[0]
+
+
+def confirmed(name, event_seq, text='continue'):
+    return ('wait', name, f'{{"wait": "{name}", "match_confirmed": true, "event_seq": {event_seq}}}\n{text}')
+
+
+def unconfirmed(name, text='continue'):
+    return ('wait', name, f'{{"wait": "{name}", "match_confirmed": false}}\n{text}')
+
+
+def test_wait_validation_repeat_and_limit(store):
+    for change in ({'name': 'Bad name'}, {'name': None}, {'text': ' '}, {'text': None}, {'hook': 'rule'}, {'hook': None}):
+        with pytest.raises(ValueError, match='bad'):
+            add_wait(store, **change)
+    for seconds in (0, -1, 1.5, True, '60', None, MAX_WAIT_SECONDS + 1):
+        with pytest.raises(ValueError, match='seconds'):
+            add_wait(store, 'deploy', 'continue', seconds)
+    for route, registration_id in (('other', store.registration_id('heron')), ('room', 'guess'), ('room', None)):
+        with pytest.raises(ValueError, match='unknown binding'):
+            store.add_wait('heron', 'deploy', HOOK, 'continue', route=route, registration_id=registration_id)
+    before = time.time()
+    added = add_wait(store)
+    assert before + OPEN_WAIT_SECONDS <= store.catalog()[0]['alarm'] <= time.time() + OPEN_WAIT_SECONDS and OPEN_WAIT_SECONDS == 604800
+    assert added.keys() == {'name', 'webhook', 'text', 'deadline'} and store.waits('heron') == [added]
+    expire(store, due=before + 1000)
+    kept, revision = store.waits('heron'), alarm_revision(store)
+    assert [add_wait(store)] == kept == store.waits('heron') and alarm_revision(store) == revision == 1
+    for changed in (lambda: add_wait(store, text='other'), lambda: add_wait(store, hook=OTHER_HOOK), lambda: add_wait(store, 'deploy', 'continue', 60)):
+        with pytest.raises(ValueError, match='in use'):
+            changed()
+    for number in range(MAX_WAITS - 1):
+        add_wait(store, f'wait-{number}', 'continue', MAX_WAIT_SECONDS)
+    with pytest.raises(ValueError, match='at most'):
+        add_wait(store, 'extra')
+    assert [add_wait(store)] == kept
+
+
+def test_only_the_first_new_event_of_its_rule_ends_a_wait(store):
+    assert hooked(store, 'early') == 1
+    add_wait(store)
+    add_wait(store, 'audit', 'check')
+    add_wait(store, 'other', hook=OTHER_HOOK)
+    assert hooked(store, 'early') == 1
+    with pytest.raises(EventConflict):
+        hooked(store, 'early', 'changed')
+    for source in ('im', 'web'):
+        store.accept('room', HOOK + ':one', 'passed', source=source)
+    assert len(queued(store)) == 3 and len(store.waits('heron')) == 3
+    assert hooked(store) == 4 and hooked(store) == 4 and hooked(store, 'two') == 7
+    assert queued(store)[3:] == [('webhook', HOOK + ':one', 'passed'), confirmed('audit', 4, 'check'), confirmed('deploy', 4),
+                                 ('webhook', HOOK + ':two', 'passed')]
+    assert [wait['name'] for wait in store.waits('heron')] == ['other']
+    store.fire_due()
+    with pytest.raises(ValueError, match='already ended with message 6'):
+        add_wait(store)
+    assert store.catalog()[0]['tail'] == 7
+
+
+def test_a_match_and_its_event_commit_together(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    add_wait(store)
+    store.db.execute('''CREATE TEMP TRIGGER fail_after_enqueue BEFORE DELETE ON alarms BEGIN SELECT RAISE(ABORT, 'disk'); END''')
+    with pytest.raises(sqlite3.IntegrityError, match='disk'):
+        hooked(store)
+    assert queued(store) == [] and store.catalog()[0]['tail'] == 0 and len(store.waits('heron')) == 1
+    store.close()
+    for restart in range(2):
+        store = Control(tmp_path)
+        assert hooked(store) == 1
+        store.fire_due()
+        assert queued(store) == [('webhook', HOOK + ':one', 'passed'), confirmed('deploy', 1)]
+        assert store.waits('heron') == [] and store.catalog()[0]['alarm'] is None
+        store.close()
+
+
+def test_a_deadline_ends_a_wait_once_without_a_match(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    for name in ('later', 'deploy', 'audit'):
+        add_wait(store, name)
+    expire(store)
+    expire(store, 'audit')
+    assert hooked(store, 'late') == 1 and len(store.waits('heron')) == 2
+    store.db.execute('''CREATE TEMP TRIGGER fail_after_enqueue BEFORE DELETE ON waits
+                        WHEN OLD.name = 'deploy' BEGIN SELECT RAISE(ABORT, 'disk'); END''')
+    with pytest.raises(sqlite3.IntegrityError, match='disk'):
+        store.fire_due()
+    assert store.catalog()[0]['tail'] == 2 and len(store.waits('heron')) == 2
+    store.close()
+    for restart in range(2):
+        store = Control(tmp_path)
+        store.fire_due()
+        hooked(store, 'late')
+        assert queued(store) == [('webhook', HOOK + ':late', 'passed'), confirmed('later', 1), unconfirmed('audit'), unconfirmed('deploy')]
+        assert store.waits('heron') == [] and store.catalog()[0]['alarm'] is None
+        store.close()
+
+
+def test_an_event_and_the_deadline_race_to_one_message(store):
+    for number in range(20):
+        name = f'wait-{number}'
+        add_wait(store, name)
+        expire(store, name, time.time() + .002)
+        with ThreadPoolExecutor(4) as workers:
+            for outcome in [workers.submit(hooked, store, name) for request in range(2)] + [workers.submit(store.fire_due) for tick in range(2)]:
+                outcome.result()
+        time.sleep(.003)
+        store.fire_due()
+        ending, = [text for source, event_id, text in queued(store) if (source, event_id) == ('wait', name)]
+        assert json.loads(ending.partition('\n')[0])['wait'] == name
+    assert store.waits('heron') == [] and store.catalog()[0]['tail'] == 40
+
+
+def test_a_cancelled_wait_stays_silent_and_frees_its_name(store):
+    add_wait(store)
+    store.cancel_wait('heron', 'deploy')
+    assert hooked(store) == 1 and store.waits('heron') == [] and store.catalog()[0]['alarm'] is None
+    with pytest.raises(ValueError, match='unknown wait'):
+        store.cancel_wait('heron', 'deploy')
+    add_wait(store)
+    assert hooked(store, 'two') == 2
+    with pytest.raises(ValueError, match='unknown wait'):
+        store.cancel_wait('heron', 'deploy')
+    assert queued(store)[1:] == [('webhook', HOOK + ':two', 'passed'), confirmed('deploy', 2)]
+
+
+@pytest.mark.parametrize('change', ['add', 'repeat', 'cancel', 'match', 'due', 'deadline'])
+def test_a_wait_change_invalidates_a_planned_snapshot(store, change):
+    store.confirm_generation('heron', store.issue_generation('heron'))
+    add_wait(store)
+    plan = store.plan_snapshot('heron', 'bucket', None)
+    if change == 'add':
+        add_wait(store, 'other')
+    elif change == 'repeat':
+        add_wait(store)
+    elif change == 'cancel':
+        store.cancel_wait('heron', 'deploy')
+    elif change == 'match':
+        hooked(store)
+        answer(store, 'heron', 'room')
+        assert store.plan_snapshot('heron', 'bucket', None) is None
+        answer(store, 'heron', 'room')
+    else:
+        expire(store)
+        assert store.plan_snapshot('heron', 'bucket', None) is None
+        if change == 'deadline':
+            store.fire_due()
+            answer(store, 'heron', 'room')
+    assert alarm_revision(store) == plan['alarm_rev'] + (change not in ('repeat', 'due'))
+    assert store.record_snapshot('heron', plan, {'epoch': 1}) == (change == 'repeat')
+
+
+def test_a_deleted_bot_leaves_no_wait_to_its_replacement(tmp_path):
+    store = Control(tmp_path)
+    store.register('heron', 'room')
+    store.register('crane', 'other')
+    add_wait(store, bot='crane', route='other')
+    add_wait(store, text='sycamore-' + 'x' * 5000)
+    expired = store.registration_id('heron')
+    store.db.execute('UPDATE alarms SET due=60 WHERE bot=?', ('heron',))
+    store.begin_delete('heron')
+    store.fire_due()
+    assert store.pending('heron') is None and store.waits('heron') == []
+    with pytest.raises(ValueError, match='unknown binding'):
+        add_wait(store, 'late')
+    store.close()
+    store = Control(tmp_path)
+    store.finish_delete('heron')
+    assert not any(b'sycamore' in path.read_bytes() for path in tmp_path.iterdir())
+    store.register('heron', 'room')
+    with pytest.raises(ValueError, match='unknown binding'):
+        store.add_wait('heron', 'deploy', HOOK, 'continue', route='room', registration_id=expired)
+    add_wait(store)
+    with pytest.raises(ValueError, match='unknown binding'):
+        store.accept('room', HOOK + ':one', 'passed', source='webhook', expected_bot='heron', registration_id=expired)
+    store.fire_due()
+    assert queued(store) == [] and len(store.waits('heron')) == len(store.waits('crane')) == 1
     store.close()
 
 

@@ -108,6 +108,7 @@ Event IDs belong to their rule. Two rules can use the same ID, and a webhook ID 
 - If the Bot is deleted, the rule stays refused, also when a Bot is registered again under the same names. The new Bot needs a new `bind`. The random rule is part of the signature, so a request for the old rule is not valid for the new one, even with the same secret.
 - `webhook unbind <rule>` ends a rule. Messages that the Host already accepted stay in its queue. `webhook list` shows each rule with the state of its registration, `live`, `deleted` or `unknown`.
 - Rules are in `<root>/webhook/`, so `botctl backup` includes them. They hold the path of the secret file, not the secret.
+- The operator can let the next event of a rule end a [one-shot wait](README.md#one-shot-waits) of the Bot. The Host does that when it commits the event. The answer to the sender is the same with or without a wait.
 - To replace a secret, write a new private file and rename it over the old one. Only the new value is valid from then on.
 
 ## Trust
@@ -134,6 +135,8 @@ The adapter uses `im-binding` and `im-registrations` from [IM.md](IM.md#what-the
 | `["webhook-send", bot, route, registration_id, event_id, text]` | `{"bot": str, "seq": int}`, the same answer for a repeat, or `{"conflict": str}` for an ID with another text |
 
 It checks the registration and the owner like `im-send`, and checks the registration again in the transaction that assigns the sequence number.
+
+For `bot wait` the Host also reads the rule file, to take the Bot, route and registration from it. It does not open the secret file that the rule names.
 
 ## Tests
 
