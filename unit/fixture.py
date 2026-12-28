@@ -22,7 +22,9 @@ class ProbeModel(OfflineModel):
         if has_persona(messages):
             return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
         prompt = '\n'.join(msg.text for msg in messages)
-        assert 'newFacts' in prompt and 'prefer cedar notebooks' in prompt
+        if 'ACTIVE USER REQUIREMENTS' in prompt:  # the prompt of a summary
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content='Summary of the chat'))])
+        assert 'prefer cedar notebooks' in prompt
         fact = {'content': 'User prefers cedar notebooks', 'confidence': 1, 'category': 'preference',
                 'scope': 'user', 'durability': 'durable', 'authority': 'descriptive'}
         answer = AIMessage(content=json.dumps({'user': {}, 'history': {}, 'newFacts': [fact]}))

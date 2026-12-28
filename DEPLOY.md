@@ -192,7 +192,7 @@ botctl status
 
 Install the new release before you stop: a running edge keeps the files of its own release. Use the same backend as before. For `docker` and `cells`, build the image of the new release first if its DeerFlow revision changed.
 
-The edge and the Gateways migrate their databases forward at the next start. No downgrade is tested, so a rollback needs the backup:
+The edge and the Gateways migrate their databases forward at the next start. A release from before [external conversations](README.md#owner-and-external-conversations) refuses the migrated `control.db` at its start, and no other downgrade is tested. So a rollback needs the backup:
 
 ```sh
 botctl stop

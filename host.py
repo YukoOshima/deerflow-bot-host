@@ -429,10 +429,14 @@ class Pump(threading.Thread):
             if code or not first or not reply:
                 raise RuntimeError(f'consumer failed ({code}); holding sequence {event["seq"]}')
             outcome = json.loads(reply)
-            if outcome['status'] != 'success':
+            if failure := outcome.get('failure'):
+                print(f'{self.bot}: external message {event["seq"]} got no answer; its receipt has the reason', flush=True)
+                result = self.store.fail_external(self.bot, event['seq'], event['route'], run_id=run_id, failure=failure)
+            elif outcome['status'] != 'success':
                 self.store.retry_orphan(self.bot, event['seq'], event['attempt'], run_id, **outcome)
                 return True
-            result = self.store.send_once(self.bot, event['seq'], event['route'], run_id=run_id, **outcome)
+            else:
+                result = self.store.send_once(self.bot, event['seq'], event['route'], run_id=run_id, **outcome)
             if result.status != 'accepted':
                 raise RuntimeError(f'reply needs reconciliation: {result.status}')
             return True

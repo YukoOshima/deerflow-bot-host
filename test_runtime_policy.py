@@ -3,11 +3,14 @@ import importlib.util
 import json
 import sys
 from contextlib import nullcontext
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from fastapi import HTTPException
+from langchain.agents.middleware import ModelResponse
 
 import runtime
 from cloud import KubernetesRuntime
@@ -100,14 +103,24 @@ def test_an_external_run_gets_no_tool_and_no_private_instruction(monkeypatch, po
     monkeypatch.setenv('BOT_INSTRUCTIONS', 'Our margin is sycamore')
     bot = load_unit(monkeypatch, policy)
     persona, handler = bot.Persona(), Mock()
+    memory = bot.HumanMessage(content='<memory>walnut</memory>', additional_kwargs={'dynamic_context_reminder': True, 'hide_from_ui': True})
+    said = [bot.HumanMessage(content='IM: hi'), bot.AIMessage(content='hello')]
     names = ['read_file', 'memory_search', 'memory_get', 'memory_add', 'memory_update', 'memory_delete', 'external_write', 'bash',
              'task', 'update_agent', 'present_shared_artifact', 'read_conversation', 'a_later_tool']
-    request = SimpleNamespace(system_message=bot.SystemMessage(content='base'), override=SimpleNamespace,
+    request = SimpleNamespace(system_message=bot.SystemMessage(content='You may use update_agent'), override=SimpleNamespace,
+                              messages=[bot.SystemMessage(content='more'), memory, *said],
                               tools=[SimpleNamespace(name=name) for name in names], runtime=running('ext-1', agent_name='external'))
-    persona.wrap_model_call(request, handler)
+    call = {'id': 'call-1', 'name': 'memory_add', 'args': {}}
+    handler.return_value = ModelResponse(result=[bot.AIMessage(
+        content=[{'type': 'text', 'text': 'hm'}, {'type': 'tool_use', **call}], id='m', tool_calls=[call], additional_kwargs={'tool_calls': [call]},
+        invalid_tool_calls=[{'id': 'call-2', 'name': 'bash', 'args': '{', 'error': 'x'}], response_metadata={'finish_reason': 'tool_calls'})])
+    answer, = persona.wrap_model_call(request, handler).result
+    assert (answer.content, answer.id, answer.response_metadata) == ('hm', 'm', {'finish_reason': 'tool_calls'})
+    assert not answer.tool_calls and not answer.invalid_tool_calls and not answer.additional_kwargs
     prepared = handler.call_args.args[0]
-    assert prepared.tools == [] and bot.EXTERNAL_PERSONA in prepared.system_message.text
-    assert 'sycamore' not in prepared.system_message.text and bot.SKILLS['plan'] not in prepared.system_message.text
+    assert prepared.tools == [] and prepared.messages == said
+    assert prepared.system_message.text == f'{bot.EXTERNAL_PERSONA} Today is {date.today():%A, %Y-%m-%d}.'
+    assert asyncio.run(persona.awrap_model_call(request, AsyncMock(return_value=handler.return_value))).result == [answer]
     execute = Mock()
     for name in names:
         denied = persona.wrap_tool_call(SimpleNamespace(tool_call={'id': 'call-1', 'name': name}, runtime=request.runtime), execute)
@@ -115,17 +128,18 @@ def test_an_external_run_gets_no_tool_and_no_private_instruction(monkeypatch, po
     execute.assert_not_called()
 
 
-@pytest.mark.parametrize(('dropped', 'refused'), [(None, False), ('memory_enabled', True), ('allowed_subagents', True)])
-def test_an_external_run_needs_a_deerflow_that_keeps_every_restriction(monkeypatch, dropped, refused):
+@pytest.mark.parametrize(('change', 'refused'), [({}, False), ({'memory_enabled': ...}, True), ({'allowed_subagents': ...}, True),
+                                                 ({'memory_enabled': True}, True), ({'tool_groups': None}, True)])
+def test_an_external_run_needs_a_deerflow_that_keeps_every_restriction(monkeypatch, change, refused):
     bot = load_unit(monkeypatch, None)
     kept = {}
 
     def update(name, config, soul, user_id):
-        kept[name, user_id] = {key: value for key, value in config.items() if key != dropped}
+        kept[name, user_id] = {key: value for key, value in {**config, **change}.items() if value is not ...}
 
     store = SimpleNamespace(update=update, get=lambda name, user_id: SimpleNamespace(model_dump=lambda: kept[name, user_id]))
     monkeypatch.setitem(sys.modules, 'deerflow.persistence.agents', SimpleNamespace(get_agent_store=lambda: store))
-    with pytest.raises(bot.HTTPException, match='cannot restrict') if refused else nullcontext():
+    with pytest.raises(HTTPException, match='cannot restrict') if refused else nullcontext():
         bot.define_external('user-1')
 
 
@@ -136,9 +150,11 @@ def test_a_run_without_a_known_audience_reaches_neither_the_model_nor_a_tool(mon
     reached = Mock()
     request = SimpleNamespace(system_message=bot.SystemMessage(content='base'), override=SimpleNamespace, tools=[], runtime=runtime,
                               tool_call={'id': 'call-1', 'name': 'read_file'})
-    for step in (bot.Persona().wrap_model_call, bot.Persona().wrap_tool_call):
-        with pytest.raises(RuntimeError, match='no known audience'):
-            step(request, reached)
+    guard, = bot.Guards().contribute_middlewares(None, None)
+    for step in (lambda: bot.Persona().wrap_model_call(request, reached), lambda: bot.Persona().wrap_tool_call(request, reached),
+                 lambda: guard.middleware.before_agent({}, runtime)):
+        with pytest.raises(bot.UnknownAudience, match='no known audience'):
+            step()
     reached.assert_not_called()
 
 

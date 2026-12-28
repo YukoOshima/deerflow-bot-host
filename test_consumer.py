@@ -8,22 +8,22 @@ import consumer
 from control import Control
 
 
-def run_job(monkeypatch, statuses, times, content, **options):
+def run_job(monkeypatch, statuses, times, content, run=None, page=None, event=None, **options):
     replies = iter(statuses)
     clock = iter(times)
     alarm = Mock()
 
     def request(req):
         if req.url.path.endswith('/messages'):
-            return httpx.Response(200, json={'data': [{'content': {'type': 'ai', 'content': content}}]})
-        return httpx.Response(200, json={'run_id': 'run-1', 'status': next(replies)})
+            return httpx.Response(200, json=page or {'data': [{'content': {'type': 'ai', 'content': content}}]})
+        return httpx.Response(200, json={'run_id': 'run-1', 'status': next(replies), **(run or {})})
 
     client = httpx.Client(base_url='http://unit', transport=httpx.MockTransport(request))
-    monkeypatch.setattr(consumer, 'httpx', SimpleNamespace(Client=lambda **kwargs: client))
+    monkeypatch.setattr(consumer, 'httpx', SimpleNamespace(Client=lambda **kwargs: client, TransportError=httpx.TransportError))
     monkeypatch.setattr(consumer, 'time', SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda delay: None))
     monkeypatch.setattr(consumer, 'signal', SimpleNamespace(alarm=alarm))
     monkeypatch.setattr('builtins.input', lambda: 'imported')
-    job = {'url': 'http://unit', 'headers': {}, 'cookies': {}, 'event': {'thread': 'bot-heron', 'run_id': 'run-1'}}
+    job = {'url': 'http://unit', 'headers': {}, 'cookies': {}, 'event': {'thread': 'bot-heron', 'run_id': 'run-1', **(event or {})}}
     return consumer.deliver({**job, **options}, watchdog=True), alarm
 
 
@@ -168,3 +168,49 @@ def test_turn_budget_must_outlast_model_timeout(monkeypatch, seconds):
     monkeypatch.setenv('BOT_TURN_TIMEOUT', seconds)
     with pytest.raises(ValueError):
         consumer.turn_timeout()
+
+
+HIDDEN = {'type': 'ai', 'content': 'x', 'additional_kwargs': {'tool_calls': [{'name': 'ask_clarification'}]}}
+
+
+@pytest.mark.parametrize(('status', 'details', 'reason'), [
+    ('error', {'run': {'error': 'Run failed.'}}, 'error/None: Run failed.'),
+    ('error', {'run': {'stop_reason': 'recursion_capped'}}, 'error/recursion_capped: None'),
+    ('timeout', {}, 'timeout/None: None'),
+    ('success', {'content': ''}, 'success/None: missing visible text in Run-scoped response'),
+    ('success', {'page': {'data': [{'content': HIDDEN}]}}, 'success/None: missing Run-scoped response'),
+])
+def test_only_an_external_run_that_ended_without_an_answer_is_reported_as_a_failure(monkeypatch, status, details, reason):
+    details = {'content': 'ok', **details}
+    outcome, _ = run_job(monkeypatch, [status], [0, 0], event={'external': True}, **details)
+    assert outcome == {'status': status, 'failure': reason}
+    if status == 'success':
+        with pytest.raises(RuntimeError, match='missing'):
+            run_job(monkeypatch, [status], [0, 0], **details)
+    else:
+        outcome, _ = run_job(monkeypatch, [status], [0, 0], **details)
+        assert outcome == {'status': status, 'stop_reason': details.get('run', {}).get('stop_reason')}
+
+
+def test_the_recorded_reason_is_bounded_and_storable():
+    failure = consumer.failed({'status': 'error'}, 'odd \ud800' + 'x' * 600)['failure']
+    assert failure == 'error/None: odd ?' + 'x' * 483 and len(failure) == 500
+
+
+@pytest.mark.parametrize(('status', 'details'), [
+    ('error', {'run': {'stop_reason': 'orphan_recovered'}}), ('interrupted', {}), ('interrupted', {'run': {'stop_reason': 'x'}}),
+    ('waiting_for_input', {}), ('new-status', {}),
+])
+def test_an_external_run_that_was_interrupted_or_recovered_is_no_failure_of_its_message(monkeypatch, status, details):
+    outcome, _ = run_job(monkeypatch, [status], [0, 0], 'ok', event={'external': True}, **details)
+    assert outcome == {'status': status, 'stop_reason': details.get('run', {}).get('stop_reason')}
+
+
+@pytest.mark.parametrize('details', [
+    {'run': {'run_id': 'other'}}, {'page': {'data': []}}, {'page': {'data': [{'content': {'type': 'human', 'content': 'hi'}}]}},
+    {'page': {'data': [{}]}}, {'page': {'detail': 'x'}}, {'page': ['x']},
+])
+def test_an_unusable_answer_about_an_external_run_holds_its_message(monkeypatch, details):
+    with pytest.raises((RuntimeError, KeyError, TypeError)) as error:
+        run_job(monkeypatch, ['success'], [0, 0], 'ok', event={'external': True}, **details)
+    assert not isinstance(error.value, consumer.NoAnswer)
