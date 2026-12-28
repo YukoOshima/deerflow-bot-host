@@ -13,6 +13,7 @@ It follows [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332):
 | Unit | One native Gateway per awake Bot: a container, a process or a Pod. A sleeping Bot has none. | The edge, on demand |
 | Desk | `desk.py`, optional, loopback only | `botctl`, if enabled |
 | IM bridge | `im_bridge.py`, optional | `botctl`, if enabled |
+| Webhook adapter | `webhook.py`, optional, loopback only | `botctl`, if enabled |
 
 There is no command to start a unit or Sentinel. `botctl status` shows both, from what the edge reports.
 
@@ -26,8 +27,9 @@ There is no command to start a unit or Sentinel. `botctl status` shows both, fro
 | `process` unit | Nothing. It runs as your account and can read the state and secrets of every Bot. | Use it for development only. |
 | `kubernetes` unit | A Pod and an exclusive volume per Bot. | You provide the namespace, network policy, storage class and access rights. |
 | Desk | Listens on `127.0.0.1`. | Without owner mode it has no login. Do not publish or tunnel it. |
+| Webhook adapter | Listens on `127.0.0.1` and accepts only signed requests. | It has no TLS and no rate limit. Do not publish or tunnel it. |
 
-Secrets in `[secret_files]` reach only the edge and the `recover` tool. The desk and the bridge do not get them. A component starts with an empty environment plus `PATH`, `HOME`, locale and Docker settings, and the names in `config.toml`. Exported variables of your shell have no effect.
+Secrets in `[secret_files]` reach only the edge and the `recover` tool. The desk, the bridge and the webhook adapter do not get them. A component starts with an empty environment plus `PATH`, `HOME`, locale and Docker settings, and the names in `config.toml`. Exported variables of your shell have no effect.
 
 ## Build
 
@@ -44,7 +46,7 @@ The same commit gives the same bytes. Order, times, owners and modes are fixed, 
 | Input | Pin |
 | --- | --- |
 | DeerFlow | Full commit ID in `release.toml`, checked by Git |
-| Host, desk and IM bridge packages | `uv.lock` of that commit, with hashes. All three run in this one environment. |
+| Host, desk, IM bridge and webhook adapter packages | `uv.lock` of that commit, with hashes. All of them run in this one environment. |
 | Feishu SDK `lark-oapi` | `requirements-im.txt`. Install stops unless `uv.lock` has exactly this version, because the bridge overrides private methods of the SDK. |
 | Kubernetes and S3 clients (`--cloud`) | `deploy/requirements-cloud.lock`, with hashes, resolved against `uv.lock` |
 | Python | Exact version in `release.toml` |
@@ -83,7 +85,7 @@ botctl init                  # --backend process for development
 ```text
 config.toml   settings, mode 0600
 secrets/      credential files, mode 0600
-state/        control.db, control.sock, units/, im/
+state/        control.db, control.sock, units/, im/, webhook/
 log/          output of the current and the previous start
 run/          locks of the running components
 ```
@@ -104,6 +106,10 @@ workspace_origin = ""
 [im]
 enabled = false
 config = "im.json"
+
+[webhook]
+enabled = false
+port = 8788
 
 [environment]
 BOT_MODEL = "model-name"
@@ -137,6 +143,8 @@ botctl call host register-for ACCOUNT heron chat-1
 
 The IM file and its credential files are described in [IM.md](IM.md); credential files need absolute paths. Skip the dependency step there: a release already has the packages.
 
+Signed webhooks from programs on this machine are described in [WEBHOOK.md](WEBHOOK.md). Their signing secrets do not belong in `[secret_files]`: `botctl call webhook bind` takes the absolute path of each file, for example in `secrets/`.
+
 `botctl check` tests the settings, the secret files, the image and the tools, and prints the warnings for this configuration. On Linux, `check`, `start` and a service refuse these settings, because containers there have no verified route to the host loopback:
 
 | Linux | Result |
@@ -160,15 +168,15 @@ botctl call recover inspect heron        # Kubernetes, with the edge stopped
 botctl stop
 ```
 
-`call` runs the operator commands of `host.py`, `im_bridge.py` and `cloud_recovery.py` on this instance. It runs in the instance directory, so pass absolute file paths. Kubernetes recovery is described in [CLOUD.md](CLOUD.md). With an `owner_gateway`, `call recover` adds `--owner-mode` itself.
+`call` runs the operator commands of `host.py`, `im_bridge.py`, `webhook.py` and `cloud_recovery.py` on this instance. It runs in the instance directory, so pass absolute file paths. Kubernetes recovery is described in [CLOUD.md](CLOUD.md). With an `owner_gateway`, `call recover` adds `--owner-mode` itself.
 
 `status` leaves out routes, instructions and tokens; use `botctl call host status` for the full rows. For the bridge, `running` means that its process lives, not that the provider is connected. `unsettled` lists external writes that wait for a decision.
 
-`stop` sends one SIGTERM to the bridge, the desk and then the edge, and waits. The edge stops its units in order. This can take `BOT_SHUTDOWN_GRACE` plus several minutes when Docker is slow. If `stop` gives up waiting, run it again: it waits without a second signal, because a second signal would interrupt the cleanup. Do not use SIGKILL. After a SIGKILL a unit can outlive the edge. `status` then lists it under `writers_without_edge`, and `start` refuses until it is gone. This check sees process units; for containers use `docker ps --filter label=bot.gateway`.
+`stop` sends one SIGTERM to the webhook adapter, the bridge, the desk and then the edge, and waits. The edge stops its units in order. This can take `BOT_SHUTDOWN_GRACE` plus several minutes when Docker is slow. If `stop` gives up waiting, run it again: it waits without a second signal, because a second signal would interrupt the cleanup. Do not use SIGKILL. After a SIGKILL a unit can outlive the edge. `status` then lists it under `writers_without_edge`, and `start` refuses until it is gone. This check sees process units; for containers use `docker ps --filter label=bot.gateway`.
 
 ### Service manager
 
-`botctl service systemd edge` and `botctl service launchd edge` print a definition for your own account, without installing it. Do the same for `desk` and `im` if you enabled them. The service runs the component itself in the foreground. Do not mix `botctl start` with a service.
+`botctl service systemd edge` and `botctl service launchd edge` print a definition for your own account, without installing it. Do the same for `desk`, `im` and `webhook` if you enabled them. The service runs the component itself in the foreground. Do not mix `botctl start` with a service.
 
 Both definitions restart a failed edge on the same machine and state, wait long enough for the ordered stop, and signal only the main process first. A service manager has a short `PATH`: set `PATH` in `[environment]` when `docker` or `kubectl` is elsewhere. A systemd user service needs `loginctl enable-linger` to run without a login.
 

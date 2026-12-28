@@ -79,6 +79,10 @@ class StaleProfile(ValueError):
     pass
 
 
+class EventConflict(ValueError):
+    """An event ID came back with another text. The stored message stays as it is."""
+
+
 @dataclass(frozen=True)
 class Delivery:
     status: Literal['accepted', 'rejected_before_send', 'unknown']
@@ -571,7 +575,7 @@ class Control:
                               (bot, source, event_id)).fetchone()
         if existing:
             if existing['text'] != text:
-                raise ValueError('event id reused with different content')
+                raise EventConflict('event id reused with different content')
             return existing['seq']
         seq = db.execute('UPDATE bots SET tail=tail+1 WHERE bot=? RETURNING tail', (bot,)).fetchone()[0]
         db.execute('INSERT INTO mail(bot,seq,source,event_id,text,attempt) VALUES(?,?,?,?,?,1)',
@@ -579,7 +583,7 @@ class Control:
         return seq
 
     def accept(self, route, event_id, text, *, source='im', target=None, expected_bot=None, registration_id=None):
-        if source not in ('im', 'web'):
+        if source not in ('im', 'web', 'webhook'):
             raise ValueError('unknown ingress source')
         with self.transaction() as db:
             if registration_id is not None:
