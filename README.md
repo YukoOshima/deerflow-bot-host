@@ -9,14 +9,13 @@ Use a POSIX host with Git, `uv`, Python 3.12 (uv can install it), and optionally
 ```sh
 export DEERFLOW_SRC=/path/to/read-only/deer-flow-worktree
 sh setup.sh docker                    # omit docker for process only
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_control.py
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_control.py test_host.py test_model_proxy.py  # offline
 .venv/bin/python -u demo.py process   # A, B, C and three D samples
 .venv/bin/python -u demo.py docker    # same assertions, Linux container per boot
 .venv/bin/python -u crash.py process  # K0–K3: Gateway SIGKILL and ordered replay
 .venv/bin/python -u crash.py docker   # kill container PID 1, not the Docker client
 .venv/bin/python -u probe.py          # separate negative control for S1/S3
 .venv/bin/python -u passive.py        # S3: pending extraction at TERM vs KILL
-.venv/bin/python -u shutdown.py process P4 --drain-first  # memory survives; fixed upstream by #9364
 .venv/bin/python -u shutdown.py process --drain-first  # T1–3, P1–3, CT, CP, P4
 .venv/bin/python -u shutdown.py docker --drain-first      # T1, T2, P1, P2, P4
 # Without --drain-first, shutdown.py asserts the old order and needs DEERFLOW_REV=41e7a836c…
@@ -39,19 +38,18 @@ The drain drill needs the revision of [DeerFlow #9463](https://github.com/byteda
 
 ```sh
 git -C "$DEERFLOW_SRC" fetch https://github.com/bytedance/deer-flow pull/9463/head
-export DEERFLOW_RUNTIME=.runtime-s3
-DEERFLOW_REV=7ea1e916db2381fc8b7692efe7d10b538df2ea95 sh setup.sh
-.venv/bin/python -u drain.py
+DEERFLOW_RUNTIME=.runtime-s3 DEERFLOW_REV=7ea1e916db2381fc8b7692efe7d10b538df2ea95 sh setup.sh
+DEERFLOW_RUNTIME=.runtime-s3 .venv/bin/python -u drain.py
 ```
 
-The extra probes are independent of A–D. For S4 run `setup.sh` first, leave `NEXT_PUBLIC_BACKEND_BASE_URL` and `NEXT_PUBLIC_LANGGRAPH_BASE_URL` unset and allow loopback on `127.0.0.1` and `localhost`. The build uses the pinned frontend lockfile (including Playwright, SDK and esbuild) and archived examples needed for type checking. Browser logs contain synthetic IDs and paths, not cookies, query strings, credentials or response bodies. Keep `.state-*` private. S5 needs non-root Docker access, `bot-gateway:64c63b1` from `sh setup.sh docker`, and the AIO sandbox image. Only run the supplied isolation sample; this is not a production sandbox.
+The extra probes are independent of A–D. S4 was measured on `41e7a836c` and not rerun on the current default. `setup-browser.sh` builds the frontend of the revision that `setup.sh` extracted. For S4 run `setup.sh` first, leave `NEXT_PUBLIC_BACKEND_BASE_URL` and `NEXT_PUBLIC_LANGGRAPH_BASE_URL` unset and allow loopback on `127.0.0.1` and `localhost`. The build uses the pinned frontend lockfile (including Playwright, SDK and esbuild) and archived examples needed for type checking. Browser logs contain synthetic IDs and paths, not cookies, query strings, credentials or response bodies. Keep `.state-*` private. S5 needs non-root Docker access, the `bot-gateway` image from `sh setup.sh docker`, and the AIO sandbox image. Only run the supplied isolation sample; this is not a production sandbox.
 
 - **A**: send `remember <random value>`, let the idle timer expire, wait for process exit, verify the workspace bytes, then send only `recall`. The answer is built from the new Run's `memory_search` and `read_file` tool returns. Also check `GET /api/memory` after restart.
 - **B**: a barrier holds the host in `draining` with the Gateway still running. Submit an IM event twice with the same ID. Both receipts must say sequence 3, ACK must still be 2. Release the barrier, actually stop and wake, then require one Run and one human/AI pair for sequence 3.
 - **C**: the supervisor sends real `SIGKILL` to the consumer after the Gateway returns a Run ID but **before even the import transaction**. Assert no ID in the envelope and both watermarks still 3. A different PID resubmits the same scoped key. Require the identical ID, a single human/AI pair, and exactly four successful Runs via `GET /api/threads/{thread}/runs`.
 - **D**: three additional, fully stopped boots send the same `ping` with distinct IDs. Time from immediately before ingress to the first committed IM reply. Sample Gateway RSS immediately afterwards. The last check requires exactly seven native Runs matching all seven receipts. Idle stop is process termination, not `SIGSTOP` or `docker pause`.
 - **K0–K3**: queue `next` behind `remember cedar`. Kill the Gateway before import, during the imported model call, after `memory_add`, or after Run success before reply. Assert the original key still names the original Run, exactly one local reply per sequence, order, Run counts, memory and file bytes. At K2 the replacement calls `memory_add` again; duplicate content is rejected, not a general exactly-once guarantee.
-- **SIGTERM**: stop during a native Run, then read its journal and memory without sending another turn. P4 asserts the **bug** on the pinned build: a second extraction enqueued during flush disappears despite Run success. The other cases separate cancellation and timeout from acknowledged writes. See [shutdown results](RESULTS.md#sigterm-during-a-run) for the isolated patch check and timeline format.
+- **SIGTERM**: stop during a native Run, then read its journal and memory without sending another turn. On `41e7a836c`, P4 asserts the **bug**: a second extraction enqueued during flush disappears despite Run success. With `--drain-first`, for the current default, it requires that no successful Run loses its memory. The other cases separate cancellation and timeout from acknowledged writes. See [shutdown results](RESULTS.md#sigterm-during-a-run) for the isolated patch check and timeline format.
 
 ## Drive the service manually
 
@@ -101,7 +99,8 @@ The host removes the key from its own environment at the first start of a unit. 
 | `shutdown.py`, `unit/shutdown_model.py` | Native graceful stop and reboot matrix, including overlapping extractions. Each case uses a private plugin copy under `.state-shutdown-*`. |
 | `evidence/shutdown.jsonl`, `evidence/shutdown.patch` | Per-trial events and outcomes; proof-of-fix diff, not applied to the live snapshot. |
 | `browser.py`, `browser.mjs`, `hosted.html`, `hosted.js` | Production UI on two loopback origins, HTTP ingress, Playwright and a local SDK receipt viewer. |
-| `cells.py`, `test_cells.py` | Cell broker: DeerFlow's provisioner API over one AIO sandbox container per (unit, thread), with isolation and lifecycle tests. |
+| `cells.py`, `test_cells.py` | Cell broker: DeerFlow's provisioner API over one AIO sandbox container per sandbox ID, at most four per unit, with isolation and lifecycle tests. |
+| `test_host.py` | Offline tests for hostile or broken units: planted links, slow requests, interrupted deletes. |
 | `model_proxy.py`, `test_model_proxy.py` | Host-side proxy that holds the model provider key. |
 | `model.py`, `fake_provider.py` | A full turn through that proxy against a local OpenAI-compatible provider. |
 | `delete.py` | Deletion of a running, stopped and orphaned Bot next to one that must survive. |
@@ -110,15 +109,16 @@ The host removes the key from its own environment at the first start of a unit. 
 ```text
 .state*/control.db                         host only; mail and local replies
 .state*/units/<bot>.login                  generated local Gateway login, outside mount
+.state*/units/<bot>.log                    native startup, run and shutdown diagnostics, outside mount
+.state*/units/<bot>.lock                   host attachment lock, outside mount
 .state*/units/<bot>/db/deerflow.db         Gateway only, SQLite
 .state*/units/<bot>/home/                  DEER_FLOW_HOME including DeerMem and workspace
-.state*/units/<bot>/gateway.log            native startup, run and shutdown diagnostics
 ```
 
-The host returns ingress ACK only **after** `BEGIN IMMEDIATE` commits the new tail and envelope together. `(bot, source, event_id)` deduplicates upstream retries. Expired alarms enter through the same helper in the transaction deleting the due pointer. An alarm is scheduled work, not a turn until it fires. Admission uses `require_agent_runs(request).for_plugin('bot-unit')`, stable thread `bot-<bot>`, and key `<bot>/<seq>/<attempt>` starting at 1. Upgraded rows use attempt 0 for the legacy `<bot>/<seq>` key, even if import never committed; it counts as the first attempt. A normal local user session and CSRF token are used; no auth-disabled mode. Readiness is polled, not guessed from a fixed delay.
+The host returns ingress ACK only **after** `BEGIN IMMEDIATE` commits the new tail and envelope together. `(bot, source, event_id)` deduplicates upstream retries. Expired alarms enter through the same helper in the transaction deleting the due pointer. An alarm is scheduled work, not a turn until it fires. Admission uses `require_agent_runs(request).for_plugin('bot-unit')`, stable thread `bot-<bot>`, and key `<bot>/<seq>/<attempt>` starting at 1. Upgraded rows use attempt 0 for the legacy `<bot>/<seq>` key, even if import never committed; it counts as the first attempt. The host registers the first account of a unit, which is its administrator, and registration is off. No auth-disabled mode. Units from before 2026-12-24 have an open administrator claim: delete and register those Bots again. Readiness is polled, not guessed from a fixed delay.
 
 The only dispatch candidate is `ack+1`. `imported` means at least one Run ID was durably correlated; `ack` means a successful response and simulated provider receipt committed. A crash before import replays `start`, after import it polls the stored ID. The consumer reads **Run-specific** messages, not the latest mutable thread state. `send_once` checks success, current Run, original route and immutable reply; it returns `accepted(provider_id)`, `rejected_before_send` or `unknown`. SQLite is the local provider, so reply and ACK are atomic. No external exactly-once claim.
 
-One consumer SIGKILL or transport failure with confirmed Gateway exit gets one replay of the **same** attempt. Only `error/orphan_recovered` permits a fresh attempt: `control.db` archives the old ID in `orphans`, increments `mail.attempt` and clears its current ID atomically. Three attempts total. Exhaustion, ambiguous failures and other terminal errors hold the queue in `blocked`; restarting does not reset the budget. Inspect `status`, `receipt` and `gateway.log` before operator reconciliation and service restart. Never infer failure from a timeout alone.
+One consumer SIGKILL or transport failure with confirmed Gateway exit gets one replay of the **same** attempt. Only `error/orphan_recovered` permits a fresh attempt: `control.db` archives the old ID in `orphans`, increments `mail.attempt` and clears its current ID atomically. Three attempts total. Exhaustion, ambiguous failures and other terminal errors hold the queue in `blocked`; restarting does not reset the budget. Inspect `status`, `receipt` and the unit's `.log` before operator reconciliation and service restart. Never infer failure from a timeout alone.
 
-Idle means no more managed work. The host closes its own dispatch path, calls the DeerFlow drain API when the revision has one, stops the unit gracefully, waits for exit, then rechecks the durable queue. Arrivals during drain are never sent to the closing Gateway. Without the drain API the host cannot assert global quiescence; `status` then shows `drained: null`. The CLI does not expose the browser or cell probes. No snapshots, HA, external credentials or autonomous host-loss recovery. Mail and replies are retained locally in plaintext. `delete` first fences the Bot in one `control.db` transaction: no ingress, alarm, dispatch or reply follows. It then ends the Gateway, removes the volume and login, checks for leftovers, and removes the catalog row last. An interrupted delete resumes at the next start. There are no backups or external providers yet, so it covers neither. Do not manually replace an unreachable writer.
+Idle means no more managed work. The host closes its own dispatch path, calls the DeerFlow drain API when the revision has one, stops the unit gracefully, waits for exit, then rechecks the durable queue. Arrivals during drain are never sent to the closing Gateway. Without the drain API the host cannot assert global quiescence; `status` then shows `drained: null`. The CLI does not expose the browser or cell probes. No snapshots, HA or autonomous host-loss recovery. The model key is the only external credential. Mail and replies are retained locally in plaintext. `delete` first fences the Bot in one `control.db` transaction: no ingress, alarm, dispatch or reply follows. It then ends the Gateway, removes the volume and login, checks for leftovers, and removes the catalog row last. An interrupted delete resumes at the next start. It does not cover backups, or data that a model provider keeps. Do not manually replace an unreachable writer.
