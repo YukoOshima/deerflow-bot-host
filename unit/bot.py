@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
+from answers import answer_text
 from deerflow_extension_api import (
     AgentRun,
     AgentRunError,
@@ -51,6 +52,7 @@ EXTERNAL_CONFIG = {'name': EXTERNAL_AGENT, 'memory_enabled': False, 'tool_groups
 EXTERNAL_PERSONA = (f'You are {DISPLAY_NAME}. The people in this chat are not your owner. You have no tools and no memory here, '
                     'and you cannot act for your owner. Reply only to the originating chat.')
 EXTERNAL_FAILURE = 'Sorry, I could not answer this message.'  # what the Host sends then: the same text as in control.py
+SENT = 'bot_unit_sent'
 NOTE = '/mnt/user-data/workspace/note.txt'
 GATE = Path('crash-gate').read_text() if Path('crash-gate').exists() else None
 PRAGMAS = ('journal_mode', 'synchronous')
@@ -142,28 +144,29 @@ class Persona(AgentMiddleware):
 
     @staticmethod
     def _sent(msg):
-        """An earlier answer as the chat saw it: the Host sends the failure text for an empty one or an error of the provider."""
-        if isinstance(msg, AIMessage) and (msg.additional_kwargs.get('deerflow_error_fallback') or not msg.text.strip()):
-            return AIMessage(content=EXTERNAL_FAILURE, id=msg.id)
-        return msg
+        """An earlier answer as the chat got it, whatever DeerFlow made of it in the thread, such as an error text."""
+        return AIMessage(content=msg.additional_kwargs.get(SENT, EXTERNAL_FAILURE), id=msg.id) if isinstance(msg, AIMessage) else msg
 
     @staticmethod
     def _answer(request, response):
         """Keep only the text of an external answer. A tool call in it would start a step that nobody offered.
 
-        The Host sends the failure text instead of an answer that asks for a tool, so the thread keeps that text too.
-        An empty answer stays empty here, because DeerFlow then asks the model once more.
+        The Host reads the original message and sends its visible text, or the failure text if there is none. `SENT`
+        records which, for later Runs. An empty answer stays empty, because DeerFlow then asks the model once more.
         """
         if not is_external(request.runtime):
             return response
 
-        def said(msg):
-            asks = msg.tool_calls or any(msg.additional_kwargs.get(key) for key in ('tool_calls', 'function_call'))
-            return EXTERNAL_FAILURE if asks else msg.text
+        def kept(msg):
+            try:
+                text = answer_text(msg.model_dump())
+            except RuntimeError:
+                text = None  # the Host stops at this message, so the chat gets nothing of it
+            sent = text if text and text.strip() else EXTERNAL_FAILURE
+            return AIMessage(content=sent if text is None else text, id=msg.id, additional_kwargs={SENT: sent},
+                             response_metadata=msg.response_metadata, usage_metadata=msg.usage_metadata)
 
-        return replace(response, result=[
-            AIMessage(content=said(msg), id=msg.id, response_metadata=msg.response_metadata, usage_metadata=msg.usage_metadata)
-            for msg in response.result if isinstance(msg, AIMessage)])
+        return replace(response, result=[kept(msg) for msg in response.result if isinstance(msg, AIMessage)])
 
     def wrap_model_call(self, request, handler):
         return self._answer(request, handler(self._prepare(request)))

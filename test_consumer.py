@@ -72,6 +72,9 @@ def test_an_external_message_never_uses_the_admission_of_the_owner(monkeypatch, 
     ({}, 'malformed'), ({'content': None}, 'malformed'), ({'content': {'text': 'secret'}}, 'malformed'), ({'content': [5]}, 'malformed'),
     ({'content': [{'type': 'text', 'text': None}]}, 'malformed'), ({'content': 'late', 'response_metadata': 'broken'}, 'malformed'),
     ({'content': 'late', 'additional_kwargs': None}, 'malformed'), ({'content': 'late', 'tags': 'nostream'}, 'malformed'),
+    ({'content': 'late', 'tags': {}}, 'malformed'), ({'content': 'late', 'tags': [1]}, 'malformed'), ({'content': 'late', 'hidden': 'no'}, 'malformed'),
+    ({'content': 'late', 'response_metadata': {'tags': False}}, 'malformed'), ({'content': 'late', 'tool_calls': 'broken'}, 'malformed'),
+    ({'content': [{'type': 'text', 'text': 'late', 'tags': 'broken'}]}, 'malformed'),
 ])
 def test_an_invalid_reply_neither_falls_back_to_earlier_text_nor_counts_as_no_answer_if_malformed(message, reason):
     with pytest.raises(RuntimeError, match=reason) as error:
