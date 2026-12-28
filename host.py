@@ -21,9 +21,10 @@ import idle_snapshot
 import model_proxy
 import owner
 import sentinel
+import webhook
 from catalog import Catalog, needs_catalog
 from consumer import turn_timeout
-from control import TOOLS, Control, StaleProfile, validate_policy
+from control import TOOLS, Control, EventConflict, StaleProfile, validate_policy
 from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
 
 BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime}
@@ -713,6 +714,13 @@ class Host:
                 self.store.check_binding(bot, route, registration_id)
                 self.require_owner(bot)
                 return self.store.accept(route, event_id, text, expected_bot=bot, registration_id=registration_id)
+            case ['webhook-send', str() as bot, str() as route, str() as registration_id, str() as event_id, str() as text]:
+                self.store.check_binding(bot, route, registration_id)
+                self.require_owner(bot)
+                try:
+                    return self.store.accept(route, event_id, text, source='webhook', expected_bot=bot, registration_id=registration_id)
+                except EventConflict as error:
+                    return {'conflict': str(error)}
             case ['im-receipt', str() as bot, str() as route, str() as registration_id, int() | str() as seq]:
                 self.store.check_binding(bot, route, registration_id)
                 self.require_owner(bot)
@@ -794,6 +802,17 @@ class Host:
             case 'cancel-cron', (str() as bot, str() as name):
                 self.store.cancel_cron(bot, name)
                 return {'cancelled': name}
+            case 'wait', (str() as bot, str() as name, str() as rule, str() as text, *seconds) if len(seconds) < 2:
+                pinned = webhook.load(self.root / 'webhook', rule)
+                if not pinned or pinned['bot'] != bot:
+                    raise ValueError('this Bot has no such webhook rule')
+                return self.store.add_wait(bot, name, rule, text, *map(int, seconds), route=pinned['route'],
+                                           registration_id=pinned['registration_id'])
+            case 'waits', (str() as bot,):
+                return self.store.waits(bot)
+            case 'cancel-wait', (str() as bot, str() as name):
+                self.store.cancel_wait(bot, name)
+                return {'cancelled': name}
             case 'delete', (bot, *route) if not route or len(route) == 1 and isinstance(route[0], str):
                 self.store.begin_delete(bot, *route)
                 worker = self.pumps.get(bot)
@@ -838,7 +857,7 @@ class Host:
                                 if self.cloud and not row['deleting'] and pump.provision_token and not pump.is_alive() else {}))
                         for row in rows if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, alarm, cron, crons, cancel-cron, history, '
+                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, alarm, cron, crons, cancel-cron, wait, waits, cancel-wait, history, '
                                  'receipt, im-binding, im-registrations, im-send, im-receipt, grant, intents, intent, retired-snapshots, forget-snapshots, status or delete; see README, OWNER and SNAPSHOTS')
 
 
@@ -863,7 +882,7 @@ class Handler(socketserver.StreamRequestHandler):
 
     def run(self, command):
         host = self.server.host
-        if isinstance(command, list) and command[:1] and command[0] in ('enroll-owner', 'im-binding', 'im-registrations', 'im-send', 'im-receipt'):
+        if isinstance(command, list) and command[:1] and command[0] in ('enroll-owner', 'im-binding', 'im-registrations', 'im-send', 'im-receipt', 'webhook-send'):
             with self.server.commands:
                 if self.server.closing:
                     raise ValueError('host stopping')

@@ -1024,6 +1024,74 @@ def test_only_the_operator_manages_crons(service):
     assert [rule['name'] for rule in service.execute('crons', 'heron')] == ['daily']
 
 
+def bound_rule(service):
+    rule = 'a' * 32
+    folder = service.root / 'webhook'
+    folder.mkdir()
+    (folder / f'{rule}.json').write_text(json.dumps({'bot': 'heron', 'route': 'chat', 'secret_file': '/unused',
+                                                     'registration_id': service.store.registration_id('heron')}))
+    return rule
+
+
+def test_a_wait_wakes_a_stopped_bot_once_and_not_after_a_restart(tmp_path):
+    service = Host(tmp_path, FakeUnit, idle=0, pump=Answers)
+    try:
+        service.execute('register', 'heron', 'chat')
+        rule, pump = bound_rule(service), service.pumps['heron']
+        for name in ('deploy', 'overdue'):
+            service.execute('wait', 'heron', name, rule, 'continue')
+        assert pump.phase == 'stopped' and pump.runtime.boots == 0
+        command = ['webhook-send', 'heron', 'chat', service.store.registration_id('heron'), rule + ':one', 'passed']
+        service.execute('cancel-wait', 'heron', 'overdue')
+        assert service.ingress(command) == {'bot': 'heron', 'seq': 1}
+        until(lambda: pump.phase == 'stopped' and service.store.catalog()[0]['ack'] == 2, timeout=5)
+        assert [service.store.receipt('heron', seq)['source'] for seq in (1, 2)] == ['webhook', 'wait']
+        service.execute('wait', 'heron', 'overdue', rule, 'continue')
+    finally:
+        service.close()
+    ledger = sqlite3.connect(tmp_path / 'control.db')
+    with ledger:
+        ledger.execute('UPDATE alarms SET due=60')
+    ledger.close()
+    for boots in (1, 0):
+        resumed = Host(tmp_path, FakeUnit, idle=0, pump=Answers)
+        try:
+            pump = resumed.pumps['heron']
+            assert resumed.ingress(command) == {'bot': 'heron', 'seq': 1}
+            until(lambda resumed=resumed: resumed.store.catalog()[0]['ack'] == 3, timeout=5)
+            resumed.tick()
+            assert resumed.store.receipt('heron', 3)['text'] == '{"wait": "overdue", "match_confirmed": false}\ncontinue'
+            assert resumed.store.catalog()[0]['tail'] == 3 and resumed.execute('waits', 'heron') == [] and pump.runtime.boots == boots
+        finally:
+            resumed.close()
+
+
+def test_a_wait_does_not_wake_a_bot_whose_owner_is_refused(service):
+    pump = service.pumps['heron']
+    pump.refusal = lambda: 'not verified'
+    service.execute('wait', 'heron', 'deploy', bound_rule(service), 'continue')
+    service.store.db.execute('UPDATE alarms SET due=60')
+    service.tick()
+    until(lambda: pump.held, timeout=5)
+    assert pump.runtime.boots == 0 and service.store.catalog()[0]['tail'] == 1 and service.store.pending('heron')['run_id'] is None
+
+
+def test_only_the_operator_manages_waits(service):
+    rule = bound_rule(service)
+    service.execute('wait', 'heron', 'deploy', rule, 'continue', '3600')
+    for command in (['wait', 'heron', 'other', rule, 'continue'], ['waits', 'heron'], ['cancel-wait', 'heron', 'deploy']):
+        with pytest.raises(ValueError, match='not a desk command'):
+            service.as_desk(None, command)
+        with pytest.raises(ValueError, match='bad ingress command'):
+            service.ingress(command)
+    for command in (['wait', 'heron', 'other', rule], ['wait', 'heron', 'other', rule, 'continue', '60', '60'], ['waits'], ['cancel-wait', 'heron']):
+        with pytest.raises(ValueError, match='expected options'):
+            service.execute(*command)
+    with pytest.raises(ValueError, match='invalid literal'):
+        service.execute('wait', 'heron', 'other', rule, 'two', 'words')
+    assert [wait['name'] for wait in service.execute('waits', 'heron')] == ['deploy']
+
+
 def test_idle_stop_recovers_after_confirmed_second_pause(service):
     pump = service.pumps['heron']
     pump.runtime.fail_pause = 1
