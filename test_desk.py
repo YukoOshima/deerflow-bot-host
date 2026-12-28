@@ -510,7 +510,81 @@ def test_a_version_binds_the_registration_and_covers_old_rows(tmp_path):
         assert store.config_versions()['heron'] != before['heron']
 
 
-@pytest.mark.parametrize('arguments', [['--owner-gateway', 'http://gateway.example', '--workspace-origin', 'https://deerflow.example'],
+class QuietPump(host.Pump):
+    def run(self):
+        """A worker that does nothing, so only the command under test uses the store."""
+
+
+@contextlib.contextmanager
+def fleet(root, monkeypatch, accounts, size):
+    """A host with `size` Bots for each account, whose workers stay quiet."""
+    for name in ('BOT_MODEL_API_KEY', 'BOT_MODEL_BASE_URL', 'BOT_MODEL', 'BOT_DEERFLOW_ROOT'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(host.model_proxy, '_shared', None)
+    service = host.Host(root, pump=QuietPump, owner_gateway=None if accounts == [None] else 'http://127.0.0.1:9')
+    try:
+        for account in accounts:
+            prefix = {None: 'local', ALICE: 'alice', BOB: 'bob'}[account]
+            if account:
+                service.store.enroll(account, f'/unused/{prefix}')
+            for number in range(size):
+                service.store.register(f'{prefix}-{number}', f'{prefix}-room-{number}', f'{prefix} reader', f'{prefix} notes', GRANTED,
+                                       account=account)
+        service.tick()
+        yield service
+    finally:
+        service.close()
+
+
+def traced(service, ask):
+    """The answer, and every SQL statement that this thread ran for it."""
+    statements, caller = [], threading.get_ident()
+    service.store.db.set_trace_callback(lambda text: statements.append(text) if threading.get_ident() == caller else None)
+    try:
+        return ask(), statements
+    finally:
+        service.store.db.set_trace_callback(None)
+
+
+@pytest.mark.parametrize('account', [None, ALICE])
+def test_the_number_of_status_queries_does_not_depend_on_the_number_of_bots(tmp_path, monkeypatch, account):
+    counts = {}
+    for size in (1, 120):
+        with fleet(tmp_path / str(size), monkeypatch, [account], size) as service:
+            service.store.db.execute("INSERT INTO intents SELECT bot,'write',1,'tracker/' || bot,'text','unknown',NULL FROM bots")
+            desk_rows, desk_queries = traced(service, lambda service=service: service.as_desk(account, ['status']))
+            rows, queries = traced(service, lambda service=service: service.execute('status'))
+            assert len(desk_rows) == len(rows) == size
+            assert all(row['fenced'] == ['tracker/' + row['bot']] for row in rows)
+            assert {row['bot']: row['config_version'] for row in desk_rows} == service.store.config_versions()
+            counts[size] = len(desk_queries), len(queries)
+    assert counts == {1: (1, 3), 120: (1, 3)}
+
+
+def test_an_owner_status_never_reads_the_bots_of_another_owner(tmp_path, monkeypatch):
+    with fleet(tmp_path, monkeypatch, [ALICE, BOB], 60) as service:
+        service.store.db.execute("UPDATE profiles SET policy='not json' WHERE bot GLOB 'bob-*'")
+        rows, _ = traced(service, lambda: service.as_desk(ALICE, ['status']))
+        assert {row['bot'] for row in rows} == {f'alice-{number}' for number in range(60)}
+        assert {row['account'] for row in rows} == {ALICE}
+        shown = str(rows)
+        assert 'bob' not in shown and BOB not in shown
+        assert not any(row['registration_id'] in shown for row in service.store.db.execute('SELECT registration_id FROM bots'))
+        assert not {'registration_id', 'alarm_rev', 'version', 'fenced', 'snapshot'} & rows[0].keys()
+        with pytest.raises(ValueError, match='Expecting value'):
+            service.as_desk(BOB, ['status'])
+
+
+def test_status_masks_the_profile_of_a_bot_that_is_being_deleted(tmp_path, monkeypatch):
+    with fleet(tmp_path, monkeypatch, [None], 2) as service:
+        service.store.db.execute("UPDATE bots SET deleting=1 WHERE bot='local-0'")
+        for rows in (service.as_desk(None, ['status']), service.execute('status')):
+            masked, live = sorted(rows, key=lambda row: row['bot'])
+            assert masked['deleting'] and [masked[key] for key in ('display_name', 'instructions', 'policy', 'config_version')] == ['', '', None, None]
+            assert live['display_name'] == 'local reader' and live['policy'] == GRANTED and live['config_version']
+
+
+@pytest.mark.parametrize('arguments', [['--owner-gateway', 'http://gateway.example','--workspace-origin', 'https://deerflow.example'],
                                        ['--owner-gateway', 'https://gateway.example'], ['--owner-gateway', ''],
                                        ['--owner-gateway', 'https://gateway.example', '--workspace-origin', 'http://deerflow.example'],
                                        ['--workspace-origin', 'https://deerflow.example']])

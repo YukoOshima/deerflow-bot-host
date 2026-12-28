@@ -29,7 +29,11 @@ from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
 BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime}
 HELD_RETRY = 5
 REVOKE_GRACE = 3
-OPERATOR_ONLY = {'cloud_boot', 'cloud_retry_token', 'snapshot'}
+
+
+class Resolved(dict):
+    """A policy that the catalog confirmed without the command lock, for the registration that had the name before."""
+    registration_id = None
 
 
 class Pump(threading.Thread):
@@ -456,6 +460,7 @@ class Host:
         self.snapshots = publisher(self.store, target, publishers) if target else None
         self.sweeper = idle_snapshot.RetiredSweeper(self.store)
         self.pumps = {}
+        self.store.catalog()
         self.tick()
         self.sweeper.start()
 
@@ -498,17 +503,20 @@ class Host:
     def tick(self):
         """Fire what is due and give every registration one worker.
 
-        A finished delete leaves the catalog before its worker reports `deleted`. So these workers go first, and the
-        catalog that is read afterwards cannot list their Bots. A worker of an earlier registration keeps the name
+        A finished delete leaves the roster before its worker reports `deleted`. So these workers go first, and the
+        roster that is read afterwards cannot list their Bots. A worker of an earlier registration keeps the name
         until its thread has ended.
+
+        Only `build` reads a profile here, so an invalid one cannot end the server loop for the workers that run. A
+        starting host reads the whole catalog before its first tick, so there an invalid one stops it before any worker.
         """
         self.pumps = {bot: worker for bot, worker in self.pumps.items() if worker.phase != 'deleted'}
-        catalog = self.store.catalog()
-        if any(row['alarm'] is not None and row['alarm'] <= time.time() for row in catalog):
+        roster = self.store.roster()
+        if any(row['alarm'] is not None and row['alarm'] <= time.time() for row in roster):
             self.store.fire_due()
-        known = {row['bot']: row['registration_id'] for row in catalog}
+        known = {row['bot']: row['registration_id'] for row in roster}
         for bot, worker in list(self.pumps.items()):
-            if known.get(bot) != worker.registration_id and not self.store.registration(worker.registration_id):
+            if known.get(bot) != worker.registration_id and self.store.registration_id(bot) != worker.registration_id:
                 worker.shutdown.set()
                 if not worker.is_alive():
                     del self.pumps[bot]
@@ -551,16 +559,79 @@ class Host:
             result.update(self.catalog.options())
         return result
 
-    def check_policy(self, policy):
+    def check_selection(self, policy):
+        """Check a policy without a call to the catalog. Returns whether it also needs that call."""
         validate_policy(policy)
         if policy['model'] == 'host' and not self.model:
             raise ValueError('host model unavailable')
         if not set(policy['tools']).issubset(self.available_tools()):
             raise ValueError('tool unavailable')
-        if needs_catalog(policy):
-            if not self.catalog:
-                raise ValueError('DeerFlow catalog unavailable')
+        if needs_catalog(policy) and not self.catalog:
+            raise ValueError('DeerFlow catalog unavailable')
+        return needs_catalog(policy)
+
+    def check_policy(self, policy):
+        if self.check_selection(policy) and not isinstance(policy, Resolved):
             self.catalog.resolve(policy)
+
+    def registration_id(self, bot):
+        return self.store.registration_id(bot)
+
+    def prepare(self, command):
+        """The slow catalog work of a command, or None if it has none.
+
+        Call this with the command lock and the returned function without it. That function returns another one, which
+        ends the command and needs the lock again. A command that the host refuses anyway has no catalog work: the
+        normal path reports the refusal. Everything that can change in between is checked again when the command ends.
+        """
+        prefix, account = [], None
+        if isinstance(command, list) and len(command) == 3 and command[0] == 'desk':
+            _, account, desk_command = command
+            prefix = command[:2]
+            if (account is not None) != bool(self.owners):
+                return None
+            match desk_command:
+                case ['options'] | ['register', str(), str(), *_]:
+                    pass
+                case ['update', str() as bot, str(), _, _, _, str()] if self.store.account(bot) == account:
+                    pass
+                case _:
+                    return None
+            command = desk_command
+        registration_id = None
+        match command:
+            case ['options']:
+                return self.prepare_options
+            case ['register', _, _, str(), str(), policy]:
+                position = 5
+            case ['register-for', str(), _, _, str(), str(), policy]:
+                position = 6
+            case ['update', str() as bot, _, _, _, policy, *version] if len(version) < 2:
+                position = 5
+                registration_id = self.registration_id(bot)
+            case _:
+                return None
+        if not self.check_selection(policy):
+            return None
+
+        def resolve():
+            self.catalog.resolve(policy)
+            resolved = Resolved(policy)
+            resolved.registration_id = registration_id
+            confirmed = [*command[:position], resolved, *command[position + 1:]]
+            return lambda: self.dispatch([*prefix, confirmed] if prefix else confirmed)
+
+        return resolve
+
+    def prepare_options(self):
+        options = self.options()
+        return lambda: options
+
+    def dispatch(self, command):
+        if command[:1] == ['desk']:
+            _, account, desk_command = command
+            return self.as_desk(account, desk_command)
+        return self.execute(*command)
 
     def subscription(self, bot, route, seq, run_id):
         if type(seq) is not int or not all(isinstance(field, str) and field for field in (bot, route, run_id)):
@@ -587,6 +658,14 @@ class Host:
         self.tick()
         return {'bot': bot, 'route': route}
 
+    def observed(self, row, pump):
+        """A status row with what its worker holds in memory. It reads neither the store nor the disk."""
+        return dict(row, phase=pump.phase, error=pump.error, drained=pump.drained, held=pump.held, sqlite=getattr(pump.runtime, 'sqlite', None),
+                    **({'editable_blocked': True, 'retry_token': pump.retry_token}
+                       if not row['deleting'] and pump.recoverable() else {}),
+                    **({'stop_token': pump.stop_token} if not row['deleting'] and pump.stop_token and not pump.is_alive() else {}),
+                    **({'cloud_unit': pump.runtime.unit} if self.cloud else {}))
+
     def as_desk(self, account, command):
         """Run a desk command. In owner mode the account comes from a verified session and limits every Bot."""
         if (account is not None) != bool(self.owners):
@@ -595,8 +674,7 @@ class Host:
             case ['options']:
                 return self.execute(*command)
             case ['status']:
-                return [{key: value for key, value in row.items() if key not in OPERATOR_ONLY}
-                        for row in self.execute(*command) if row['account'] == account]
+                return [self.observed(row, pump) for row in self.store.desk_status(account) if (pump := self.pumps.get(row['bot']))]
             case ['register', str() as bot, str() as route, *profile]:
                 return self.register(account, bot, route, *profile)
             case (['update' | 'delete' | 'retry' | 'stream', str() as bot, str(), *_] | ['history', str(), str() as bot]
@@ -617,8 +695,14 @@ class Host:
         return self.subscription(*command[1:]) if command[0] == 'stream' else self.execute(*command)
 
     def ingress(self, command):
-        """Commands that ask the classic Gateway. They use the store only, so they need no server lock."""
+        """Commands that ask the classic Gateway. They use the store only, so they need no server lock.
+
+        `im-registrations` asks no Gateway: a deletion must stay visible when the owner cannot be verified.
+        """
         match command:
+            case ['im-registrations', *registration_ids] if (0 < len(registration_ids) <= 100
+                                                             and all(isinstance(item, str) for item in registration_ids)):
+                return {'registrations': self.store.registration_states(registration_ids)}
             case ['enroll-owner', str() as token_file] if self.owners:
                 return {'account': self.owners.enroll(token_file)}
             case ['im-binding', str() as bot, str() as route]:
@@ -650,6 +734,8 @@ class Host:
                 return self.register(account, bot, route, *profile)
             case 'update', (bot, route, name, instructions, policy, *version) if len(version) < 2:
                 self.check_policy(policy)
+                if isinstance(policy, Resolved) and policy.registration_id != self.registration_id(bot):
+                    raise StaleProfile('the bot was registered again since this request')
                 worker = self.pumps.get(bot)
                 if not worker or (worker.phase != 'stopped' and not worker.recoverable()):
                     raise ValueError('bot must be stopped')
@@ -657,7 +743,7 @@ class Host:
                                   version=version[0] if version else None)
                 worker.runtime.display_name = name.strip()
                 worker.runtime.instructions = instructions.strip()
-                worker.runtime.policy = deepcopy(policy)
+                worker.runtime.policy = deepcopy(dict(policy))
                 return {'bot': bot, 'route': route}
             case 'confirm-stop', (bot, token):
                 worker = self.pumps.get(bot)
@@ -740,21 +826,17 @@ class Host:
                 self.store.forget_retired(unit)
                 return {'forgotten': unit}
             case 'status', ():
-                versions = self.store.config_versions()
-                return [dict(row, config_version=versions.get(row['bot']), phase=pump.phase, error=pump.error, drained=pump.drained, held=pump.held, sqlite=getattr(pump.runtime, 'sqlite', None),
-                             fenced=[item['resource'] for item in self.store.intents(row['bot']) if item['state'] == 'unknown'],
-                             **({'editable_blocked': True, 'retry_token': pump.retry_token}
-                                if not row['deleting'] and pump.recoverable() else {}),
-                             **({'stop_token': pump.stop_token} if not row['deleting'] and pump.stop_token and not pump.is_alive() else {}),
-                             **({'snapshot': {'state': pump.snapshot, 'epoch': binding['epoch'] if binding else None}}
-                                if (binding := self.store.snapshot(row['bot'])) or self.snapshots else {}),
-                             **({'cloud_unit': pump.runtime.unit, 'cloud_boot': pump.runtime.boot_summary()} if self.cloud else {}),
+                rows, epochs = self.store.status()
+                return [dict(self.observed(row, pump),
+                             **({'snapshot': {'state': pump.snapshot, 'epoch': epochs.get(row['bot'])}}
+                                if row['bot'] in epochs or self.snapshots else {}),
+                             **({'cloud_boot': pump.runtime.boot_summary()} if self.cloud else {}),
                              **({'cloud_retry_token': pump.provision_token}
                                 if self.cloud and not row['deleting'] and pump.provision_token and not pump.is_alive() else {}))
-                        for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
+                        for row in rows if (pump := self.pumps.get(row['bot']))]
             case _:
                 raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, alarm, cron, crons, cancel-cron, history, '
-                                 'receipt, im-binding, im-send, im-receipt, grant, intents, intent, retired-snapshots, forget-snapshots, status or delete; see README, OWNER and SNAPSHOTS')
+                                 'receipt, im-binding, im-registrations, im-send, im-receipt, grant, intents, intent, retired-snapshots, forget-snapshots, status or delete; see README, OWNER and SNAPSHOTS')
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -778,7 +860,7 @@ class Handler(socketserver.StreamRequestHandler):
 
     def run(self, command):
         host = self.server.host
-        if isinstance(command, list) and command[:1] and command[0] in ('enroll-owner', 'im-binding', 'im-send', 'im-receipt'):
+        if isinstance(command, list) and command[:1] and command[0] in ('enroll-owner', 'im-binding', 'im-registrations', 'im-send', 'im-receipt'):
             with self.server.commands:
                 if self.server.closing:
                     raise ValueError('host stopping')
@@ -786,10 +868,14 @@ class Handler(socketserver.StreamRequestHandler):
         with self.server.commands:
             if self.server.closing:
                 raise ValueError('host stopping')
-            if command[:1] == ['desk']:
-                _, account, desk_command = command
-                return host.as_desk(account, desk_command)
-            return host.execute(*command)
+            catalog_work = host.prepare(command)
+            if not catalog_work:
+                return host.dispatch(command)
+        finish = catalog_work()
+        with self.server.commands:
+            if self.server.closing:
+                raise ValueError('host stopping')
+            return finish()
 
     def handle(self):
         self.request.settimeout(3)
