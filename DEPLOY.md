@@ -115,6 +115,19 @@ BOT_MODEL_API_KEY = "secrets/model-key"
 
 `[environment]` takes any setting that [README.md](README.md) documents, such as `BOT_TURN_TIMEOUT`, `BOT_SHUTDOWN_GRACE` or `BOT_KUBE_CONTEXT`. Names that look like credentials belong in `[secret_files]`, which maps a name to a file. Without `BOT_MODEL_API_KEY` the units use the offline fixture model, which only repeats text and runs the demo commands.
 
+To back up Kubernetes units [at every idle stop](SNAPSHOTS.md#idle-snapshots-on-kubernetes), add these to the `BOT_KUBE_*` settings and put the AWS credentials into `[secret_files]`. It is off without the first line, and it needs an image with the DeerFlow drain API. The bucket and endpoint belong to the registrations, so set them before the first Bot:
+
+```toml
+[environment]
+BOT_SNAPSHOT_ON_IDLE = "1"
+BOT_SNAPSHOT_BUCKET = "bot-lab-snapshots"
+BOT_SNAPSHOT_ENDPOINT = "https://s3.example.com"
+BOT_SNAPSHOT_PUBLISHERS = "2"
+AWS_DEFAULT_REGION = "us-east-1"
+```
+
+`BOT_SNAPSHOT_ENDPOINT` and `BOT_SNAPSHOT_PUBLISHERS` are optional. `botctl call host status` shows the `snapshot` of each Bot; `botctl status` does not.
+
 `owner_gateway` turns on owner mode in the edge, the desk and `call recover` together, because they refuse to work in different modes. It is off by default. The desk then also needs a `workspace_origin`. Owner mode needs a new instance and an enrolled owner; [OWNER.md](OWNER.md) describes the classic Gateway, the frontend setting and the token. Its `host.py --root …` commands become:
 
 ```sh

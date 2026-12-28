@@ -1,4 +1,4 @@
-"""Snapshot the volume of a stopped cloud unit through a maintenance Pod, for `cloud_recovery.py snapshot`. See SNAPSHOTS.md.
+"""Snapshot the volume of a stopped cloud unit through a maintenance Pod, for `cloud_recovery.py snapshot` and idle stops. See SNAPSHOTS.md.
 
 The Pod is a recorded boot with the name of the Gateway Pod. So every fence against a second writer covers it too, also
 after this process was killed. It gets no storage credential: this host fetches the archive and uploads it.
@@ -12,11 +12,13 @@ import subprocess
 import sys
 import time
 from contextlib import closing, contextmanager
+from functools import partial
 
 import httpx
 
 import cloud
 from cloud_journal import WriterFence
+from idle_snapshot import ARCHIVE, IdleSnapshots
 from object_store import CHUNK, MAX_ARCHIVE
 from runtime import checked
 from unit_maintenance import PORT
@@ -29,14 +31,23 @@ BUILD = 1800
 SILENCE = 120
 TRANSFERS = 3
 POLL = .5
+IDLE_PATIENCE = 10
+
+
+class Interrupted(RuntimeError):
+    """The Bot has work or is being stopped, so nobody waits for this archive any more."""
 
 
 class Tunnel:
     """Requests to the maintenance Pod. A port-forward that ended is replaced for as long as the Pod runs."""
 
-    def __init__(self, unit, token):
-        self.unit, self.child = unit, None
-        self.client = httpx.Client(headers={'Authorization': f'Bearer {token}'}, timeout=60, trust_env=False)
+    def __init__(self, unit, token, cancelled=lambda: False, timeout=60):
+        self.unit, self.child, self.cancelled = unit, None, cancelled
+        self.client = httpx.Client(headers={'Authorization': f'Bearer {token}'}, timeout=timeout, trust_env=False)
+
+    def _proceed(self):
+        if self.cancelled():
+            raise Interrupted('the snapshot was interrupted')
 
     def _url(self, path):
         if not self.child or self.child.poll() is not None:
@@ -53,6 +64,7 @@ class Tunnel:
         heard = time.monotonic()
         deadline = heard + BUILD
         while time.monotonic() < deadline:
+            self._proceed()
             try:
                 answer = checked(self.client.get(self._url('/status')))
                 heard = time.monotonic()
@@ -81,6 +93,7 @@ class Tunnel:
             if response.status_code != 200:
                 raise RuntimeError(f'the maintenance Pod answered {response.status_code} for the archive')
             for chunk in response.iter_raw(CHUNK):
+                self._proceed()
                 size -= len(chunk)
                 if size < 0:
                     raise RuntimeError('the maintenance Pod sent more than it announced')
@@ -152,13 +165,13 @@ def _verify_stopped(unit, identity, epoch):
     if not unit._bound():
         raise SnapshotRefused('the claim is not bound to the recorded volume')
     unit._verify_exclusive()
-    unit.snapshots.published(epoch)
 
 
 def snapshot(unit, identity, epoch):
     """Publish the volume of a stopped, idle unit under its recorded epoch. The caller holds the lock of the ledger throughout."""
     _verify_stopped(unit, identity, epoch)
     bot, store, storage = unit.root.name, unit.store, unit.snapshots
+    storage.published(epoch)
     plan = store.plan_snapshot(bot, storage.bucket, storage.endpoint)
     if not plan:
         raise SnapshotRefused('the Bot has unanswered messages, a due alarm, an unconfirmed last boot or a boot that the host did not end, '
@@ -166,7 +179,7 @@ def snapshot(unit, identity, epoch):
     unit.clear_scratch()
     unit.scratch.mkdir(mode=0o700)
     try:
-        archive = unit.scratch / 'snapshot.tar'
+        archive = unit.scratch / ARCHIVE
         with maintenance_pod(unit, {'unit': unit.unit, 'epoch': epoch}, 'nothing was uploaded') as tunnel:
             tunnel.fetch(archive)
         check_archive(archive, identity, epoch, unit.scratch)
@@ -175,3 +188,37 @@ def snapshot(unit, identity, epoch):
         unit.clear_scratch()
     return {'bot': bot, 'unit': identity, 'epoch': epoch, 'manifest': manifest,
             'recorded': store.record_snapshot(bot, plan, manifest)}
+
+
+class CloudIdleSnapshots(IdleSnapshots):
+    """The same line, plan and record as for a local unit. Only the archive comes from a maintenance Pod.
+
+    An error can leave the boot of that Pod open. The pump then has to confirm its stop before the Bot goes on.
+    """
+
+    def _publish(self, unit, plan, cancelled):
+        _verify_stopped(unit, plan['unit'], plan['epoch'])
+        unit.clear_scratch()
+        unit.scratch.mkdir(mode=0o700)
+        try:
+            if not self._work('probe', unit, plan, cancelled) or not self._fetch(unit, plan, cancelled):
+                return None
+            return self._work('archive', unit, plan, cancelled)
+        finally:
+            unit.clear_scratch()
+
+    @staticmethod
+    def _fetch(unit, plan, cancelled):
+        """Fetch the archive and prove that the Pod stopped. False: the snapshot was cancelled.
+
+        A requested Pod is never ended before it runs, because a container that never started may leave no proof of its end.
+        """
+        if cancelled():
+            return False
+        tunnel = partial(Tunnel, cancelled=cancelled, timeout=IDLE_PATIENCE)
+        try:
+            with maintenance_pod(unit, {'unit': plan['unit'], 'epoch': plan['epoch']}, 'nothing was uploaded', tunnel=tunnel) as connected:
+                connected.fetch(unit.scratch / ARCHIVE)
+        except Interrupted:
+            return False
+        return True

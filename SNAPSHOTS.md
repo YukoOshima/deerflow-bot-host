@@ -2,11 +2,11 @@
 
 `object_store.py` stores one archive file per epoch under the S3 prefix of one Bot registration. `unit_snapshot.py` makes that archive from a stopped unit and restores it into a new staging directory. `idle_snapshot.py` lets the host do the first part after an idle stop. `unit_recovery.py` puts a missing unit back from such a snapshot, by hand. `cloud_recovery.py snapshot` archives the volume of a stopped Kubernetes unit through a maintenance Pod, and `cloud_recovery.py verify-restore` checks such a snapshot after the volume was lost. `cloud_recovery.py restore` [installs it in a new volume](#restore-a-lost-kubernetes-volume) and registers that one, by hand. Together they cover the storage part of the "verified epoch-scoped snapshot" and "`MANIFEST`-last" clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332).
 
-**Status:** a library, manual operator commands and an opt-in for the `process` backend. **By default no Bot is backed up automatically**, and no unit is ever restored automatically. The code was tested offline against a simulated S3 and a simulated Kubernetes API, never against a real bucket or cluster, and never on a mounted cloud volume.
+**Status:** a library, manual operator commands and an opt-in for the `process` and `kubernetes` backends. **By default no Bot is backed up automatically**, and no unit is ever restored automatically. The code was tested offline against a simulated S3 and a simulated Kubernetes API, never against a real bucket or cluster, and never on a mounted cloud volume.
 
 ## Snapshot at every idle stop
 
-This is for the `process` backend only, which is for development. Set these for `host.py serve`:
+This is for the `process` backend, which is for development, and for `kubernetes`, with the [differences below](#idle-snapshots-on-kubernetes). Set these for `host.py serve`:
 
 ```sh
 export BOT_SNAPSHOT_ON_IDLE=1
@@ -24,7 +24,7 @@ The host needs `boto3` (`requirements-storage.txt`, or a release installed with 
 1. The queue is empty for the idle time. The host drains the Gateway.
 2. The host stops the Gateway, reaps it and releases its lock.
 3. It checks that the stop was quiet: the drain ended with `drained`, or this DeerFlow has no drain API; the Gateway ended with exit code 0 or by the SIGTERM of the host; and no process of its process group is left.
-4. If all publishers are busy, the Bot waits in line, first come, first served. It holds no lock, scratch copy or plan meanwhile, and its Gateway stays stopped.
+4. If all publishers are busy, the Bot waits in line, first come, first served. It holds no lock, scratch copy or plan meanwhile, and its Gateway stays stopped. When its turn comes, the host verifies the owner again.
 5. One `control.db` transaction reads the plan: unit, epoch, `tail` and `alarm_rev`. It continues only if every message is answered, no alarm is due, the boot has ended and the Bot is not being deleted. It also stores the bucket and endpoint for the Bot, **before the first upload**, so that a delete always finds the objects.
 6. A child process publishes the unit as [below](#snapshot-a-stopped-unit), with the host lock and the writer lock held.
 7. One transaction compares the plan with the current state, and records the epoch and the manifest only if they match. `alarm_rev` grows with every alarm that is set or fires.
@@ -42,12 +42,12 @@ A message, an alarm that fires, a delete, a host stop and a revoked owner end th
 | `queued` | Waiting for a free publisher. The phase is already `stopped` |
 | `publishing` | In progress. The phase is already `stopped` |
 | `stored` | Verified, and recorded with this epoch |
-| `skipped` | The stop was not quiet, so nothing was uploaded |
+| `skipped` | The stop was not quiet, or the owner was not verified, so nothing was uploaded |
 | `superseded` | Work arrived. The objects of this epoch can exist, but the host did not record them |
 | `interrupted` | A message, a delete, a stop or a revoked owner ended the wait or the publication |
 | `failed` | The unit was refused, or storage failed or took too long. The host log has the reason, which can name files of the Bot |
 
-No outcome in this table blocks the Bot or loses its volume. A child that even `SIGKILL` does not end keeps its locks, so the next wake blocks the Bot; so does a child of an earlier host that lives longer than the 15 seconds. Restart the host when that process is gone. There is one attempt per idle stop, and the next one follows the next message.
+No outcome in this table loses the volume of the Bot, and none blocks the Bot by itself. On Kubernetes, a [maintenance Pod that is not proven stopped](#if-the-maintenance-pod-does-not-stop) does. A child that even `SIGKILL` does not end keeps its locks, so the next wake blocks the Bot; so does a child of an earlier host that lives longer than the 15 seconds. Restart the host when that process is gone. There is one attempt per idle stop, and the next one follows the next message.
 
 ### Delete
 
@@ -72,15 +72,57 @@ bot forget-snapshots <unit>    # ends the sweeps and deletes nothing in S3
 
 `retired` and `clean` are Unix times, and `error` is that of the last sweep in this host process. A sweep that already runs is finished. Before you forget a prefix, check that `clean` is well after `retired` and that `error` is `null`. An upload that lands later stays in the bucket.
 
+### Idle snapshots on Kubernetes
+
+The same settings turn it on, and the line, the states, the plan, the comparison and the delete are the same. `BOT_SNAPSHOT_BUCKET` and `BOT_SNAPSHOT_ENDPOINT` must be those of the registrations, as for every start of a Kubernetes host. **Two things must be in the image** `BOT_KUBE_IMAGE`:
+
+- the program of the maintenance Pod, so build it from the current `Dockerfile.cloud`;
+- **a DeerFlow with the drain API** of [#9463](https://github.com/bytedance/deer-flow/pull/9463). The default revision of `setup.sh` does not have it. Without it every idle stop ends as `skipped`, because nothing shows that the memory work was finished. The `process` backend accepts that gap; this one does not.
+
+For example, to build an image from the drain PR instead of the default base, set `DEERFLOW_SRC` to a checkout containing the commit below and `BOT_KUBE_IMAGE` to a new image tag. From the Bot Host source directory, run:
+
+```sh
+DEERFLOW_RUNTIME=.runtime-s3 DEERFLOW_REV=f9eb28dd961fd91c006f0fa269e6cb0d63c55195 sh setup.sh docker
+docker build -f Dockerfile.cloud --build-arg BASE=bot-gateway:f9eb28d -t "$BOT_KUBE_IMAGE" .
+```
+
+What differs from the [order above](#order):
+
+1. A quiet stop means that the drain ended with `drained`, that the kubelet [proved the stop](CLOUD.md#what-counts-as-a-stopped-writer), and that it reported exit code 0 or 143 for the Gateway container. An operator's word, a Pod that never ran and any other exit code are not enough.
+2. After the plan, the host checks the cluster conditions of the [manual snapshot](#steps): the unit and epoch of the plan are the recorded ones, no restore is unfinished, no Pod, Secret or open boot is left, and the volume is the registered one, exclusive and detached. Then the bucket must answer a read. A failure up to here has requested no Pod.
+3. The maintenance Pod builds the archive, and the host fetches it and **ends the Pod with proof before anything is uploaded**. The Pod gets no storage credential.
+4. A child process of the host checks the archive as a restore would, and publishes it. It holds the lock of the unit, so the next host waits for it.
+
+While the Pod exists, `status` shows the phase `stopped`, the snapshot `publishing` and a `cloud_boot` whose name starts with `maintenance-`.
+
+**A message waits for the end of the Pod.** Two Pods must never hold the volume, so what [ends a publication](#what-ends-a-publication) first ends the Pod, waits for the proof and for the detached volume, and only then starts the Gateway. A Pod that was requested but does not run yet is first given its two minutes to start: a container that never started may leave no proof of its end, and the Bot would need an operator. During the upload no Pod exists, and the message only waits for the end of the child. Other Bots are not affected.
+
+#### If the maintenance Pod does not stop
+
+The host tries once more to confirm the stop. If that fails too, nothing was uploaded, and the Bot is `blocked` with a `stop_token`, as after any unconfirmed idle stop. Messages wait in the queue. Nothing releases this by itself:
+
+- If the node answers again, use `confirm-stop <bot> <stop_token>`. The host does not need a restart.
+- If the node is lost, stop the host and use `cloud_recovery.py`, as [after a host loss](CLOUD.md#recover-after-host-loss).
+
+A `kill -9` of the host, or a crash of its machine, while a maintenance Pod runs leaves the same fence for the next host. Use `cloud_recovery.py stop` then. **With this option a host loss can therefore fence a Bot that was already asleep.**
+
+#### Limits on Kubernetes
+
+- It was tested against a simulated Kubernetes API and a simulated S3 only, never against a real cluster. The time that a real volume needs to detach and attach is unknown, and every idle stop now costs one more round of it.
+- Each publisher can run one Pod with up to 12 GiB of ephemeral storage on its node, and needs room on the host as [above](#snapshot-at-every-idle-stop). A place in the line can be taken for up to an hour by the Pod and 30 minutes by the upload.
+- A cancelled transfer that receives no data is noticed after up to 10 seconds. Checks of the cluster and a host stop can wait up to two minutes for a volume to detach.
+- An image that cannot be pulled on the node of the maintenance Pod can leave a Pod without proof of its end, which fences the Bot. Use a tag that does not change, and keep it available.
+- The [limits of the manual snapshot](#limits-of-the-cloud-snapshot) and the [gaps](#gaps) below apply too. A snapshot is restored [by hand](#restore-a-lost-kubernetes-volume) only.
+
 ### Gaps
 
-- `docker`, `cells` and `kubernetes` are not supported. Their stop needs other evidence, and a free lock is not enough there. For `kubernetes` there is a [manual command](#snapshot-a-stopped-kubernetes-unit).
+- `docker` and `cells` are not supported. Their stop needs other evidence, and a free lock is not enough there.
 - Only an idle stop makes a snapshot. A host stop, a crash and a stop confirmed with `confirm-stop` do not. An epoch that was missed is not made up for, so a Bot that sleeps for long can have an older snapshot or none.
 - The limit of publishers counts Bots of one host process, not bytes, and nothing checks the free disk space. Another host on the same machine has its own limit. A child that even `SIGKILL` does not end no longer counts, so that it cannot stop the snapshots of all other Bots.
 - The line lives in memory and has no maximum length. A Bot that is woken while it waits joins again at the end after its next idle stop. With slow storage a snapshot can therefore come long after the idle stop.
 - Every epoch is a full archive, and nothing removes old ones before the delete. The bucket grows with every wake.
 - A Bot that is never quiet long enough to finish the wait and a publication never gets a snapshot. A publication that hangs keeps its place for up to 30 minutes. The time limit is not configurable.
-- Without a drain API, which the default DeerFlow revision does not have, only the graceful stop stands for finished memory jobs.
+- Without a drain API, which the default DeerFlow revision does not have, only the graceful stop of a `process` unit stands for finished memory jobs. A `kubernetes` unit is skipped.
 - A `process` unit runs as your account and can read the AWS credentials of the host. The host does not pass them to the unit and they are not in the archive, but nothing isolates them.
 - A bucket is known by its name and endpoint. The same name in another account is not detected.
 - After a restore of a [local backup](DEPLOY.md#back-up-upgrade-and-roll-back), epochs repeat. The snapshots fail with a conflict until the epoch passes the highest published one. A Bot whose first snapshot is newer than the backup has no stored target after it. Its prefix is purged only if it makes a snapshot again before its delete. An older release does not know the target either, so delete such Bots before a downgrade.
@@ -134,7 +176,7 @@ Symbolic links, hard links, sockets, pipes and devices are refused anywhere outs
 
 ## Snapshot a stopped Kubernetes unit
 
-This is manual, for one Bot at a time, and nothing runs it by itself. The host stays stopped for the whole time.
+This is the manual command, for one Bot at a time. The host stays stopped for the whole time. A running host can do the same [at every idle stop](#idle-snapshots-on-kubernetes), as an opt-in.
 
 Before the first use, **build and push the image again** (`Dockerfile.cloud`, see the [README](README.md#kubernetes-sandbox)) and point `BOT_KUBE_IMAGE` to it. An earlier image does not have the program of the maintenance Pod in `/maintenance`. The Bot must have been registered with `BOT_SNAPSHOT_BUCKET` set.
 
@@ -200,7 +242,7 @@ Do not edit `bots.boot` by hand. The current Kubernetes backend offers no extern
 
 - **It was never run against a real cluster.** The tests run the real program of the Pod as a local process behind a simulated API, without `kubectl`, a container, a CSI driver or a kubelet.
 - `unit_recovery.py` refuses a cloud Bot. The only way back into service is a [restore after the volume was lost](#restore-a-lost-kubernetes-volume). A snapshot never replaces a volume that still exists.
-- The host cannot tell how the last Gateway ended, only that it did. A Gateway that was killed can leave memory work unfinished, although every message is answered.
+- The manual command cannot tell how the last Gateway ended, only that it did. A Gateway that was killed can leave memory work unfinished, although every message is answered.
 - The archive must be ready within 30 minutes, building and transfer together may take one hour, and the command gives up when the port-forward does not answer for two minutes. None of this is configurable.
 - The node needs up to 12 GiB of ephemeral storage for the copies in the Pod, and the host needs room for the archive and a second copy of the database. Neither is checked first. The copies are plain text, and the one on the node goes with the Pod.
 - A Pod that never starts, for example because its image cannot be pulled, may leave no proof of its end and then needs the manual release.
