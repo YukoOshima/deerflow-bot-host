@@ -11,6 +11,7 @@ Owner mode is opt-in through `--owner-gateway`. Without it the host and the desk
 | May this Bot be awake? | The owner's personal access token (PAT), from a private file | Before each wake, then every 30 seconds until the unit is stopped |
 | Who sends this browser request? | The DeerFlow session cookie | Every request, and every 30 seconds of an open stream |
 | May this IM adapter reach the Bot? | `registration_id`, and the owner's PAT | Every `im-*` command |
+| May the operator read or change [Items](README.md#items)? | The owner's PAT | Every `items` and `item` command, and again before a wake |
 
 Both credentials go to `GET /api/v1/auth/me` of the classic Gateway, which rejects a revoked or expired token, a changed session version and a disabled account. The account ID comes from that answer only. An administrator gets no access to the Bots of others.
 

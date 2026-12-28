@@ -280,6 +280,49 @@ def test_no_ingress_wakes_a_bot_of_an_unverified_owner(service, classic):
     assert worker.runtime.boots == 1 and worker.held is None
 
 
+def test_no_item_request_reaches_a_unit_of_an_unverified_owner(service, classic, monkeypatch):
+    monkeypatch.setattr(owner, 'INTERVAL', 60)
+    seen, worker = [], service.pumps['heron']
+    monkeypatch.setattr(FakeUnit, 'items', lambda unit, change=None: seen.append(change) or [], raising=False)
+
+    def ask():
+        return service.answer_items(*service.item_request(['items', 'heron']))
+
+    classic.disabled.add(ALICE)
+    with pytest.raises(PermissionError, match='owner not verified'):
+        ask()
+    with pytest.raises(PermissionError, match='owner not verified'):
+        worker.ask_items().result(5)
+    assert worker.runtime.boots == 0 and seen == [] and worker.is_alive() and worker.phase == 'stopped'
+    classic.disabled.clear()
+    assert ask() == [] and seen == [None] and worker.runtime.boots == 1 and worker.phase == 'idle'
+    classic.disabled.add(ALICE)
+    with pytest.raises(PermissionError, match='owner not verified'):
+        ask()
+    assert seen == [None] and service.store.catalog()[0]['tail'] == 0
+    with pytest.raises(ValueError, match='not a desk command'):
+        service.as_desk(ALICE, ['items', 'heron'])
+
+
+@pytest.mark.parametrize('moment', ['boot', 'request'])
+def test_a_revocation_ends_an_item_request(service, classic, monkeypatch, moment):
+    entered, worker = threading.Event(), service.pumps['heron']
+
+    def held(unit, change=None):
+        entered.set()
+        assert worker.revoked.wait(5)
+        raise httpx.RemoteProtocolError('killed')
+
+    monkeypatch.setattr(FakeUnit, 'resume' if moment == 'boot' else 'items', held, raising=False)
+    future = worker.ask_items()
+    assert entered.wait(5)
+    classic.disabled.add(ALICE)
+    error = future.exception(5)
+    assert isinstance(error, PermissionError) if moment == 'boot' else 'outcome is unknown' in str(error)
+    until(lambda: worker.phase == 'stopped' and not worker.revoked.is_set(), timeout=5)
+    assert worker.is_alive() and not worker.error and not worker.runtime.running
+
+
 @pytest.mark.parametrize(('fault', 'reason'), [
     ('hang', CHECK_FAILED + '(deadline|ReadTimeout)'), (503, CHECK_FAILED + '503'), ('auth-disabled', NO_AUTHENTICATION)])
 def test_restart_with_pending_mail_stays_asleep_until_the_owner_is_verified(tmp_path, classic, fault, reason):

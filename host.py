@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 import secrets
 import signal
 import socket
@@ -11,6 +12,8 @@ import sys
 import threading
 import time
 import traceback
+from collections import deque
+from concurrent.futures import Future, wait
 from copy import deepcopy
 from pathlib import Path
 
@@ -30,6 +33,12 @@ from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
 BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime}
 HELD_RETRY = 5
 REVOKE_GRACE = 3
+BOOT_ERRORS = (OSError, ValueError, RuntimeError, KeyError, httpx.HTTPError, subprocess.SubprocessError)
+REVISION = re.compile('[0-9]{1,18}')
+MAX_VISITS = 8
+VISIT_WAIT = 180
+VISIT_ANSWER = 60
+REPEAT = 'The outcome is unknown: repeat the same command with the same key'
 
 
 class Resolved(dict):
@@ -65,6 +74,106 @@ class Pump(threading.Thread):
         self.watch = None
         self.snapshots = None
         self.snapshot = None
+        self.profile = threading.Lock()
+        self.visits = deque()
+        self.visiting = threading.Lock()
+        self.visits_closed = False
+
+    def ask_items(self, change=None):
+        """Queue one Item request for this pump, which alone starts, uses and stops the unit. Returns its future.
+
+        A future that is cancelled in time was never sent. Requests live in memory only: the operator repeats a lost one.
+        """
+        with self.visiting:
+            if self.visits_closed:
+                raise RuntimeError(self.no_visits())
+            self.visits = deque(visit for visit in self.visits if not visit[0].cancelled())
+            if len(self.visits) >= MAX_VISITS:
+                raise RuntimeError(f'{MAX_VISITS} Item requests already wait for this Bot; nothing was sent')
+            future = Future()
+            self.visits.append((future, change))
+            return future
+
+    def no_visits(self):
+        return f'the Bot takes no Item request now ({self.error or "its worker is ending"}); nothing was sent. See status'
+
+    def close_visits(self):
+        """Refuse every Item request that was not sent, and all later ones."""
+        with self.visiting:
+            self.visits_closed = True
+            visits, self.visits = self.visits, deque()
+        for future, change in visits:
+            self.refuse_visit(future, RuntimeError(self.no_visits()))
+
+    @staticmethod
+    def refuse_visit(future, error):
+        if future.set_running_or_notify_cancel():
+            future.set_exception(error)
+
+    def next_visit(self):
+        with self.visiting:
+            while self.visits:
+                visit = self.visits.popleft()
+                if not visit[0].cancelled():
+                    return visit
+        return None
+
+    def serve_visit(self, future, change):
+        """Answer one Item request between two turns, and wake the unit for it. False: a stop was not confirmed.
+
+        No Run and no message is created. A wake that fails is the answer to this request and leaves the Bot asleep:
+        without a waiting message there would be no retry token to release a blocked one.
+        """
+        if self.phase == 'stopped':
+            if not self.admit_wake():
+                self.refuse_visit(future, PermissionError(f'owner not verified: {self.held}; nothing was sent'))
+                return True
+            try:
+                self.boot()
+            except (*BOOT_ERRORS, sqlite3.Error) as error:
+                self.provision_refused = False
+                traceback.print_exc()
+                self.refuse_visit(future, RuntimeError(f'the unit did not start: {error}; nothing was sent'))
+                return self.shutdown.is_set() or self.revoked.is_set() or self.leave_unit()
+        if self.shutdown.is_set() or self.revoked.is_set():
+            self.refuse_visit(future, PermissionError(f'owner not verified: {self.held}; nothing was sent') if self.revoked.is_set()
+                              else RuntimeError('the Bot is stopping; nothing was sent'))
+            return True
+        self.phase = 'idle'
+        if not future.set_running_or_notify_cancel():
+            return True
+        try:
+            future.set_result(self.runtime.items(change))
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as error:
+            future.set_exception(RuntimeError(f'no usable answer from the unit: {type(error).__name__}: {str(error)[:300]}. {REPEAT}'))
+            lost = isinstance(error, httpx.TransportError) and not isinstance(error, httpx.TimeoutException)
+            if lost and not self.shutdown.is_set() and not self.revoked.is_set():
+                return self.leave_unit()
+        return True
+
+    def leave_unit(self):
+        """Stop a unit that did not start or that no longer answers. The next request or message starts it again."""
+        if not self.stop_unit():
+            return False
+        self.end_watch()
+        return True
+
+    def boot(self):
+        """Start the stopped unit. A failure raises, unless a revocation caused it: then the loop confirms the stop."""
+        with self.profile:
+            self.phase = 'starting'
+        self.attached = provisioned = False
+        try:
+            self.runtime.provision()
+            provisioned = True
+            self.runtime.attach_volume()
+            self.attached = True
+            if not self.revoked.is_set():
+                self.runtime.resume()
+        except BOOT_ERRORS:
+            if not self.revoked.is_set():
+                self.provision_refused = not provisioned
+                raise
 
     def admit_wake(self):
         """Verify the owner right before a wake, and keep verifying until the unit is down."""
@@ -296,6 +405,7 @@ class Pump(threading.Thread):
                 self.error = str(error)
                 traceback.print_exc()
         finally:
+            self.close_visits()
             stopped = self.phase != 'blocked' and self.confirm_stop()
             self.end_watch()
             self.finish_revocation()
@@ -354,6 +464,12 @@ class Pump(threading.Thread):
                 if not self.hold():
                     return
                 continue
+            if visit := self.next_visit():
+                if not self.serve_visit(*visit):
+                    return
+                last = time.monotonic()
+                if self.shutdown.is_set() or self.revoked.is_set():
+                    continue
             event = self.store.pending(self.bot)
             if event:
                 crashed = reconnected = False
@@ -366,19 +482,7 @@ class Pump(threading.Thread):
                         if not self.admit_wake():
                             self.shutdown.wait(HELD_RETRY)
                             break
-                        self.phase = 'starting'
-                        self.attached = provisioned = False
-                        try:
-                            self.runtime.provision()
-                            provisioned = True
-                            self.runtime.attach_volume()
-                            self.attached = True
-                            if not self.revoked.is_set():
-                                self.runtime.resume()
-                        except (OSError, ValueError, RuntimeError, KeyError, httpx.HTTPError, subprocess.SubprocessError):
-                            if not self.revoked.is_set():
-                                self.provision_refused = not provisioned
-                                raise
+                        self.boot()
                         if self.shutdown.is_set():
                             return
                         if self.revoked.is_set():
@@ -728,6 +832,44 @@ class Host:
             case _:
                 raise ValueError('bad ingress command, or no owner mode')
 
+    def item_request(self, command):
+        """The worker and the change of an Item command. It reads the store only; `answer_items` does the waiting.
+
+        The unit alone knows the rules of Items, so a malformed change is refused there and not here.
+        """
+        match command:
+            case ['items', str() as bot]:
+                change = None
+            case ['item', str() as bot, 'create', str() as key, str() as title]:
+                change = {'key': key, 'action': 'create', 'title': title}
+            case ['item', str() as bot, 'move', str() as key, str() as item_id, int() | str() as revision, str() as state, *prompt] if (
+                    not prompt or len(prompt) == 1 and isinstance(prompt[0], str)):
+                if not REVISION.fullmatch(str(revision)):
+                    raise ValueError('the revision must be a whole number')
+                change = {'key': key, 'action': 'move', 'id': item_id, 'revision': int(revision), 'state': state,
+                          **({'prompt': prompt[0]} if prompt else {})}
+            case _:
+                raise ValueError('expected items <bot>, item <bot> create <key> <title>, or '
+                                 'item <bot> move <key> <id> <revision> <state> [<prompt>]')
+        worker = self.pumps.get(bot)
+        if not worker or self.store.registration_id(bot) != worker.registration_id or self.store.deleting(bot):
+            raise ValueError('unknown bot')
+        return worker, change
+
+    def answer_items(self, worker, change):
+        """Wait for the pump of one registration, without the command lock. Every wait here has an end."""
+        if worker.refusal and (refusal := worker.refusal()):
+            raise PermissionError(f'owner not verified: {refusal}; nothing was sent')
+        future = worker.ask_items(change)
+        wait([future], VISIT_WAIT)
+        if future.cancel():
+            raise RuntimeError(f'the Bot had no time for an Item request within {VISIT_WAIT} seconds (phase {worker.phase}, '
+                               f'snapshot {worker.snapshot}); nothing was sent. Repeat the command later')
+        wait([future], VISIT_ANSWER)
+        if not future.done():
+            raise RuntimeError(f'the unit did not answer in time. {REPEAT}')
+        return future.result()
+
     def require_owner(self, bot):
         if self.owners and (refusal := self.owners.check(self.store.account(bot))):
             raise PermissionError(f'owner not verified: {refusal}')
@@ -745,13 +887,16 @@ class Host:
                 if isinstance(policy, Resolved) and policy.registration_id != self.registration_id(bot):
                     raise StaleProfile('the bot was registered again since this request')
                 worker = self.pumps.get(bot)
-                if not worker or (worker.phase != 'stopped' and not worker.recoverable()):
+                if not worker:
                     raise ValueError('bot must be stopped')
-                self.store.update(bot, route, name, instructions, policy, blocked=worker.recoverable(),
-                                  version=version[0] if version else None)
-                worker.runtime.display_name = name.strip()
-                worker.runtime.instructions = instructions.strip()
-                worker.runtime.policy = deepcopy(dict(policy))
+                with worker.profile:
+                    if worker.phase != 'stopped' and not worker.recoverable():
+                        raise ValueError('bot must be stopped')
+                    self.store.update(bot, route, name, instructions, policy, blocked=worker.recoverable(),
+                                      version=version[0] if version else None)
+                    worker.runtime.display_name = name.strip()
+                    worker.runtime.instructions = instructions.strip()
+                    worker.runtime.policy = deepcopy(dict(policy))
                 return {'bot': bot, 'route': route}
             case 'confirm-stop', (bot, token):
                 worker = self.pumps.get(bot)
@@ -857,7 +1002,7 @@ class Host:
                                 if self.cloud and not row['deleting'] and pump.provision_token and not pump.is_alive() else {}))
                         for row in rows if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, alarm, cron, crons, cancel-cron, wait, waits, cancel-wait, history, '
+                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, alarm, cron, crons, cancel-cron, wait, waits, cancel-wait, items, item, history, '
                                  'receipt, im-binding, im-registrations, im-send, im-receipt, grant, intents, intent, retired-snapshots, forget-snapshots, status or delete; see README, OWNER and SNAPSHOTS')
 
 
@@ -887,6 +1032,12 @@ class Handler(socketserver.StreamRequestHandler):
                 if self.server.closing:
                     raise ValueError('host stopping')
             return host.ingress(command)
+        if isinstance(command, list) and command[:1] and command[0] in ('items', 'item'):
+            with self.server.commands:
+                if self.server.closing:
+                    raise ValueError('host stopping')
+                request = host.item_request(command)
+            return host.answer_items(*request)
         with self.server.commands:
             if self.server.closing:
                 raise ValueError('host stopping')
