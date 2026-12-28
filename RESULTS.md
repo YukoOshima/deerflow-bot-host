@@ -557,7 +557,7 @@ Boundary:
 
 - "One Run" holds for these cuts, for a consumer kill after admission (C) and for K3. A Gateway that is killed during a Run (K0-K2) leaves the interrupted Run as `error` and gets a second Run under the next attempt key, as recorded under K0-K3.
 - After cut S the host does not start the unit again by itself. A unit that fails to start holds its queue until an operator restarts the host.
-- Each alarm wakes the unit once, and several can be pending. There are no recurring rules. The W2 drill below covers downtime.
+- Each alarm wakes the unit once, and several can be pending. The W2 drill below covers downtime for one-shot alarms only. See [recurring messages](README.md#recurring-messages) for the later Cron support.
 - This run of `cuts.py` did not cover Web submissions. The mixed-source drill below covers that case.
 - The separate deletion drill below checks Classic history. That drill did not use object storage; the Kubernetes and S3 tests below are separate.
 

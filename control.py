@@ -10,9 +10,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Literal
 
+import cron
 from runtime import exclusive
 
 MAX_ATTEMPTS = 3
+MAX_CRONS = 32
 TOOLS = ('read_file', 'write_file', 'memory_add', 'memory_search', 'external_write', 'bash')
 RESTORES = '''CREATE TABLE IF NOT EXISTS restores(
     bot TEXT PRIMARY KEY, operation TEXT NOT NULL UNIQUE, unit TEXT NOT NULL UNIQUE, epoch INTEGER NOT NULL,
@@ -109,6 +111,8 @@ class Control:
             CREATE TABLE IF NOT EXISTS alarms(
                 bot TEXT, event_id TEXT, due REAL, text TEXT, PRIMARY KEY(bot, event_id));
             CREATE INDEX IF NOT EXISTS by_due ON alarms(due);
+            CREATE TABLE IF NOT EXISTS crons(
+                bot TEXT, name TEXT, expression TEXT NOT NULL, rule TEXT NOT NULL UNIQUE, PRIMARY KEY(bot, name));
             CREATE TABLE IF NOT EXISTS grants(
                 bot TEXT, name TEXT, url TEXT NOT NULL, token_file TEXT, PRIMARY KEY(bot, name));
             CREATE TABLE IF NOT EXISTS intents(
@@ -365,6 +369,7 @@ class Control:
             if db.execute('UPDATE bots SET deleting=1 WHERE bot=? AND (? IS NULL OR route=?)', (bot, route, route)).rowcount != 1:
                 raise ValueError('unknown bot')
             db.execute('DELETE FROM alarms WHERE bot=?', (bot,))
+            db.execute('DELETE FROM crons WHERE bot=?', (bot,))
             db.execute('DELETE FROM grants WHERE bot=?', (bot,))
             db.execute('DELETE FROM profiles WHERE bot=?', (bot,))
             db.execute('DELETE FROM personas WHERE bot=?', (bot,))
@@ -381,7 +386,7 @@ class Control:
             if not db.execute('SELECT 1 FROM bots WHERE bot=? AND deleting', (bot,)).fetchone():
                 raise ValueError('not deleting')
             self._refuse_restoration(db, bot)
-            for table in ('mail', 'orphans', 'alarms', 'intents', 'grants', 'generations'):
+            for table in ('mail', 'orphans', 'alarms', 'crons', 'intents', 'grants', 'generations'):
                 db.execute(f'DELETE FROM {table} WHERE bot=?', (bot,))
         with self.lock:
             if not self._truncate_wal():
@@ -458,13 +463,79 @@ class Control:
             db.execute('INSERT INTO alarms VALUES(?,?,?,?)', (bot, event_id, due, text))
             db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
 
-    def fire_due(self):
+    @staticmethod
+    def _crons(db, bot):
+        return db.execute('''SELECT name,expression,text,due,rule FROM crons JOIN alarms
+                             ON alarms.bot=crons.bot AND alarms.event_id=crons.rule
+                             WHERE crons.bot=? ORDER BY name''', (bot,)).fetchall()
+
+    @staticmethod
+    def _describe_cron(row):
+        return {'name': row['name'], 'expression': row['expression'], 'text': row['text'], 'next': cron.timestamp(row['due'])}
+
+    def add_cron(self, bot, name, expression, text):
+        """Send the text at every match of a UTC cron expression.
+
+        The next occurrence is a row in `alarms` under a random rule ID, so everything that looks at alarms sees it.
+        Repeating the same command changes nothing.
+        """
+        if not isinstance(name, str) or not re.fullmatch('[a-z][a-z0-9-]{0,39}', name):
+            raise ValueError('bad cron name')
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError('bad cron text')
+        schedule = cron.parse(expression)
+        due = schedule.following(time.time())
         with self.transaction() as db:
-            alarms = db.execute('SELECT * FROM alarms WHERE due<=? ORDER BY due,event_id', (time.time(),)).fetchall()
+            if not db.execute('SELECT 1 FROM bots WHERE bot=? AND NOT deleting', (bot,)).fetchone():
+                raise ValueError('unknown bot')
+            rows = {row['name']: row for row in self._crons(db, bot)}
+            if known := rows.get(name):
+                if (known['expression'], known['text']) != (schedule.expression, text):
+                    raise ValueError('cron name in use: cancel it first')
+                return self._describe_cron(known)
+            if len(rows) >= MAX_CRONS:
+                raise ValueError(f'a Bot has at most {MAX_CRONS} crons')
+            rule = secrets.token_hex(16)
+            db.execute('INSERT OR REPLACE INTO crons VALUES(?,?,?,?)', (bot, name, schedule.expression, rule))
+            db.execute('INSERT INTO alarms VALUES(?,?,?,?)', (bot, rule, due, text))
+            db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
+        return {'name': name, 'expression': schedule.expression, 'text': text, 'next': cron.timestamp(due)}
+
+    def crons(self, bot):
+        with self.lock:
+            return [self._describe_cron(row) for row in self._crons(self.db, bot)]
+
+    def cancel_cron(self, bot, name):
+        """End a rule. An occurrence that is already in the queue stays there."""
+        with self.transaction() as db:
+            row = db.execute('DELETE FROM crons WHERE bot=? AND name=? RETURNING rule', (bot, name)).fetchone()
+            if not row:
+                raise ValueError('unknown cron')
+            db.execute('DELETE FROM alarms WHERE bot=? AND event_id=?', (bot, row['rule']))
+            db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
+
+    def fire_due(self):
+        """Queue everything that is due, and move each cron to its next match after now, in one transaction.
+
+        A cron has at most one unanswered message, so neither downtime nor a held queue lets its missed occurrences pile up.
+        """
+        now = time.time()
+        with self.transaction() as db:
+            alarms = db.execute('''SELECT alarms.*,expression FROM alarms LEFT JOIN crons
+                                   ON crons.bot=alarms.bot AND crons.rule=alarms.event_id
+                                   WHERE due<=? ORDER BY due,crons.name,event_id''', (now,)).fetchall()
             for alarm in alarms:
-                self._accept(db, alarm['bot'], 'alarm', alarm['event_id'], alarm['text'])
-                db.execute('DELETE FROM alarms WHERE bot=? AND event_id=?', (alarm['bot'], alarm['event_id']))
-                db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (alarm['bot'],))
+                bot, event_id = alarm['bot'], alarm['event_id']
+                if alarm['expression'] is None:
+                    self._accept(db, bot, 'alarm', event_id, alarm['text'])
+                    db.execute('DELETE FROM alarms WHERE bot=? AND event_id=?', (bot, event_id))
+                else:
+                    if not db.execute('''SELECT 1 FROM bots JOIN mail USING(bot) WHERE bot=? AND seq>ack
+                                         AND source='cron' AND event_id GLOB ?''', (bot, event_id + ':*')).fetchone():
+                        self._accept(db, bot, 'cron', f'{event_id}:{int(alarm["due"])}', alarm['text'])
+                    db.execute('UPDATE alarms SET due=? WHERE bot=? AND event_id=?',
+                               (cron.parse(alarm['expression']).following(now), bot, event_id))
+                db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
 
     def pending(self, bot):
         with self.lock:

@@ -84,6 +84,9 @@ bot receipt heron 2
 bot alarm heron reminder-1 30 recall  # seconds from now; wakes a stopped unit
 bot status
 bot receipt heron 3
+bot cron heron morning '0 9 * * 1-5' recall  # weekdays at 09:00 UTC; quote the expression
+bot crons heron           # every rule with its next time
+bot cancel-cron heron morning
 bot delete heron          # irreversible; repeat until status no longer lists it
 ```
 
@@ -98,6 +101,28 @@ export BOT_MODEL_API_KEY="$(cat /path/to/key-file)"   # keep the key out of this
 The host removes the key from its own environment at the first start of a unit. `remember` and `recall` are commands of the fixture model only.
 
 `--root .state-other` selects a different instance; put it before every command including `serve`. Use a short path for Unix sockets. Register only once per root; restart with the same backend. `remember` is a first-write demo command: on existing notes the native read-before-write guard can reject replacement. Other plain text is echoed. The fixture itself uses no chat service; [IM.md](IM.md) describes the optional bridge for real Telegram and Feishu private chats. Stop before removing a disposable state directory, which also contains local access credentials and logs.
+
+### Recurring messages
+
+`bot cron <bot> <name> '<expression>' <text>` queues the text at every match of the expression, with source `cron`, and wakes a stopped unit like an alarm. Only the operator CLI can add, list or cancel a rule; the desk and the IM bridge cannot. A rule grants nothing: its message waits for the same owner check, order and grants as any other. The reply stays in the host.
+
+An expression has five fields, always in UTC:
+
+| Field | Values |
+| --- | --- |
+| Minute | 0–59 |
+| Hour | 0–23 |
+| Day of month | 1–31 |
+| Month | 1–12 |
+| Day of week | 0–7; 0 and 7 are Sunday |
+
+Each field takes `*`, a number, a range `a-b`, a step `*/n` or `a-b/n`, or a comma-separated list of these. A step must be at least 1 and at most the difference between the ends of its range, so `*/60` and `5/10` are refused. Names such as `MON`, macros such as `@daily`, seconds, `?`, `L`, `W` and `#` are refused too. If neither day field starts with `*`, a day that matches either one counts; otherwise both must match. An expression that matches no date, such as `0 0 31 2 *`, is refused after a search of 40 years.
+
+- **Names.** A name has the form of a Bot ID and is unique per Bot. Repeating the same command changes nothing. To change a rule, cancel it and add it again. A Bot has at most 32 rules.
+- **Missed times.** After downtime a rule queues one message, not one per missed time, and continues with the next match after now. While a message of the rule has no reply, further matches are skipped. This also holds for a blocked Bot and for an owner who is not verified.
+- **Restart.** One transaction queues the message and sets the next time, so a restart neither repeats nor loses it.
+- **Cancel and delete.** Cancelling keeps a message that is already queued. `delete` removes the rules in the transaction that fences the Bot, and a Bot registered again under the same name starts without any.
+- **Clock.** Times follow the clock of the host. If it jumps ahead and is then set back, a rule waits for the time that it computed; cancel it and add it again.
 
 ## Local Bot desk
 
@@ -204,6 +229,7 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 | Files | Responsibility |
 | --- | --- |
 | `control.py` | One controller owns `control.db` via advisory lock, one serialized SQLite connection, WAL + FULL checked on open. Catalog, unique route, earliest pending alarm per Bot, ingress and reply stub. |
+| `cron.py` | Parser and next match of the [recurring messages](#recurring-messages). The pending occurrence of a rule is a row in the alarm table. |
 | `host.py`, `consumer.py` | CLI over private Unix socket, alarm tick, one serial pump per Bot, one subprocess per delivery attempt. The consumer gets session data on stdin, not argv. No direct unit DB access. |
 | `cloud.py`, `object_store.py` | Optional Kubernetes runtime and verified S3 prefix cleanup. See [cloud setup](#kubernetes-sandbox). |
 | `unit_snapshot.py` | [Publish a stopped unit or restore it into a new staging directory](SNAPSHOTS.md). |
@@ -240,7 +266,7 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 .state*/units/<bot>/home/                  DEER_FLOW_HOME including DeerMem and workspace
 ```
 
-The host returns ingress ACK only **after** `BEGIN IMMEDIATE` commits the new tail and envelope together. `(bot, source, event_id)` deduplicates upstream retries. Expired alarms enter through the same helper in the transaction deleting the due pointer. An alarm is scheduled work, not a turn until it fires. Admission uses `require_agent_runs(request).for_plugin('bot-unit')`, stable thread `bot-<bot>`, and key `<bot>/<seq>/<attempt>` starting at 1. Upgraded rows use attempt 0 for the legacy `<bot>/<seq>` key, even if import never committed; it counts as the first attempt. The host registers the first account of a unit, which is its administrator, and registration is off. No auth-disabled mode. Units from before 2026-12-24 have an open administrator claim: delete and register those Bots again. Readiness is polled, not guessed from a fixed delay.
+The host returns ingress ACK only **after** `BEGIN IMMEDIATE` commits the new tail and envelope together. `(bot, source, event_id)` deduplicates upstream retries. Expired alarms enter through the same helper in the transaction deleting the due pointer; for a cron, that transaction moves the pointer to the next match instead. An alarm is scheduled work, not a turn until it fires. Admission uses `require_agent_runs(request).for_plugin('bot-unit')`, stable thread `bot-<bot>`, and key `<bot>/<seq>/<attempt>` starting at 1. Upgraded rows use attempt 0 for the legacy `<bot>/<seq>` key, even if import never committed; it counts as the first attempt. The host registers the first account of a unit, which is its administrator, and registration is off. No auth-disabled mode. Units from before 2026-12-24 have an open administrator claim: delete and register those Bots again. Readiness is polled, not guessed from a fixed delay.
 
 The unit config sets `database.sqlite_synchronous: full`. The pinned Gateway enforces it at connection open. Before dispatch on every boot the host requires a `wal/full` report for application, synchronous agent, checkpointer and Store writers, including every additional reported connection. An absent, malformed, late or weaker report blocks delivery. Inspect `status` → `sqlite` while running. This checks the configuration of cooperating units, not hostile code. The check covers `deerflow.db`, not separate search caches, DeerMem files or the workspace.
 

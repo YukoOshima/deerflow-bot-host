@@ -662,6 +662,13 @@ class Host:
             case 'alarm', (bot, event_id, seconds, text):
                 self.store.schedule(bot, event_id, time.time()+int(seconds), text)
                 return {'scheduled': event_id}
+            case 'cron', (str() as bot, str() as name, str() as expression, str() as text):
+                return self.store.add_cron(bot, name, expression, text)
+            case 'crons', (str() as bot,):
+                return self.store.crons(bot)
+            case 'cancel-cron', (str() as bot, str() as name):
+                self.store.cancel_cron(bot, name)
+                return {'cancelled': name}
             case 'delete', (bot, *route) if not route or len(route) == 1 and isinstance(route[0], str):
                 self.store.begin_delete(bot, *route)
                 worker = self.pumps.get(bot)
@@ -709,7 +716,7 @@ class Host:
                                 if self.cloud and not row['deleting'] and pump.provision_token and not pump.is_alive() else {}))
                         for row in self.store.catalog() if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, alarm, history, '
+                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, alarm, cron, crons, cancel-cron, history, '
                                  'receipt, im-binding, im-send, im-receipt, grant, intents, intent, retired-snapshots, forget-snapshots, status or delete; see README, OWNER and SNAPSHOTS')
 
 
