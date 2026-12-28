@@ -179,7 +179,7 @@ You choose the request key, here `release-1`, `ask-1` and `answer-1`. Use a new 
 - **Failed wakes.** If the unit does not start, the command reports the reason and the Bot goes back to sleep, so it still accepts messages. If the stop after that is not confirmed either, the Bot is `blocked` until `bot confirm-stop`.
 - **Owner mode.** The owner is verified before every command, also for a unit that is awake. A refusal has `denied`.
 
-Behind these commands are two routes of the `bot-unit` extension. Like `/admit`, they need the unit's login and the `x-boot` value of the running boot. The host gives neither to the desk, the workspace or an IM bridge, and refuses Item commands from the desk.
+Behind these commands are two routes of the `bot-unit` extension. Like `/admit`, they need the unit's login and the `x-boot` value of the running boot. The host gives neither to the desk, the workspace or an IM bridge. The desk has its own [Item API](#item-api-of-the-desk).
 
 | Request | Effect |
 | --- | --- |
@@ -203,9 +203,40 @@ The RFC names the six states. The transitions and limits are choices of this rep
 - **Durability.** Each change runs in one `BEGIN IMMEDIATE` transaction on the application engine, whose level the host checks at every boot. The transaction reads both levels back from its own connection before it writes.
 - **Snapshots and delete.** Items are tables in `deerflow.db`, so snapshots, restores and `delete` include them.
 
-**Not in this slice.** There is no desk page or model tool: only the operator CLI can list, create or move an Item. Nothing sends a prompt to the owner, and an answer in the chat does not move the Item. `waiting` sets no alarm or wait. There are no Workers and no Worker receipts. Request records and closed Items stay until the Bot is deleted. Rebuild cloud images to get the routes; an older image answers every Item command with 404 `Not Found`. The commands were tested with `process` units only, not with Docker, cells or Kubernetes.
+#### Item API of the desk
 
-Run `.venv/bin/python -m pytest -q test_items.py test_object_store.py` for the offline tests of the unit. They start real units on loopback with the fixture model, and one test runs the commands above against a host. The tests of the waiting, waking and stopping are in `test_host.py`, `test_owner.py` and `test_idle_snapshot.py`.
+A workspace panel for the owner can use two routes of the desk. They take the same path prefix, session, `Origin`, `X-CSRF-Token` and content type as the other desk routes: `/<account>/items` in [owner mode](OWNER.md), and `/items` in local mode, which has no login. They are `POST` only and run the same commands as the operator CLI, through the same queue of the Bot.
+
+| Request body | Answer with 200 |
+| --- | --- |
+| `/items` with `{"bot", "route", "config_version"}` | `{"items": [Item, …]}`, in the order of the listing above |
+| `/item` with `{"bot", "route", "config_version", "action": "create", "key", "title"}` | `{"item": Item}` |
+| `/item` with `{"bot", "route", "config_version", "action": "move", "key", "id", "revision", "state"}`, and `prompt` for `needs_you` only | `{"item": Item}` |
+
+An Item has exactly `id`, `title`, `state`, `prompt` (text or `null`), `revision`, `created_at` and `updated_at` (seconds since 1970). `revision` is a JSON number and every other request field is a string. Other fields are refused. Take `bot`, `route` and `config_version` from the same row of `/bots`. The version also identifies the registration, so a page that was opened before a delete cannot reach a Bot registered again under the same name and route.
+
+Once the login check has passed and the body is a JSON object of at most 8 KiB, every failure of these two routes has the JSON body `{"error": code, "outcome": "unchanged" | "unknown"}`:
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| 400 | `invalid` | Wrong fields or types |
+| 401, 403, 503 | `session` | The session ended, belongs to another account, or could not be verified while the request was in progress |
+| 403 | `owner` | The owner's token was not verified |
+| 404, 409, 422 | `refused` | The unit refused the change, for example a stale `revision` with 409. `message` has its reason as plain text. |
+| 409 | `unknown_bot` | No such live Bot for this account and route, or it was deleted during the request |
+| 412 | `stale_selection` | The profile or the registration changed. Read `/bots` again. |
+| 503 | `unavailable` | The Bot was busy for 20 seconds, 8 requests already wait, the unit did not start or has no usable Item route, or the host is down |
+| 504 | `no_answer` | No usable answer came back |
+
+- **Outcome.** `unchanged` means that this request changed nothing. `unknown` means that the change may be stored: repeat the same body with the same `key`. The first result then comes back, and nothing happens twice. Treat a cut connection, and a 5xx without this JSON body, as `unknown` too. A 4xx without it was refused before the host saw it. If such a repeat gets 412, the page cannot tell a changed profile from another Bot of the same name: read `/bots`, list the Items and let the owner decide.
+- **Stale revision.** The desk never retries a move with a newer revision. After a 409, list the Items and let the owner decide.
+- **Checks.** The host checks the owner's token, the browser session and the registration when a request arrives, before it wakes a unit, right before it sends the request, and before it gives the answer away. An answer that fails the last check is dropped, so a change that was stored then reports `unknown`.
+- **Wake.** Both routes wake a stopped Bot, listing included. Call them when the owner opens the panel or acts, and never on a timer. `/bots` and `/history` stay safe to poll and wake nothing.
+- **Time.** A request that was not sent within 20 seconds is withdrawn, while the CLI waits 180. A wake that already started goes on, so a repeat soon after finds the Bot awake. The Next.js rewrite cuts a request after 30 seconds by default, which a slow unit can still exceed. The request then goes on in the host, and its outcome is unknown to the browser.
+
+**Not in this slice.** There is no desk page or model tool: the operator CLI and the Item API of the desk can list, create or move an Item. Nothing sends a prompt to the owner, and an answer in the chat does not move the Item. `waiting` sets no alarm or wait. There are no Workers and no Worker receipts. Request records and closed Items stay until the Bot is deleted. Rebuild cloud images to get the routes; an older image answers every Item command with 404 `Not Found`. The commands were tested with `process` units only, not with Docker, cells or Kubernetes.
+
+Run `.venv/bin/python -m pytest -q test_items.py test_object_store.py` for the offline tests of the unit. They start real units on loopback with the fixture model, and one test runs the commands above against a host. The tests of the waiting, waking and stopping are in `test_host.py`, `test_owner.py` and `test_idle_snapshot.py`. The tests of the Item API are in `test_desk.py`; one of them uses a real unit in both modes.
 
 ## Local Bot desk
 

@@ -271,6 +271,13 @@ class Control:
             row = self.db.execute('SELECT registration_id FROM bots WHERE bot=?', (bot,)).fetchone()
             return row['registration_id'] if row else None
 
+    def selection(self, bot, route, account):
+        """The registration ID and configuration version of the live Bot that a desk of this account selected, or None."""
+        with self.lock:
+            row = self.db.execute('''SELECT registration_id,version FROM bots LEFT JOIN profiles USING(bot)
+                                     WHERE bot=? AND route=? AND account IS ? AND NOT deleting''', (bot, route, account)).fetchone()
+            return (row['registration_id'], self._config_version(row)) if row else None
+
     @staticmethod
     def _bound(db, bot, route, registration_id):
         """The one registration that an adapter bound to. A Bot registered again under the same names is another one."""
