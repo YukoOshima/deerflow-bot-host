@@ -8,7 +8,7 @@ import pytest
 
 import im_bridge
 from fixtures import until
-from host import Handler, Host, Server
+from host import Handler, Host, Server, request_host
 from im_core import Courier, HostError, Ledger, ask, retire_deleted
 from test_im_core import Recorder, ledger, state
 
@@ -222,3 +222,52 @@ def test_the_largest_message_fits_a_host_command(service, state, ledger):
     assert channel.receive('42', 'telegram:10001:42:1', text, time.time() + 1) == 'stored'
     Courier(ledger, channel, ledger.active()[0], state / 'control.sock', threading.Event()).turn()
     assert service.store.receipt('heron', 1)['text'] == text
+
+
+def test_an_external_route_serves_the_same_adapter_commands_and_reveals_no_other_conversation(service, state):
+    control = state / 'control.sock'
+    for command in (['external', 'heron', 'group-1'], ['external', 'heron', 'group-2']):
+        assert ask(control, command)['route'] == command[2]
+    pinned = ask(control, ['im-binding', 'heron', 'group-1'])['registration_id']
+    routes = ('chat', 'group-1', 'group-2')
+    for seq, route in enumerate(routes, 1):
+        for _ in range(2):
+            assert ask(control, ['im-send', 'heron', route, pinned, 'event-1', 'hello']) == {'bot': 'heron', 'seq': seq}
+    for seq, route in enumerate(routes, 1):
+        service.store.record_import('heron', seq, f'run-{seq}')
+        assert bool(service.current_turn('heron', route, seq, f'run-{seq}')) == (route == 'chat')  # a desk streams the owner's turn only
+        assert service.store.send_once('heron', seq, route, f'to {route}', run_id=f'run-{seq}', status='success').status == 'accepted'
+        assert ask(control, ['im-receipt', 'heron', route, pinned, seq])['reply'] == f'to {route}'
+        for other in routes:
+            if other != route:
+                with pytest.raises(HostError, match='unknown receipt'):
+                    ask(control, ['im-receipt', 'heron', other, pinned, seq])
+    for command, reason in ((['webhook-send', 'heron', 'group-1', pinned, 'rule:1', 'x'], 'unknown route'),
+                            (['worker-receipt', 'heron', 'group-1', pinned, 'ab' * 16, 'completed', 'x'], 'unknown binding'),
+                            (['web', 'group-1', 'w', 'x'], 'unknown route'), (['desk', None, ['web', 'group-1', 'w', 'x']], 'unknown route'),
+                            (['desk', None, ['external', 'heron', 'group-3']], 'not a desk command'),
+                            (['desk', None, ['externals', 'heron']], 'not a desk command'),
+                            (['delete', 'heron', 'group-1'], 'unknown bot'), (['external', 'heron', 'chat'], 'route in use')):
+        with pytest.raises(HostError, match=reason):
+            ask(control, command)
+    for route, replies in (('chat', ['to chat']), ('group-1', [])):
+        assert [turn['reply'] for turn in request_host(str(control), ['desk', None, ['history', route, 'heron']])] == replies
+    assert service.store.catalog()[0]['tail'] == 3
+
+
+def test_the_bridge_serves_a_person_other_than_the_owner_through_an_external_route(service, state, ledger, config):
+    control = state / 'control.sock'
+    service.execute('external', 'heron', 'guest')
+    im_bridge.bind(ledger, control, config, 'telegram', '43', 'heron', 'guest')
+    with pytest.raises(ValueError, match='already has a binding'):
+        im_bridge.bind(ledger, control, config, 'telegram', '42', 'heron', 'chat')  # one IM sender per Bot, the owner included
+    channel = Recorder(ledger)
+    courier = Courier(ledger, channel, ledger.active()[0], control, threading.Event())
+    channel.receive('43', 'telegram:10001:43:1', 'hello', time.time() + 1)
+    assert courier.turn() == 1
+    event = service.store.pending('heron')
+    assert event['thread'].startswith('ext-') and event['route'] == 'guest'
+    service.store.record_import('heron', 1, 'run-1')
+    assert service.store.send_once('heron', 1, 'guest', 'hi', run_id='run-1', status='success').status == 'accepted'
+    courier.turn()
+    assert [sent[:2] for sent in channel.sent] == [('43', 'hi')] and service.store.history('chat') == []
