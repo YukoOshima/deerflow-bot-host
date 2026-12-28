@@ -87,6 +87,9 @@ bot receipt heron 3
 bot cron heron morning '0 9 * * 1-5' recall  # weekdays at 09:00 UTC; quote the expression
 bot crons heron           # every rule with its next time
 bot cancel-cron heron morning
+bot wait heron deploy RULE 'Continue the release'  # once, at the next event of this webhook rule or after 7 days
+bot waits heron           # every pending wait with its deadline
+bot cancel-wait heron deploy
 bot delete heron          # irreversible; repeat until status no longer lists it
 ```
 
@@ -123,6 +126,33 @@ Each field takes `*`, a number, a range `a-b`, a step `*/n` or `a-b/n`, or a com
 - **Restart.** One transaction queues the message and sets the next time, so a restart neither repeats nor loses it.
 - **Cancel and delete.** Cancelling keeps a message that is already queued. `delete` removes the rules in the transaction that fences the Bot, and a Bot registered again under the same name starts without any.
 - **Clock.** Times follow the clock of the host. If it jumps ahead and is then set back, a rule waits for the time that it computed; cancel it and add it again.
+
+### One-shot waits
+
+`bot wait <bot> <name> <rule> <text> [<seconds>]` queues the text once: with the next new event of a [signed webhook](WEBHOOK.md) rule, or at the deadline if none came. Without `<seconds>` the wait is open-ended and its deadline is 7 days from now, so a wait whose event never comes still wakes the Bot once. The longest deadline is 366 days. For a plain reminder without an event, use `bot alarm`.
+
+The message has source `wait`. Its first line is JSON and says which of the two happened, and your text follows:
+
+```text
+{"wait": "deploy", "match_confirmed": true, "event_seq": 5}
+Continue the release
+```
+
+```text
+{"wait": "deploy", "match_confirmed": false}
+Continue the release
+```
+
+`event_seq` is the sequence number of the event. The model sees this text after the prefix `IM: `, like Cron and webhook messages. The event stays a message of its own, directly before those of its waits, so the Bot answers it first and the wait in a second turn.
+
+- **Match.** The first event that the Host newly accepts for the rule ends every wait for it, in order of their names. The Host does not look into the text or ID of the event. Use a separate webhook rule for each thing to wait for. A refused event, a repeat of an earlier one and messages from Web or IM end nothing. An event that arrived before the wait does not count, so add the wait first.
+- **Once.** One transaction accepts the event, queues the message of the wait and removes the wait. The deadline does the same without an event. Neither a repeated request, a restart nor both at the same moment gives a second message. An event after the deadline does not match, even if the Host has not yet sent the message of the deadline.
+- **Names.** A name has the form of a Bot ID. Repeating the same command while the wait is pending changes nothing and keeps the first deadline; other values are refused. After the wait has sent its message, the name is refused for good, so a late repeat cannot start a second wait. A Bot has at most 32 pending waits.
+- **Cancel and delete.** `cancel-wait` ends a pending wait without a message and frees its name. A message that is already queued stays. `delete` removes the waits in the transaction that fences the Bot. A wait is tied to the registration that its webhook rule pins, so a Bot registered again under the same name gets none and needs a new rule.
+- **Webhook rule.** The rule must belong to this Bot. After `webhook unbind` its events are refused, so the wait ends at its deadline.
+- **Downtime and owner.** A deadline that passes while the Host is down is handled at the next start. As with every message, an owner who is not verified holds the queue. A webhook event is not accepted during that time, so it ends no wait.
+
+**Scope.** This is an operator rule of the Edge, for the one-shot Wait clause of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332). It lives in `control.db` and needs no running unit. Only the operator CLI can add, list or cancel one; the desk, the IM bridge and the webhook sender cannot. The Bot cannot create a wait in its own turn, suspend a Run or resume one: the message starts a new turn in the same thread. Waits as runtime Items need support inside DeerFlow and are not part of this.
 
 ## Local Bot desk
 
@@ -194,6 +224,8 @@ For a blocked turn inspect `bot status` and `bot receipt <bot> <seq>`. Only `edi
 
 Messages from Telegram and Feishu private chats arrive through the separate bridge in [IM.md](IM.md) and join the same order. Their place is set when the Host accepts them, not when the bridge stores them in its own ledger. A Web message that the Host accepts while an earlier IM message still waits in the bridge therefore runs first.
 
+[Signed webhooks](WEBHOOK.md) let a trusted local sender queue an event in that same order. The adapter is off by default, listens only on loopback and returns HTTP 202 only after the Host commits the message. Retry with the same rule, event ID and text if the answer is lost.
+
 `web.py` needs Chromium and Playwright from `setup-browser.sh`. Alternatively set `DEERFLOW_FRONTEND` to an existing DeerFlow frontend directory with Playwright and its Chromium installed. The drill serves a temporary loopback page for one route. Chromium queues a beacon and immediately closes the tab. The drill checks both messages are durable before it restarts the host, retries the Web event and checks dispatch order against the previous acknowledgement. The local HTTP fixture is only active during the drill.
 
 ## External writes
@@ -236,7 +268,7 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 
 | Files | Responsibility |
 | --- | --- |
-| `control.py` | One controller owns `control.db` via advisory lock, one serialized SQLite connection, WAL + FULL checked on open. Catalog, unique route, earliest pending alarm per Bot, ingress and reply stub. |
+| `control.py` | One controller owns `control.db` via advisory lock, one serialized SQLite connection, WAL + FULL checked on open. Catalog, unique route, earliest pending alarm per Bot, [one-shot waits](#one-shot-waits), ingress and reply stub. |
 | `cron.py` | Parser and next match of the [recurring messages](#recurring-messages). The pending occurrence of a rule is a row in the alarm table. |
 | `host.py`, `consumer.py` | CLI over private Unix socket, alarm tick, one serial pump per Bot, one subprocess per delivery attempt. The consumer gets session data on stdin, not argv. No direct unit DB access. |
 | `cloud.py`, `object_store.py` | Optional Kubernetes runtime and verified S3 prefix cleanup. See [cloud setup](#kubernetes-sandbox). |
@@ -274,7 +306,7 @@ Limits: a grant covers every write to its target, so there is no per-write appro
 .state*/units/<bot>/home/                  DEER_FLOW_HOME including DeerMem and workspace
 ```
 
-The host returns ingress ACK only **after** `BEGIN IMMEDIATE` commits the new tail and envelope together. `(bot, source, event_id)` deduplicates upstream retries. Expired alarms enter through the same helper in the transaction deleting the due pointer; for a cron, that transaction moves the pointer to the next match instead. An alarm is scheduled work, not a turn until it fires. Each tick gives every registration one worker. A delete can end on the thread of its worker during a tick, so the host reads the registration ID before and after it builds a worker and drops one whose registration has ended. The next tick starts the worker of a replacement, once the earlier worker has ended. Admission uses `require_agent_runs(request).for_plugin('bot-unit')`, stable thread `bot-<bot>`, and key `<bot>/<seq>/<attempt>` starting at 1. Upgraded rows use attempt 0 for the legacy `<bot>/<seq>` key, even if import never committed; it counts as the first attempt. The host registers the first account of a unit, which is its administrator, and registration is off. No auth-disabled mode. Units from before 2026-12-24 have an open administrator claim: delete and register those Bots again. Readiness is polled, not guessed from a fixed delay.
+The host returns ingress ACK only **after** `BEGIN IMMEDIATE` commits the new tail and envelope together. `(bot, source, event_id)` deduplicates upstream retries. Expired alarms enter through the same helper in the transaction deleting the due pointer; for a cron, that transaction moves the pointer to the next match instead. The deadline of a [one-shot wait](#one-shot-waits) is an alarm too, and a matching webhook event deletes it in the transaction that accepts the event. An alarm is scheduled work, not a turn until it fires. Each tick gives every registration one worker. A delete can end on the thread of its worker during a tick, so the host reads the registration ID before and after it builds a worker and drops one whose registration has ended. The next tick starts the worker of a replacement, once the earlier worker has ended. Admission uses `require_agent_runs(request).for_plugin('bot-unit')`, stable thread `bot-<bot>`, and key `<bot>/<seq>/<attempt>` starting at 1. Upgraded rows use attempt 0 for the legacy `<bot>/<seq>` key, even if import never committed; it counts as the first attempt. The host registers the first account of a unit, which is its administrator, and registration is off. No auth-disabled mode. Units from before 2026-12-24 have an open administrator claim: delete and register those Bots again. Readiness is polled, not guessed from a fixed delay.
 
 The unit config sets `database.sqlite_synchronous: full`. The pinned Gateway enforces it at connection open. Before dispatch on every boot the host requires a `wal/full` report for application, synchronous agent, checkpointer and Store writers, including every additional reported connection. An absent, malformed, late or weaker report blocks delivery. Inspect `status` → `sqlite` while running. This checks the configuration of cooperating units, not hostile code. The check covers `deerflow.db`, not separate search caches, DeerMem files or the workspace.
 

@@ -15,6 +15,9 @@ from runtime import exclusive
 
 MAX_ATTEMPTS = 3
 MAX_CRONS = 32
+MAX_WAITS = 32
+OPEN_WAIT_SECONDS = 7 * 86400
+MAX_WAIT_SECONDS = 366 * 86400
 TOOLS = ('read_file', 'write_file', 'memory_add', 'memory_search', 'external_write', 'bash')
 RESTORES = '''CREATE TABLE IF NOT EXISTS restores(
     bot TEXT PRIMARY KEY, operation TEXT NOT NULL UNIQUE, unit TEXT NOT NULL UNIQUE, epoch INTEGER NOT NULL,
@@ -79,6 +82,10 @@ class StaleProfile(ValueError):
     pass
 
 
+class EventConflict(ValueError):
+    """An event ID came back with another text. The stored message stays as it is."""
+
+
 @dataclass(frozen=True)
 class Delivery:
     status: Literal['accepted', 'rejected_before_send', 'unknown']
@@ -132,6 +139,9 @@ class Control:
             CREATE INDEX IF NOT EXISTS by_due ON alarms(due);
             CREATE TABLE IF NOT EXISTS crons(
                 bot TEXT, name TEXT, expression TEXT NOT NULL, rule TEXT NOT NULL UNIQUE, PRIMARY KEY(bot, name));
+            CREATE TABLE IF NOT EXISTS waits(
+                bot TEXT, name TEXT, hook TEXT NOT NULL, seconds INTEGER NOT NULL, rule TEXT NOT NULL UNIQUE,
+                PRIMARY KEY(bot, name));
             CREATE TABLE IF NOT EXISTS grants(
                 bot TEXT, name TEXT, url TEXT NOT NULL, token_file TEXT, PRIMARY KEY(bot, name));
             CREATE TABLE IF NOT EXISTS intents(
@@ -444,6 +454,7 @@ class Control:
                 raise ValueError('unknown bot')
             db.execute('DELETE FROM alarms WHERE bot=?', (bot,))
             db.execute('DELETE FROM crons WHERE bot=?', (bot,))
+            db.execute('DELETE FROM waits WHERE bot=?', (bot,))
             db.execute('DELETE FROM grants WHERE bot=?', (bot,))
             db.execute('DELETE FROM profiles WHERE bot=?', (bot,))
             db.execute('DELETE FROM personas WHERE bot=?', (bot,))
@@ -460,7 +471,7 @@ class Control:
             if not db.execute('SELECT 1 FROM bots WHERE bot=? AND deleting', (bot,)).fetchone():
                 raise ValueError('not deleting')
             self._refuse_restoration(db, bot)
-            for table in ('mail', 'orphans', 'alarms', 'crons', 'intents', 'grants', 'generations'):
+            for table in ('mail', 'orphans', 'alarms', 'crons', 'waits', 'intents', 'grants', 'generations'):
                 db.execute(f'DELETE FROM {table} WHERE bot=?', (bot,))
         with self.lock:
             if not self._truncate_wal():
@@ -571,7 +582,7 @@ class Control:
                               (bot, source, event_id)).fetchone()
         if existing:
             if existing['text'] != text:
-                raise ValueError('event id reused with different content')
+                raise EventConflict('event id reused with different content')
             return existing['seq']
         seq = db.execute('UPDATE bots SET tail=tail+1 WHERE bot=? RETURNING tail', (bot,)).fetchone()[0]
         db.execute('INSERT INTO mail(bot,seq,source,event_id,text,attempt) VALUES(?,?,?,?,?,1)',
@@ -579,18 +590,21 @@ class Control:
         return seq
 
     def accept(self, route, event_id, text, *, source='im', target=None, expected_bot=None, registration_id=None):
-        if source not in ('im', 'web'):
+        """Queue an event once. A new webhook event ends the waits for its rule in the same transaction; a repeat ends none."""
+        if source not in ('im', 'web', 'webhook'):
             raise ValueError('unknown ingress source')
         with self.transaction() as db:
             if registration_id is not None:
                 self._bound(db, expected_bot, route, registration_id)
-            row = db.execute('''SELECT bot,coalesce(display_name,'') AS display_name FROM bots
+            row = db.execute('''SELECT bot,tail,coalesce(display_name,'') AS display_name FROM bots
                                 LEFT JOIN profiles USING(bot) WHERE route=? AND NOT deleting''', (route,)).fetchone()
             if (not row or (expected_bot is not None and row['bot'] != expected_bot)
                     or (target is not None and (row['bot'], row['display_name']) != target)):
                 raise ValueError('unknown route')
             bot = row['bot']
             seq = self._accept(db, bot, source, event_id, text)
+            if source == 'webhook' and seq > row['tail']:
+                self._match_waits(db, bot, event_id.partition(':')[0], seq)
         return {'bot': bot, 'seq': seq}
 
     def schedule(self, bot, event_id, due, text):
@@ -653,6 +667,82 @@ class Control:
             db.execute('DELETE FROM alarms WHERE bot=? AND event_id=?', (bot, row['rule']))
             db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
 
+    @staticmethod
+    def _waits(db, bot):
+        return db.execute('''SELECT name,hook,seconds,rule,text,due FROM waits JOIN alarms
+                             ON alarms.bot=waits.bot AND alarms.event_id=waits.rule
+                             WHERE waits.bot=? ORDER BY name''', (bot,)).fetchall()
+
+    @staticmethod
+    def _describe_wait(row):
+        return {'name': row['name'], 'webhook': row['hook'], 'text': row['text'],
+                'deadline': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(row['due']))}
+
+    @staticmethod
+    def _drop_wait(db, bot, rule):
+        db.execute('DELETE FROM waits WHERE bot=? AND rule=?', (bot, rule))
+        db.execute('DELETE FROM alarms WHERE bot=? AND event_id=?', (bot, rule))
+        db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
+
+    def _end_wait(self, db, bot, name, rule, text, event_seq=None):
+        """Queue the only message that a wait ever sends, and remove the wait. The caller holds the transaction."""
+        outcome = {'wait': name, 'match_confirmed': event_seq is not None}
+        if event_seq is not None:
+            outcome['event_seq'] = event_seq
+        self._accept(db, bot, 'wait', name, json.dumps(outcome) + '\n' + text)
+        self._drop_wait(db, bot, rule)
+
+    def _match_waits(self, db, bot, hook, event_seq):
+        """End the waits for this webhook rule. One whose deadline has passed is left to `fire_due`."""
+        now = time.time()
+        for wait in self._waits(db, bot):
+            if wait['hook'] == hook and wait['due'] > now:
+                self._end_wait(db, bot, wait['name'], wait['rule'], wait['text'], event_seq)
+
+    def add_wait(self, bot, name, hook, text, seconds=OPEN_WAIT_SECONDS, *, route, registration_id):
+        """Send the text once: with the first new event of a webhook rule, or at the deadline without one.
+
+        The deadline is a row in `alarms` under a random rule ID, like the next occurrence of a cron. The message has
+        the name as its event ID, so a name that sent its message is never used again. Repeating the same command
+        before that changes nothing and keeps the first deadline.
+        """
+        if not isinstance(name, str) or not re.fullmatch('[a-z][a-z0-9-]{0,39}', name):
+            raise ValueError('bad wait name')
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError('bad wait text')
+        if not isinstance(hook, str) or not re.fullmatch('[0-9a-f]{32}', hook):
+            raise ValueError('bad webhook rule')
+        if type(seconds) is not int or not 0 < seconds <= MAX_WAIT_SECONDS:
+            raise ValueError(f'a wait takes 1 to {MAX_WAIT_SECONDS} seconds')
+        with self.transaction() as db:
+            self._bound(db, bot, route, registration_id)
+            rows = {row['name']: row for row in self._waits(db, bot)}
+            if known := rows.get(name):
+                if (known['hook'], known['text'], known['seconds']) != (hook, text, seconds):
+                    raise ValueError('wait name in use: cancel it first')
+                return self._describe_wait(known)
+            if ended := db.execute("SELECT seq FROM mail WHERE bot=? AND source='wait' AND event_id=?", (bot, name)).fetchone():
+                raise ValueError(f'the wait already ended with message {ended["seq"]}: use a new name')
+            if len(rows) >= MAX_WAITS:
+                raise ValueError(f'a Bot has at most {MAX_WAITS} waits')
+            rule = secrets.token_hex(16)
+            db.execute('INSERT INTO waits VALUES(?,?,?,?,?)', (bot, name, hook, seconds, rule))
+            db.execute('INSERT INTO alarms VALUES(?,?,?,?)', (bot, rule, time.time() + seconds, text))
+            db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
+            return self._describe_wait(next(row for row in self._waits(db, bot) if row['name'] == name))
+
+    def waits(self, bot):
+        with self.lock:
+            return [self._describe_wait(row) for row in self._waits(self.db, bot)]
+
+    def cancel_wait(self, bot, name):
+        """End a wait without a message. If its message is already in the queue, there is no wait to cancel."""
+        with self.transaction() as db:
+            row = db.execute('SELECT rule FROM waits WHERE bot=? AND name=?', (bot, name)).fetchone()
+            if not row:
+                raise ValueError('unknown wait')
+            self._drop_wait(db, bot, row['rule'])
+
     def fire_due(self):
         """Queue everything that is due, and move each cron to its next match after now, in one transaction.
 
@@ -660,11 +750,15 @@ class Control:
         """
         now = time.time()
         with self.transaction() as db:
-            alarms = db.execute('''SELECT alarms.*,expression FROM alarms LEFT JOIN crons
-                                   ON crons.bot=alarms.bot AND crons.rule=alarms.event_id
-                                   WHERE due<=? ORDER BY due,crons.name,event_id''', (now,)).fetchall()
+            alarms = db.execute('''SELECT alarms.*,expression,waits.name AS wait FROM alarms
+                                   LEFT JOIN crons ON crons.bot=alarms.bot AND crons.rule=alarms.event_id
+                                   LEFT JOIN waits ON waits.bot=alarms.bot AND waits.rule=alarms.event_id
+                                   WHERE due<=? ORDER BY due,crons.name,waits.name,alarms.event_id''', (now,)).fetchall()
             for alarm in alarms:
                 bot, event_id = alarm['bot'], alarm['event_id']
+                if alarm['wait'] is not None:
+                    self._end_wait(db, bot, alarm['wait'], event_id, alarm['text'])
+                    continue
                 if alarm['expression'] is None:
                     self._accept(db, bot, 'alarm', event_id, alarm['text'])
                     db.execute('DELETE FROM alarms WHERE bot=? AND event_id=?', (bot, event_id))
