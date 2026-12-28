@@ -53,6 +53,15 @@ while (state / 'linger').exists():
 '''
 STUB_WAIT = 'import time\ntime.sleep(600)\n'
 STUB_ECHO = 'import json, sys\nprint(json.dumps(sys.argv[1:]))\n'
+STUB_WEBHOOK = '''
+import json, os, socket, sys
+from pathlib import Path
+state = Path(sys.argv[sys.argv.index('--root') + 1])
+(state / 'webhook.json').write_text(json.dumps({'environment': dict(os.environ), 'arguments': sys.argv[1:]}))
+with socket.create_server(('127.0.0.1', int(sys.argv[-1]))) as listener:
+    while True:
+        listener.accept()[0].close()
+'''
 LOCK = '[[package]]\nname = "lark-oapi"\nversion = "{}"\n'
 SDK = dict(re.findall('(.+)==(.+)', (SOURCE / 'requirements-im.txt').read_text()))['lark-oapi']
 
@@ -121,9 +130,9 @@ def test_release_has_the_runtime_and_nothing_else(repository, tmp_path):
 def test_release_has_every_optional_part_and_guide(repository, tmp_path):
     found = members(release.build(repository, tmp_path)['archive']).keys()
     assert {'owner.py', 'cloud.py', 'cloud_journal.py', 'cloud_recovery.py', 'cloud_acceptance.py', 'object_store.py',
-            'cloud_snapshot.py', 'cloud_restore.py', 'cloud_replace.py', 'unit_maintenance.py', 'unit_snapshot.py', 'unit_recovery.py', 'im_bridge.py', 'im_core.py', 'im_feishu.py', 'im_telegram.py', 'requirements-im.txt'} <= found
+            'cloud_snapshot.py', 'cloud_restore.py', 'cloud_replace.py', 'unit_maintenance.py', 'unit_snapshot.py', 'unit_recovery.py', 'im_bridge.py', 'im_core.py', 'im_feishu.py', 'im_telegram.py', 'requirements-im.txt', 'webhook.py'} <= found
     guides = {name for name in found if name.endswith('.md')}
-    assert {'README.md', 'DEPLOY.md', 'OWNER.md', 'IM.md', 'CLOUD.md'} <= guides
+    assert {'README.md', 'DEPLOY.md', 'OWNER.md', 'IM.md', 'WEBHOOK.md', 'CLOUD.md'} <= guides
     for guide in guides - {'RESULTS.md'}:
         links = re.findall(r'\]\((?!https?:|#)([^)#]+)', (repository / guide).read_text())
         assert set(links) <= found, guide
@@ -361,7 +370,9 @@ def test_new_instance_is_private_and_defaults_to_containers(short):
 
 @pytest.mark.parametrize(('settings', 'message'), [
     ({'edge': 'backend = "podman"'}, 'backend'), ({'edge': 'idle_seconds = "5"'}, 'types'), ({'edge': 'typo = 1'}, 'names'),
-    ({'desk': 'port = 0'}, 'port'), ({'edge': 'owner_gateway = "https://a"', 'desk': 'enabled = true'}, 'workspace_origin'), ({'im': 'config = "../im.json"'}, 'file name'),
+    ({'desk': 'port = 0'}, 'port'), ({'webhook': 'port = 65536'}, 'port'), ({'webhook': 'host = "0.0.0.0"'}, 'names'),
+    ({'desk': 'enabled = true', 'webhook': 'enabled = true\nport = 8787'}, 'different ports'),
+    ({'edge': 'owner_gateway = "https://a"', 'desk': 'enabled = true'}, 'workspace_origin'), ({'im': 'config = "../im.json"'}, 'file name'),
     ({'environment': 'PYTHONPATH = "/tmp"'}, 'allowed'), ({'environment': 'DYLD_INSERT_LIBRARIES = "x"'}, 'allowed'),
     ({'environment': 'BOT_MODEL_API_KEY = "x"'}, 'secret_files'), ({'environment': 'BOT_NUMBER = 1'}, 'types'),
 ])
@@ -497,6 +508,29 @@ def test_lifecycle_and_sealed_environment(stub):
     control(tree, root, 'stop')
     assert 'not running' in control(tree, root, 'call', 'host', 'status', check=False).stderr
     assert report(tree, root, 3)['edge']['pid'] is None and (root / 'state/stops').read_text() == '1'
+
+
+def test_the_webhook_adapter_is_off_until_it_is_enabled(stub):
+    tree, root = stub
+    (tree / 'webhook.py').write_text(STUB_WEBHOOK)
+    configure(root, edge='owner_gateway = "https://deerflow.example"', secret_files='BOT_MODEL_API_KEY = "secrets/model"')
+    (root / 'secrets/model').write_text('provider-key')
+    (root / 'secrets/model').chmod(0o600)
+    control(tree, root, 'start')
+    assert report(tree, root)['webhook'] == {'state': 'disabled'}
+    control(tree, root, 'stop')
+    with socket.create_server(('127.0.0.1', 0)) as probe:
+        port = probe.getsockname()[1]
+    configure(root, webhook=f'enabled = true\nport = {port}')
+    control(tree, root, 'start')
+    assert report(tree, root)['webhook']['state'] == 'running'
+    seen = json.loads((root / 'state/webhook.json').read_text())
+    assert seen['arguments'] == ['--root', str(root / 'state'), 'serve', '--port', str(port)]
+    assert 'provider-key' not in seen['environment'].values()
+    control(tree, root, 'stop')
+    assert report(tree, root, 3)['webhook']['state'] == 'stopped'
+    (tree / 'webhook.py').write_text(STUB_ECHO)
+    assert json.loads(control(tree, root, 'call', 'webhook', 'list').stdout) == ['--root', str(root / 'state'), 'list']
 
 
 def test_recovery_inherits_owner_mode(stub):
