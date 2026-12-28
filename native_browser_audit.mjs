@@ -4,7 +4,7 @@
  * `scopes` maps a scope name to the identifiers and texts that only this scope may carry: Classic Threads, Run ids and
  * messages, or the Bot id, route, Run ids and messages of one Bot. `bots` names the scopes that are Bots.
  */
-const DESK_SCOPED = ['/history', '/send', '/stream', '/update', '/delete', '/retry', '/handoff'];
+const DESK_SCOPED = ['/history', '/send', '/stream', '/update', '/delete', '/retry', '/handoff', '/items', '/item'];
 const SHELL_FEED = '/api/thread-activity';
 const DESK_SHARED = ['/bots', '/options', '/create'];
 const CREDENTIALS = ['cookie', 'authorization', 'x-csrf-token', 'x-api-key'];
@@ -19,7 +19,7 @@ export function auditRequests(requests, {scopes, bots, origin, desk}) {
     if (request.unsent) continue;
     const url = new URL(request.url);
     const flag = rule => found.push({rule, view: request.view, method: request.method, url: request.url, body: request.body,
-      since_switch: request.since_switch});
+      since_switch: request.since_switch, step: request.step});
     const owners = ownersOf(decodeURIComponent(request.url) + ' ' + (request.body ?? ''), scopes);
     if (url.origin === origin) {
       if (!url.pathname.startsWith('/api/')) continue;
@@ -78,7 +78,29 @@ export function auditScreens(screens, {scopes}) {
     .map(screen => ({rule: 'foreign-text-on-screen', ...screen}));
 }
 
+/**
+ * Compare the Item requests of the page with the clicks of the drill, in order. An Item request can wake a Bot, so one
+ * that nobody asked for is a violation. Both lists hold {view, action}, where `action` is items, create or move.
+ */
+export function compareItemCalls(calls, clicks) {
+  const found = [];
+  const open = [...clicks];
+  for (const {view, action} of calls) {
+    if (open[0]?.view === view && open[0].action === action) open.shift();
+    else found.push({rule: 'item-call-without-click', view, action});
+  }
+  return [...found, ...open.map(({view, action}) => ({rule: 'click-without-item-call', view, action}))];
+}
+
+export function auditItems(requests, clicks, {desk}) {
+  const calls = requests
+    .filter(({view, unsent, url}) => view !== undefined && !unsent && [desk + '/items', desk + '/item'].includes(url))
+    .map(({view, url, body}) => ({view, action: url === desk + '/items' ? 'items' : JSON.parse(body).action}));
+  return compareItemCalls(calls, clicks);
+}
+
 export function audit(recording, context) {
   return [...auditRequests(recording.requests, context), ...auditCache(recording.cache, context),
-    ...auditStorage(recording.storage, context), ...auditScreens(recording.screens, context)];
+    ...auditStorage(recording.storage, context), ...auditScreens(recording.screens, context),
+    ...auditItems(recording.requests, recording.clicks ?? [], context)];
 }

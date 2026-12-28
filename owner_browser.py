@@ -24,7 +24,7 @@ import native_browser as drill
 EVIDENCE = HERE / 'evidence/owner_browser.json'
 MARKER = 'owner-browser-build.json'
 OWN = ('owner_browser.py', 'owner_browser.mjs', 'owner_browser_audit.mjs', 'owner_browser_observe.mjs', 'owner_browser_launch.py')
-REUSED = ('native_browser.py', 'native_browser_host.py', 'native_browser_model.py')
+REUSED = ('native_browser.py', 'native_browser_audit.mjs', 'native_browser_host.py', 'native_browser_items.mjs', 'native_browser_model.py')
 FRONTEND = ('frontend', 'backend', 'examples', 'contracts')
 PRIVATE = re.compile(r'(^|/)(\.env[^/]*|config\.yaml|extensions_config\.json|credentials[^/]*|[^/]*\.(pem|key|token|db|sqlite3?|log))$')
 TIME_LIMIT = 1200
@@ -299,6 +299,10 @@ def stored(services, report):
             problems.append(f'a message of {who} has no reply of its own')
         if any(item['attempts'] != (2 if item['text'] in ('hold-alder-live', 'hold-alder-token') else 1) for item in facts['bots'][who]):
             problems.append(f'the attempts of {who} differ from one per interruption')
+        items = drill.unit_items(services.state / f'units/{bot}/db/deerflow.db')
+        facts['bots'][who] = {'mail': facts['bots'][who], 'items': [dict(zip(('title', 'state', 'prompt', 'revision'), item[1:], strict=True)) for item in items]}
+        if items != report['bots'][who]['items']:
+            problems.append(f'the Items of {who} are not what {who} saved')
         others = [other for other in owners if other != bot]
         if any(other in (services.state / f'units/{bot}.log').read_text(errors='replace') for other in others):
             problems.append(f'the unit of {who} served another Bot')
