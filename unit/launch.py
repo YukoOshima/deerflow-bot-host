@@ -1,6 +1,7 @@
 import fcntl
 import os
 import secrets
+import socket
 import sys
 from pathlib import Path
 
@@ -20,8 +21,11 @@ def main():
         )
         lock_fd = lock.fileno()
         os.set_inheritable(lock_fd, True)
+        host = sys.argv[1]
+        if host == 'container':  # the published interface, never a cell network joined later
+            host = socket.gethostbyname(socket.gethostname())
         os.execv(sys.executable, [sys.executable, '-m', 'uvicorn', 'app.gateway.app:app',
-                                  '--workers', '1', '--host', sys.argv[1], '--port', sys.argv[2]])
+                                  '--workers', '1', '--host', host, '--port', sys.argv[2]])
 
 
 if __name__ == '__main__':

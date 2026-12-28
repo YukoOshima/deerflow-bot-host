@@ -15,9 +15,9 @@ from pathlib import Path
 import httpx
 
 from control import Control
-from runtime import ROOT, DockerRuntime, ProcessRuntime
+from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
 
-BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime}
+BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime}
 
 
 class Pump(threading.Thread):
@@ -26,7 +26,7 @@ class Pump(threading.Thread):
         self.store, self.bot, self.runtime, self.idle = store, bot, runtime, idle
         self.shutdown = threading.Event()
         self.phase = 'stopped'
-        self.error = None
+        self.error = self.drained = None
 
     def after_create(self, child, event, run_id):
         pass
@@ -102,6 +102,10 @@ class Pump(threading.Thread):
                 self.phase = 'idle'
             elif self.phase == 'idle' and time.monotonic()-last >= self.idle:
                 self.phase = 'draining'
+                # A gate that closed cannot reopen, so any outcome ends in a stop. Mail stays in control.db.
+                self.drained = self.runtime.drain()
+                if self.drained not in (None, 'drained'):
+                    print(f'{self.bot}: drain ended with {self.drained}; relying on the graceful stop', flush=True)
                 self.before_stop()
                 self.runtime.pause()
                 self.phase = 'stopped'
@@ -149,7 +153,8 @@ class Host:
             case 'receipt', (bot, seq):
                 return self.store.receipt(bot, int(seq))
             case 'status', ():
-                return [dict(row, phase=self.pumps[row['bot']].phase, error=self.pumps[row['bot']].error)
+                return [dict(row, phase=self.pumps[row['bot']].phase, error=self.pumps[row['bot']].error,
+                             drained=self.pumps[row['bot']].drained)
                         for row in self.store.catalog()]
             case _:
                 raise ValueError('expected register, send, alarm, receipt or status; see README')
