@@ -72,7 +72,7 @@ def test_native_bash_runs_outside_the_unit_and_survives_a_stop(unit):
     assert note.read_text() == 'cedar\n'
 
     (note.parent / 'probe.py').write_text(PROBE)
-    address = json.loads(docker('inspect', unit.name))[0]['NetworkSettings']['Networks']['bridge']['IPAddress']
+    address = json.loads(docker('inspect', unit.name))[0]['NetworkSettings']['Networks'][unit.network]['IPAddress']
     # The host's brokers listen where the unit reaches them, and a cell must not.
     host = docker('exec', unit.name, 'python', '-c', "import socket; print(socket.gethostbyname('host.docker.internal'))")
     broker = f'{host} {unit.broker.server.server_port}'
@@ -100,7 +100,7 @@ def test_broker_scopes_every_call_to_one_unit(unit):
     boot(unit)
     broker = unit.broker
     port = broker.server.server_port
-    key = next(known for known, root in broker.units.items() if root == unit.root)
+    key = next(known for known, entry in broker.units.items() if entry.root == unit.root)
     api = httpx.Client(base_url=f'http://127.0.0.1:{port}', headers={'X-API-Key': key}, trust_env=False)
     assert httpx.get(f'http://127.0.0.1:{port}/api/sandboxes', trust_env=False).status_code == 401
     owner = checked(unit.client.get('/api/v1/auth/me'))['id']
@@ -136,6 +136,35 @@ def test_broker_scopes_every_call_to_one_unit(unit):
     broker.revoke(unit.root)
     assert unit.status() == 'running' and cells(unit.root) == []
     assert api.post('/api/sandboxes', json=request).status_code == 401
+
+
+def test_another_unit_cannot_use_this_gateway(unit):
+    """A second container stands in for a compromised unit: own network, same image, same host address."""
+    boot(unit)
+    address = json.loads(docker('inspect', unit.name))[0]['NetworkSettings']['Networks'][unit.network]['IPAddress']
+    port = unit.url.rpartition(':')[2]
+    account = {'email': 'other@example.com', 'password': 'Another-unit-1!'}
+    code = f"""
+import httpx
+def ask(base, path):
+    try:
+        return httpx.post(base + path, json={account!r}, timeout=3, trust_env=False).status_code
+    except httpx.TransportError as error:
+        return type(error).__name__
+direct, published = 'http://{address}:8001', 'http://host.docker.internal:{port}'
+print(ask(direct, '/api/v1/auth/register'), ask(published, '/api/v1/auth/register'), ask(published, '/api/v1/auth/initialize'))
+"""
+    other = CellRuntime(unit.root.parent / 'crane')
+    docker('network', 'create', '--label', other.label, other.network)
+    try:
+        image = json.loads(docker('inspect', unit.name))[0]['Config']['Image']
+        seen = docker('run', '--rm', '--network', other.network, '--entrypoint', '/srv/backend/.venv/bin/python', image, '-c', code)
+    finally:
+        other._evict()
+    direct, register, claim = seen.split()
+    assert direct in ('ConnectTimeout', 'ConnectError')  # no route between unit networks
+    # Docker Desktop still maps the host's loopback ports, so the Gateway itself must refuse.
+    assert (register, claim) == ('403', '409')
 
 
 def test_thread_mounts_reject_symlinks(tmp_path):

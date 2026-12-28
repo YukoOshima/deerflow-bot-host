@@ -14,6 +14,8 @@ from pathlib import Path
 
 import httpx
 
+import cells
+import model_proxy
 from control import Control
 from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
 
@@ -27,6 +29,17 @@ class Pump(threading.Thread):
         self.shutdown = threading.Event()
         self.phase = 'stopped'
         self.error = self.drained = None
+
+    def abort(self):
+        """End the unit and its turn now. Docker calls can hang, so they stay off the caller's thread."""
+        self.shutdown.set()
+        threading.Thread(target=self._kill, name=self.bot + '-kill', daemon=True).start()
+
+    def _kill(self):
+        try:
+            self.runtime.kill()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            print(f'{self.bot}: kill failed, the pump still stops the unit: {error}', flush=True)
 
     def after_create(self, child, event, run_id):
         pass
@@ -79,7 +92,7 @@ class Pump(threading.Thread):
         finally:
             try:
                 self.runtime.pause()
-            except (OSError, subprocess.SubprocessError) as error:
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 self.error = f'stop not confirmed: {error}'
             self.phase = 'blocked' if self.error else 'stopped'
             if self.store.deleting(self.bot):
@@ -137,6 +150,10 @@ class Pump(threading.Thread):
 class Host:
     def __init__(self, root, backend='process', idle=10, pump=Pump):
         self.root, self.backend, self.idle, self.pump = root, BACKENDS[backend], idle, pump
+        # Before the first pump: all units share these, and bad settings must stop the host.
+        model_proxy.shared()
+        if issubclass(self.backend, CellRuntime):
+            cells.shared()
         self.store = Control(root)
         self.pumps = {}
         self.tick()
@@ -145,7 +162,9 @@ class Host:
         catalog = self.store.catalog()
         if any(row['alarm'] is not None and row['alarm'] <= time.time() for row in catalog):
             self.store.fire_due()
-        self.pumps = {bot: worker for bot, worker in self.pumps.items() if worker.phase != 'deleted'}
+        known = {row['bot'] for row in catalog}
+        self.pumps = {bot: worker for bot, worker in self.pumps.items()
+                      if worker.phase != 'deleted' and (bot in known or worker.is_alive())}
         for row in catalog:
             bot = row['bot']
             if bot not in self.pumps:
@@ -175,9 +194,10 @@ class Host:
             case 'delete', (bot,):
                 self.store.begin_delete(bot)
                 worker = self.pumps.get(bot)
+                if worker and worker.phase == 'blocked':
+                    worker.join(1)  # its thread is about to end, and only a new worker retries
                 if worker and worker.is_alive():
-                    worker.shutdown.set()
-                    worker.runtime.kill()
+                    worker.abort()
                 elif worker:  # blocked earlier: a new worker resumes the delete
                     del self.pumps[bot]
                     self.tick()
@@ -196,7 +216,7 @@ class Handler(socketserver.StreamRequestHandler):
         self.request.settimeout(3)
         try:
             result = self.server.host.execute(*json.loads(self.rfile.readline(65536)))
-        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
+        except (OSError, RuntimeError, ValueError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
             result = {'error': str(error)}
         self.wfile.write(json.dumps(result).encode() + b'\n')
 

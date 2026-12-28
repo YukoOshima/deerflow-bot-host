@@ -50,7 +50,7 @@ def exercise(base, backend, case, fixed, drain_first=False):
     cancel_before_flush = overlap and drain_first
     late = case.endswith('2')
     timeout = case.endswith('3')
-    log = root / 'gateway.log'
+    log = root.resolve().with_suffix('.log')
     release = root / 'release'
     extracted = root / 'extracted'
     plugin = shutil.copytree(PLUGIN, base / ('plugin-' + case))
@@ -243,10 +243,10 @@ if __name__ == '__main__':
     parser.add_argument('backend', choices=BACKENDS)
     parser.add_argument('cases', nargs='*')
     parser.add_argument('--fixed', action='store_true', help='P4 only: expect both facts on a patched copy')
-    parser.add_argument('--drain-first', action='store_true', help='process only: expect Run drain before a single memory flush')
+    parser.add_argument('--drain-first', action='store_true', help='expect Run drain before a single memory flush')
     args = parser.parse_args()
-    if args.drain_first and (args.backend != 'process' or args.fixed):
-        parser.error('--drain-first requires process without --fixed')
+    if args.drain_first and args.fixed:
+        parser.error('--drain-first and --fixed describe different orders')
     base = Path(tempfile.mkdtemp(prefix='.state-shutdown-', dir='.'))
     print(args.backend, base)
     if args.fixed:
