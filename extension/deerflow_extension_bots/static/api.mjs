@@ -17,6 +17,9 @@ export function kindOf(status, body) {
   return code === 'conflict' || code === 'invalid' ? 'gone' : 'unavailable';
 }
 
+/** The route's own 503: the desk or the host did nothing. A bare 503, for example of a proxy, says nothing about that. */
+export const didNothing = error => error instanceof Refused && error.detail?.code === 'unavailable';
+
 export function client(context) {
   async function post(operation, body, signal) {
     signal.throwIfAborted();

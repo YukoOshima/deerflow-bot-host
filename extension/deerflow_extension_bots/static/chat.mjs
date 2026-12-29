@@ -1,5 +1,5 @@
 /** The conversation with one Bot. */
-import {framesOf, Refused, turnsOf} from './api.mjs';
+import {didNothing, framesOf, Refused, turnsOf} from './api.mjs';
 import {avatar} from './avatar.mjs';
 import {button, focusOn, icon, iconButton, node, show} from './dom.mjs';
 import {itemsPanel} from './items.mjs';
@@ -32,7 +32,11 @@ function retryQueue({text, signal, ask, lost, refresh}, bot) {
       element.replaceChildren(node('p', {role: 'status'}, text.retryAccepted));
     } catch (error) {
       if (signal.aborted || lost(error)) return;
-      element.replaceChildren(node('p', {role: 'alert', className: 'problem'}, text.retryUnknown));
+      if (didNothing(error)) {
+        sent = false;
+        focusOn(offer());
+        element.insertBefore(node('p', {role: 'alert', className: 'problem'}, text.offline), element.firstChild);
+      } else element.replaceChildren(node('p', {role: 'alert', className: 'problem'}, text.retryUnknown));
     }
     void refresh();
   };
