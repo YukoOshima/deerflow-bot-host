@@ -39,7 +39,9 @@ const nameAborts = () => {
 };
 await context.addInitScript({content: `${job.nameAborts ? `(${nameAborts})();` : ''}
 (${observe})();\n(${watchBots})(${JSON.stringify(HOME)});`});
-context.on('request', request => network.push({url: request.url(), method: request.method(), body: request.postData() ?? undefined, kind: request.resourceType(), seen: Date.now(), step}));
+const ended = new Set();
+context.on('request', request => network.push({request, url: request.url(), method: request.method(), body: request.postData() ?? undefined, kind: request.resourceType(), seen: Date.now(), step}));
+for (const event of ['requestfinished', 'requestfailed']) context.on(event, request => ended.add(request));
 const page = await context.newPage();
 page.on('pageerror', error => pageErrors.push({step, message: error.message.slice(0, 200)}));
 
@@ -244,8 +246,8 @@ async function returned(text) {
 }
 
 /** A classic Run ends while another page is open. The same with a Bot and without one. */
-async function finishWhileAway(crossings, elsewhere) {
-  const name = `classic-away-${elsewhere === 'chats' ? 'page' : 'bot'}-${crossings}`;
+async function finishWhileAway(crossings, elsewhere, turn = 1) {
+  const name = `classic-away-${elsewhere === 'chats' ? 'page' : 'bot'}-${crossings}-${turn}`;
   await load(`${CHATS}/${thread}`);
   await idle();
   await say('hold-' + name);
@@ -258,6 +260,13 @@ async function finishWhileAway(crossings, elsewhere) {
   await finished();
   await open('classic');
   return {crossings, ...await returned('Classic: ' + name)};
+}
+
+/** One visit once, and three visits five times: the reply is then late at random. */
+async function away(elsewhere) {
+  const results = [await finishWhileAway(1, elsewhere)];
+  for (let turn = 1; turn <= 5; turn += 1) results.push(await finishWhileAway(3, elsewhere, turn));
+  return results;
 }
 
 /** Rapid rounds by clicks, then Back and Forward, then the browser's own buttons with a page just opened. */
@@ -341,6 +350,7 @@ async function heldNow() {
   return {classic: states.some(item => item.run_id === phases.heldRuns.classic && item.status === 'running'),
     bots: turns.every((turn, index) => turn.reply === null && turn.run_id && turn.run_id === phases.heldRuns[Object.keys(bots)[index]])};
 }
+const openStreams = () => network.filter(entry => operationOf(entry, job.origin) === 'stream' && !ended.has(entry.request)).length;
 const streams = name => network.filter(entry => operationOf(entry, job.origin) === 'stream' && entry.body.includes(bots[name].bot)).length;
 const joins = () => ({Alder: streams('Alder'), Birch: streams('Birch'), classic: network.filter(entry => entry.method === 'GET' && entry.url.includes(`/runs/${phases.heldRuns.classic}/stream`)).length});
 
@@ -359,12 +369,16 @@ async function rapid() {
     phases.heldRuns[name] = (await historyOf(name)).at(-1).run_id;
   }
   phases.held_before_switching = await heldNow();
+  phases.open_streams = {in_the_chat_of_a_bot: openStreams()};
   const before = joins();
   const documentBefore = await page.evaluate(() => {
     window.nativeBrowser.kept = window.nativeBrowser.client;
     return performance.timeOrigin;
   });
   await switching('rapid', ['Alder', 'Birch']);
+  await open('classic');
+  await sleep(500);
+  phases.open_streams.in_classic = openStreams();
   phases.held_after_switching = await heldNow();
   const after = joins();
   phases.joined_while_switching = Object.fromEntries(Object.keys(after).map(name => [name, after[name] - before[name]]));
@@ -376,10 +390,12 @@ async function rapid() {
   await finished();
   await open('Birch');
   await reply(answerOf('Birch')).first().waitFor();
+  phases.first_shown = {Birch: await reply(answerOf('Birch')).count()};
   writeFileSync(gate('Alder', 'release'), '');
   await until(async () => (await historyOf('Alder')).at(-1).reply !== null, 'the reply of Alder');
   await open('Alder');
   await reply(answerOf('Alder')).first().waitFor();
+  phases.first_shown.Alder = await reply(answerOf('Alder')).count();
   await open('classic');
   phases.same_document = await page.evaluate(() => performance.timeOrigin) === documentBefore;
   phases.same_query_client = await page.evaluate(() => !!window.nativeBrowser.kept && window.nativeBrowser.kept === window.nativeBrowser.client);
@@ -522,16 +538,14 @@ try {
   enter('cost of a page');
   report.page_cost = await pageCost();
   enter('away');
-  phases.return_without_bots = [];
-  for (const crossings of [1, 3]) phases.return_without_bots.push(await finishWhileAway(crossings, 'chats'));
+  phases.return_without_bots = await away('chats');
   await rapidWithoutBots();
   const entries = await page.locator(`a[href="${HOME}"]`).count();
   if (enabled) {
     if (!entries) throw new Error('the workspace has no entry for the page');
     enter('bots');
     await makeBots();
-    phases.return_via_bot = [];
-    for (const crossings of [1, 3]) phases.return_via_bot.push(await finishWhileAway(crossings, 'Alder'));
+    phases.return_via_bot = await away('Alder');
     enter('hold');
     await rapid();
     phases.stored = await storedOnce();
