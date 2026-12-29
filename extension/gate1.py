@@ -36,26 +36,31 @@ WAITED = 10000  # gate1.mjs reloads after this many milliseconds
 SLOWER_BY = 500  # milliseconds; replies in time came after 60 to 220
 ADDED = ('GET /api/plugins/bots/assets/', 'GET /workspace/extensions/bots/home')
 PLUGIN_VIEW = 'page of the plugin'
-ASK = "await context.requestBackend(ROUTE + operation, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal});"
-# One mistake for each copy of page.mjs, and the rule that must report it. DeerFlow's requestBackend refuses to work for a
-# page that was left, so the first copy also asks with its own fetch.
+# One mistake for each copy of the page, and the rule that must report it: (file, old text, new text). DeerFlow's requestBackend
+# refuses to work for a page that was left, so the first copy also asks with its own fetch.
 BROKEN = {
     'keeps asking after it was left': ('desk-call-from-classic-view', (
-        (ASK, """await fetch(ROUTE + operation, {method: 'POST', body: JSON.stringify(body), headers: {'Content-Type': 'application/json',
+        ('api.mjs', "    signal.throwIfAborted();\n    let response;", '    let response;'),
+        ('api.mjs', "await context.requestBackend(ROUTE + operation, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal});",
+         """await fetch(ROUTE + operation, {method: 'POST', body: JSON.stringify(body), headers: {'Content-Type': 'application/json',
         'X-CSRF-Token': decodeURIComponent(document.cookie.match(/csrf_token=([^;]+)/)[1])}});"""),
-        ('if (!context.signal.aborted) listTimer = setTimeout(pollList, LIST_EVERY);', 'listTimer = setTimeout(pollList, LIST_EVERY);'),
-        ('      clearTimeout(listTimer);\n', ''))),
+        ('page.mjs', '      if (context.signal.aborted) return null;\n', ''),
+        ('page.mjs', 'if (mine === asked && !context.signal.aborted) listTimer', 'if (mine === asked) listTimer'),
+        ('page.mjs', '      clearTimeout(listTimer);\n      forget();', '      forget();'))),
     'a chat asks with the Bot opened first': ('bot-call-from-other-view', (
-        ('const identity = {bot: bot.bot, route: bot.route};', 'const identity = openChat.first ??= {bot: bot.bot, route: bot.route};'),)),
+        ('chat.mjs', 'const identity = {bot: bot.bot, route: bot.route};', 'const identity = openChat.first ??= {bot: bot.bot, route: bot.route};'),)),
 }
 
 
-def damaged(text, changes):
-    for old, new in changes:
+def damaged(read, changes):
+    """The files with these changes. `read` gives the text of one file."""
+    files = {}
+    for name, old, new in changes:
+        text = files.get(name) or read(name)
         if text.count(old) != 1:
-            raise RuntimeError('page.mjs moved: ' + old)
-        text = text.replace(old, new)
-    return text
+            raise RuntimeError(f'{name} moved: {old}')
+        files[name] = text.replace(old, new)
+    return files
 
 
 class Services(drill.Services):
@@ -70,8 +75,10 @@ class Services(drill.Services):
                 self.ask_host('register-for', self.enrolled['A'], bot, route, name, '')
                 return {'bot': bot, 'route': route}
             case {'op': 'page', 'broken': name}:
-                text = (drill.PACKAGE / 'static/page.mjs').read_text()
-                (self.root / 'model/deerflow_extension_bots/static/page.mjs').write_text(damaged(text, BROKEN[name][1]))
+                served = self.root / 'model/deerflow_extension_bots/static'
+                shutil.copytree(drill.PACKAGE / 'static', served, dirs_exist_ok=True)  # without the mistake of the copy before
+                for file, text in damaged(lambda file: (served / file).read_text(), BROKEN[name][1]).items():
+                    (served / file).write_text(text)
                 self.stop_gateway()
                 self.start_gateway()
                 return {}

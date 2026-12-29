@@ -1,5 +1,18 @@
 {
   "schema_version": 1,
   "entry": "static/page.mjs",
-  "files": ["static/page.mjs"]
+  "files": [
+    "static/api.mjs",
+    "static/avatar.mjs",
+    "static/catalog.mjs",
+    "static/chat.mjs",
+    "static/create.mjs",
+    "static/dom.mjs",
+    "static/items.mjs",
+    "static/list.mjs",
+    "static/page.mjs",
+    "static/settings.mjs",
+    "static/style.mjs",
+    "static/text.mjs"
+  ]
 }
