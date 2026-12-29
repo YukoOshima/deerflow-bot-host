@@ -75,7 +75,7 @@ def exercise(base, backend, boundary, before):
     store = Ledger(root)
     store.register('heron', 'chat')
     store.accept('chat', 'first', TURN['text'])
-    assert before == ('attempt' not in store.pending('heron')), 'see RESULTS.md for the 8588ff8 baseline'
+    assert before == ('attempt' not in store.pending('heron')), 'see RESULTS.md for the fdd332a baseline'
     worker = Observer(store, 'heron', unit, 300)
     worker.start()
     try:
@@ -144,7 +144,7 @@ if __name__ == '__main__':
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     parser.add_argument('backend', choices=BACKENDS)
-    parser.add_argument('--before', action='store_true', help='assert the original pump behaviour on 8588ff8')
+    parser.add_argument('--before', action='store_true', help='assert the original pump behaviour on fdd332a')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='.state-crash-', dir='.'))
     print(args.backend, base)
