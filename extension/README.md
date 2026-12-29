@@ -44,6 +44,8 @@ browser page --> Next.js proxy or nginx --> Gateway, /api/extensions/bots/<opera
 
 ## Run
 
+**DeerFlow version.** The page needs `requestBackend`, which came after the 2.2.0 release. DeerFlow 2.2.0 has `deerflow-extension-api` 0.2.9, so the package asks for 0.2.10 and that Gateway refuses it. Tested is `main` at `0995c4653` (0.2.16) only.
+
 Install the package in the environment of the Gateway, then add this to `config.yaml` and restart the Gateway. The desk must run in [owner mode](../OWNER.md) with `--workspace-origin` equal to the address in the browser.
 
 ```yaml
@@ -262,3 +264,7 @@ What would need a core change: a supported address parameter for a surface, a fu
 HTTPS, a second Gateway worker, Safari and Firefox, a desk on another machine, a real catalog of models, skills and MCP tools, replies longer than about 1,500 characters, a screen reader, and an installation with `make extension-install`. `scripts/check_extension.py` of DeerFlow passed for the package.
 
 One manual run on 2026-12-29 used a real model (DeepSeek V4.1 Flash) through the page, `host.py` and the `process` backend, in Chromium. It is not part of the evidence files. The Bot remembered facts, wrote and read a file, and still knew both after it slept and woke. A second Bot of the same account knew neither. Replies of about 1,500 characters streamed, and one continued after a reload in the middle. A second run showed a reply with a table, and opened and downloaded an article that the Bot had written, while the Bot slept.
+
+## License
+
+MIT, see [LICENSE](LICENSE). It covers this directory.

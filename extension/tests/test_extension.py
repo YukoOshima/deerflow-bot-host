@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import uvicorn
+from deerflow.extensions.loader import _compatible
 from deerflow_extension_api.auth import (
     EXTENSION_PRINCIPAL_RESOLVER_KEY,
     ExtensionPrincipal,
@@ -364,6 +366,22 @@ def test_a_browser_that_leaves_a_silent_stream_frees_the_desk(gateway, desk):
 def test_the_desk_address_is_loopback_only(address):
     with pytest.raises(ValueError):
         router.build_router(address)
+
+
+def test_a_host_whose_pages_cannot_call_the_backend_refuses_the_package():
+    """DeerFlow 2.2.0 has API 0.2.9 and no `requestBackend`. Without this the page would load there and stay empty."""
+    assert package.install.__deerflow_api__ == '0.2.10'
+    project = tomllib.loads((HERE.parent / 'pyproject.toml').read_text())['project']
+    assert 'deerflow-extension-api>=0.2.10,<0.3' in project['dependencies']
+    assert not _compatible(package.install.__deerflow_api__, '0.2.9') and _compatible(package.install.__deerflow_api__, '0.2.16')
+
+
+@pytest.mark.parametrize('status', [301, 302, 303, 307, 308])
+def test_a_redirect_of_the_desk_takes_the_credentials_nowhere(gateway, desk, status):
+    with FakeDesk() as elsewhere:
+        desk.location = elsewhere.url + '/elsewhere/bots'
+        assert post(gateway, 'history', {**CHAT, 'bot': str(status)}).status_code == 503
+        assert desk.arrived == 1 and not elsewhere.arrived
 
 
 def test_install_contributes_one_page_and_one_route():

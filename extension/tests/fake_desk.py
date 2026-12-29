@@ -16,6 +16,8 @@ class FakeDesk:
         self.port, self.requests, self.open, self.peak = port, [], 0, 0
         self.prepared = {}  # operation -> (status, JSON body), or None to hang up without an answer
         self.held = set()  # operations that never get an answer
+        self.arrived = 0  # connections, also those whose request cannot be read
+        self.location = None  # where a redirect leads
         self.release = threading.Event()
         self.ready = threading.Event()
 
@@ -44,6 +46,7 @@ class FakeDesk:
 
     async def serve(self, reader, writer):
         self.open += 1
+        self.arrived += 1
         self.peak = max(self.peak, self.open)
         try:
             head = (await reader.readuntil(b'\r\n\r\n')).decode()
@@ -80,7 +83,7 @@ class FakeDesk:
             return await send(f'HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {len(found)}\r\n\r\n'.encode() + found)
         if mode.isdigit():
             page = b'<html>private detail</html>'
-            extra = f'Location: {self.url}/elsewhere/bots\r\n' if mode.startswith('3') else ''
+            extra = f'Location: {self.location or self.url + "/elsewhere/bots"}\r\n' if mode.startswith('3') else ''
             return await send(f'HTTP/1.1 {mode} X\r\nContent-Type: text/html\r\nConnection: close\r\n{extra}Content-Length: {len(page)}\r\n\r\n'.encode() + page)
         if operation != 'stream':
             answer = json.dumps({'files': [], 'more': False} if operation == 'files' else [] if operation != 'send' else {'bot': mode, 'seq': 1}).encode()

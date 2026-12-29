@@ -810,6 +810,23 @@ def test_no_file_of_an_ended_registration_reaches_its_successor(panel, monkeypat
     assert answer.status_code == 409
 
 
+@pytest.mark.parametrize(('ended', 'status'), [('ended', 401), ('disabled', 401), ('csrf', 403), ('other account', 403)])
+def test_no_operation_works_without_a_live_session_of_the_account(panel, ended, status):
+    (files_of(panel.service.pumps['heron'].runtime) / 'a').write_text('mine')
+    headers = {}
+    if ended == 'ended':
+        del panel.classic.sessions['alice.session']
+    elif ended == 'disabled':
+        panel.classic.disabled.add(ALICE)
+    elif ended == 'csrf':
+        headers = {'X-CSRF-Token': 'forged'}
+    with browser(panel.server, 'bob' if ended == 'other account' else 'alice', ALICE, **headers) as client:
+        for route in desk.ROUTES:
+            answer = client.post(route, json={'bot': 'heron', 'route': 'heron-room', 'path': 'outputs/a'})
+            assert answer.status_code == status and 'mine' not in answer.text, route
+    assert not panel.service.pumps['heron'].runtime.boots
+
+
 def test_a_slow_disk_holds_up_no_other_command_and_a_failure_tells_no_detail(panel, monkeypatch):
     entered, release = threading.Event(), threading.Event()
 

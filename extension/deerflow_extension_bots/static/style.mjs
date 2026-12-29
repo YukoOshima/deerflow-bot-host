@@ -117,7 +117,7 @@ export const STYLE = `
   .turn p { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
   .turn .note { font-size: 14px; }
   .reply, .document { min-width: 0; overflow-wrap: anywhere; }
-  .markdown :is(ul, ol, h5, h6, blockquote, pre), .document > pre { margin: 0; }
+  :where(.markdown) :where(ul, ol, h5, h6, blockquote, pre), :where(.document > pre) { margin: 0; }
   .markdown > * + *, .markdown li > * + *, .markdown blockquote > * + * { margin-top: 12px; }
   .markdown p { white-space: pre-wrap; }
   .markdown :is(h3, h4, h5, h6) { font-size: 1em; font-weight: 600; line-height: 1.4; }

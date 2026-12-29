@@ -7,7 +7,7 @@ from deerflow_extension_api.plugins import BrowserAssets, PluginContribution
 from deerflow_extension_bots.router import build_router
 
 
-@extension(api='0.2.3', name='bots')
+@extension(api='0.2.10', name='bots')  # DeerFlow 2.2.0 has 0.2.9, and its pages have no `requestBackend`
 def install(registry, config):
     unknown = config.keys() - {'desk_url'}
     if unknown:
