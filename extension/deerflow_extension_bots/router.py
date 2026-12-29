@@ -60,6 +60,7 @@ async def read_body(request, fields):
             return None
     try:
         data = json.loads(body)
+        json.dumps(data, ensure_ascii=False).encode()  # half of a surrogate pair cannot be sent on
     except (ValueError, RecursionError):
         return None
     if not isinstance(data, dict) or data.keys() != fields.keys() or any(type(data[name]) is not kind for name, kind in fields.items()):
