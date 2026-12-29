@@ -8,9 +8,9 @@
       "uncommitted": {}
     },
     "host": {
-      "commit": "580cd4b69ee33d68042003d9776bafff67f18c28",
+      "commit": "06776170a4d22327a555b946eda57d39157b45e5",
       "files": 64,
-      "sha256": "7288c0113273f89dc8c27d757136e367c2a7fc4656c4dbd5067b36593ebec759",
+      "sha256": "fb04a86cdb75192cb2effae8c0dfa59bc7894ae8f996949c00ab49c5dae07070",
       "uncommitted": {}
     },
     "unit_runtime": {
@@ -28,18 +28,18 @@
     "deerflow_extension_bots/__init__.py": "4c8f4bec3d66fa29011b6b1abefba9a6a93a5c52e01161932518fb1e7993ab7d",
     "deerflow_extension_bots/deerflow-extension.json": "071bf80b4cfa97c372a96df95e72308881825ea0e463958aba6cb94385c669bb",
     "deerflow_extension_bots/router.py": "c5349a7647af594796f198a7985a221faed7db5270f2d961464038530212a0a3",
-    "deerflow_extension_bots/static/api.mjs": "6397e965dfce53c7fe3d38b721a82b19a98f6230d7b6059cccdda2dbf4a85f7b",
+    "deerflow_extension_bots/static/api.mjs": "7ecbe3b8d23f2b2feb06be340003c7dd4c4e01f0c080dc6bd0c1fc49250a75d4",
     "deerflow_extension_bots/static/avatar.mjs": "926063ff0747d8731525593d497e2c905658727dfef239ccd673f05e3cb3f10f",
-    "deerflow_extension_bots/static/catalog.mjs": "cb8e4233838c89412e6f20eb4828543cdf9fca13eb02bf43e1036cd965265183",
-    "deerflow_extension_bots/static/chat.mjs": "1c6d2cbe6916150abf9341e189ecc40bc8662a455a987b911e1587ae4f7831b7",
+    "deerflow_extension_bots/static/catalog.mjs": "fe60c9fd509b27c2d321c79cc2671e39e02e04f8061e04eaa84a518605609f1f",
+    "deerflow_extension_bots/static/chat.mjs": "64ef06958e383c2dd84ed6ab1d4523a63bf37a523b302ee0add73bfc6a7445db",
     "deerflow_extension_bots/static/create.mjs": "b82347b6a05c8f5a266ee5311938d72b8b57252f5814f0d5a24c7d2e3c190d9f",
     "deerflow_extension_bots/static/dom.mjs": "a8d6a89b595c3c86899e45ec8719d128a15cbf3ad86a7736ec6a67b7ac55e9b2",
-    "deerflow_extension_bots/static/items.mjs": "965f4bd29205aa89f71f23701f1ca8f38cf20a0ea02d479be57537727db8c59a",
-    "deerflow_extension_bots/static/list.mjs": "b2b7f36c15737f96fbf9101b64e19a234dfd4a3fbddaf694e421ee933fb6d159",
-    "deerflow_extension_bots/static/page.mjs": "71b5611faa35956249e41ce632a30fd5a9e10ff1da0ee11c95f0ed97d3a4a869",
-    "deerflow_extension_bots/static/settings.mjs": "f70e5eef6b1f4e9af81019a1b2e9718e0311081d84e51ba8d46430d51c472ec5",
+    "deerflow_extension_bots/static/items.mjs": "7fc262300c9884cb4b5ac9b2d6c6637ffd6b68846eb9e5565962fa3961f0426f",
+    "deerflow_extension_bots/static/list.mjs": "fe1b8b586e1776404be38d936f9c94c80183d639f393d1d85bdcfd3250c3299f",
+    "deerflow_extension_bots/static/page.mjs": "b1ccd78117081c6b41326eda94222a6a0ccb9d4c63d530a38233a000b7c6abd5",
+    "deerflow_extension_bots/static/settings.mjs": "8aba1ed56b9ebc0a05ca7b92e8c24a6c848e4e6ba1794dc8984f2cabd16ba20f",
     "deerflow_extension_bots/static/style.mjs": "c33dab8c3337f2c3601a3ce6e79e32eb56053d08fd42a887060ddb87ed6b2886",
-    "deerflow_extension_bots/static/text.mjs": "948c0e1dcef1a0cb98c6550b5708587daac1d9bfbce28a2fbf9b9b953af85d30",
+    "deerflow_extension_bots/static/text.mjs": "d29bf3c9adc93b5d8ca15531bcd85190b469bb98836fafdd990d80d27330b81f",
     "deerflow_extension_bots/ui_manifest.json": "d8f16c7ac012fa25b31137f48c267c9b6db36a34f6d49e9ffe5f49d6fdd4f0fd"
   },
   "drill": {
@@ -67,7 +67,7 @@
           "memory_add",
           "memory_search"
         ],
-        "picture_bytes": 3167
+        "picture_bytes": 3199
       }
     },
     "A creates a Bot whose answer gets lost, and the retry makes no second one": {
@@ -108,7 +108,7 @@
     "the partial reply was visible text, not only a request": {
       "passed": true,
       "detail": {
-        "frames": 4
+        "frames": 3
       }
     },
     "a stopped desk is announced, and the page recovers by itself with the live reply": {
@@ -166,7 +166,7 @@
           "memory_add",
           "memory_search"
         ],
-        "picture_bytes": 3159
+        "picture_bytes": 3171
       }
     },
     "B creates a Bot whose answer gets lost, and the retry makes no second one": {
@@ -238,9 +238,9 @@
       "passed": true,
       "detail": {
         "status": 409,
-        "change_to_refusal": 306,
-        "refusal_to_clean": 5,
-        "change_to_clean": 311
+        "change_to_refusal": 232,
+        "refusal_to_clean": 3,
+        "change_to_clean": 235
       }
     },
     "nothing of the Bots of A remains in its open tab, the draft and the Items included": {
@@ -277,7 +277,7 @@
     "an account change on its settings with a draft hides it, and the draft does not return with A": {
       "passed": true,
       "detail": {
-        "milliseconds": 2428,
+        "milliseconds": 2296,
         "strings_in_memory": 0
       }
     },
@@ -290,14 +290,14 @@
     "an account change on the form for a new Bot with a draft hides it, and the draft does not return with A": {
       "passed": true,
       "detail": {
-        "milliseconds": 2593,
+        "milliseconds": 2431,
         "strings_in_memory": 0
       }
     },
     "the open tab of A is clean within 10 s, also while the desk hangs": {
       "passed": true,
       "detail": {
-        "milliseconds": 8833
+        "milliseconds": 8817
       }
     },
     "the open tab of A hides everything after a sign-out in another tab": {
@@ -317,8 +317,8 @@
       "passed": true,
       "detail": {
         "status": 200,
-        "seconds": 38.151,
-        "reached_the_end": true,
+        "seconds": 38.164,
+        "reached_the_end": false,
         "first_word": true,
         "heartbeats": 2
       }
@@ -334,15 +334,15 @@
       "detail": {
         "revoked": {
           "status": 200,
-          "seconds": 30.023,
+          "seconds": 30.019,
           "reached_the_end": false,
           "first_word": true,
           "heartbeats": 1
         },
         "renewed_session": {
           "status": 200,
-          "seconds": 37.141,
-          "reached_the_end": false,
+          "seconds": 37.151,
+          "reached_the_end": true,
           "first_word": true,
           "heartbeats": 2
         }
@@ -357,12 +357,12 @@
     "a suspended account leaves the page at once and loses its open stream within 33 s": {
       "passed": true,
       "detail": {
-        "login_page_after": 1141,
+        "login_page_after": 1159,
         "status": 200,
-        "seconds": 8.654,
+        "seconds": 19.909,
         "reached_the_end": false,
         "first_word": true,
-        "heartbeats": 0
+        "heartbeats": 1
       }
     },
     "the interrupted turn finishes after the suspension ends": {
@@ -404,15 +404,15 @@
         },
         {
           "name": "A, in its open tab, from 1 s after the first refusal until A is back",
-          "seconds": 8,
+          "seconds": 7,
           "frames_with_it": 0,
-          "frames_with_it_in_the_10_s_before": 7
+          "frames_with_it_in_the_10_s_before": 6
         },
         {
           "name": "B, in the open tab of A, while B is signed in",
           "seconds": 9,
           "frames_with_it": 0,
-          "frames_with_it_in_the_10_s_before": 30
+          "frames_with_it_in_the_10_s_before": 29
         },
         {
           "name": "A, in its open tab after its settings with a draft",
@@ -433,14 +433,14 @@
     "classic_me_ms_beside_a_live_reply": {
       "count": 20,
       "median": 2,
-      "max": 4
+      "max": 3
     },
     "classic_me_ms_without_a_desk": {
       "count": 20,
       "median": 3,
       "max": 5
     },
-    "frozen_desk_to_notice": 6856,
+    "frozen_desk_to_notice": 6840,
     "classic_me_ms_beside_a_frozen_desk": {
       "count": 20,
       "median": 3,
@@ -448,25 +448,25 @@
     },
     "stale_tab": {
       "status": 409,
-      "change_to_refusal": 306,
-      "refusal_to_clean": 5,
-      "change_to_clean": 311
+      "change_to_refusal": 232,
+      "refusal_to_clean": 3,
+      "change_to_clean": 235
     },
-    "stale_tab_beside_a_frozen_desk": 8833,
+    "stale_tab_beside_a_frozen_desk": 8817,
     "sign_out_in_another_tab_to_clean": 103,
-    "sign_out_in_another_tab_to_login_page": 3782,
+    "sign_out_in_another_tab_to_login_page": 3819,
     "stream_after_sign_out": {
       "control": {
         "status": 200,
-        "seconds": 38.151,
-        "reached_the_end": true,
+        "seconds": 38.164,
+        "reached_the_end": false,
         "first_word": true,
         "heartbeats": 2
       },
       "signed_out": {
         "status": 200,
-        "seconds": 38.15,
-        "reached_the_end": true,
+        "seconds": 38.164,
+        "reached_the_end": false,
         "first_word": true,
         "heartbeats": 2
       }
@@ -474,47 +474,47 @@
     "stream_of_a_revoked_session": {
       "revoked": {
         "status": 200,
-        "seconds": 30.023,
+        "seconds": 30.019,
         "reached_the_end": false,
         "first_word": true,
         "heartbeats": 1
       },
       "renewed_session": {
         "status": 200,
-        "seconds": 37.141,
-        "reached_the_end": false,
+        "seconds": 37.151,
+        "reached_the_end": true,
         "first_word": true,
         "heartbeats": 2
       }
     },
-    "suspension_to_login_page": 1141,
+    "suspension_to_login_page": 1159,
     "stream_after_suspension": {
       "status": 200,
-      "seconds": 8.654,
+      "seconds": 19.909,
       "reached_the_end": false,
       "first_word": true,
-      "heartbeats": 0
+      "heartbeats": 1
     }
   },
   "sign_out_ends_open_stream": false,
   "host_cache_keeps_the_account_id_in_a_stale_tab": true,
   "violations": [],
   "counts": {
-    "bots 200": 85,
+    "bots 200": 81,
     "bots 403": 2,
     "bots 404": 2,
     "bots 409": 7,
-    "bots 500": 3,
+    "bots 500": 1,
     "bots 503": 3,
     "create 200": 4,
     "create cancelled": 2,
     "delete 200": 2,
     "delete 409": 2,
-    "history 200": 123,
+    "history 200": 113,
     "history 401": 1,
     "history 403": 1,
     "history 409": 2,
-    "history 503": 2,
+    "history 503": 3,
     "history cancelled": 1,
     "item 200": 10,
     "item 409": 2,
@@ -526,8 +526,8 @@
     "send 202": 10,
     "send 409": 2,
     "send 503": 1,
-    "stream 200": 18,
-    "stream 409": 8,
+    "stream 200": 16,
+    "stream 409": 6,
     "stream 503": 1,
     "update 200": 4,
     "update 409": 2
