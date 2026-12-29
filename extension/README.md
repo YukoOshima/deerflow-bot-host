@@ -124,7 +124,7 @@ Gate 1 of the RFC asks that classic chats behave the same with Bots off and on, 
 
 ### Gate 1 results
 
-**Three runs in a row passed** on 2026-12-29, about four minutes each: [gate1.json](evidence/gate1.json). `page.mjs` and `router.py` needed no change.
+**Three runs in a row passed** on 2026-12-29, about three minutes each: [gate1.json](evidence/gate1.json). `page.mjs` and `router.py` needed no change.
 
 | Question | Run 1 / 2 / 3 |
 | --- | --- |
