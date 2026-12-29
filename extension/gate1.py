@@ -4,6 +4,7 @@ Both variants use the one build of `drill.py prepare`. Only the plugin list in t
 """
 import argparse
 import json
+import math
 import os
 import platform
 import secrets
@@ -78,6 +79,8 @@ def absent(report):
         'calls were seen in each view of the page': all(counts['bot_calls_by_view'].get(view) for view in ('bots', 'Alder', 'Birch')),
         'the text of each view was read': all(counts['screens'].get(view) for view in ('bots', 'Alder', 'Birch', 'classic')),
         'writes to the client cache were seen': counts['cache_writes'] > 0,
+        'a stream ends when its chat is left': phases.get('open_streams') == {'in_the_chat_of_a_bot': 1, 'in_classic': 0},
+        'each reply of a Bot is shown once in the document of the switching': phases.get('first_shown') == {'Alder': 1, 'Birch': 1},
         'each reply is shown once in its view': phases.get('replies') == {'Alder': 1, 'Birch': 1, 'classic': 1},
         'each reply is stored once': phases.get('stored') == {'Alder': 1, 'Birch': 1, 'classic': 1},
     }
@@ -98,17 +101,31 @@ def undetected(report):
     return found + [name for name, (rule, _) in BROKEN.items() if not pages.get(name, {}).get('served') or not pages[name]['violations'].get(rule)]
 
 
-def late_replies(report):
-    """How long a finished classic reply was missing, by the pages visited before. 10 seconds means that it needed a reload."""
-    return {name: {str(item['crossings']): round(item['milliseconds'] / 1000, 1) for item in report['phases'].get(phase, [])}
-            for name, phase in (('after_pages_of_deerflow', 'return_without_bots'), ('after_a_bot', 'return_via_bot')) if phase in report['phases']}
+WAYS = {'without the plugin': ('disabled', 'return_without_bots'), 'with the plugin': ('enabled', 'return_without_bots'), 'with the plugin, after a Bot': ('enabled', 'return_via_bot')}
 
 
-def late_only_with_the_plugin(runs):
-    """Late replies come at random. They are DeerFlow's own only if the runs without the plugin have them too."""
-    late = {name: any(item.get('needed_a_reload') for run in runs for phase in ('return_without_bots', 'return_via_bot') for item in run[name]['phases'].get(phase, []))
-            for name in ('disabled', 'enabled')}
-    return late['enabled'] and not late['disabled']
+def late_replies(runs):
+    """How often a finished classic reply was missing for 10 seconds, by the number of visits before: [late, all]."""
+    found = {way: {} for way in WAYS}
+    for run in runs:
+        for way, (variant, phase) in WAYS.items():
+            for item in run[variant]['phases'].get(phase, []):
+                count = found[way].setdefault(str(item['crossings']), [0, 0])
+                count[0] += item['needed_a_reload']
+                count[1] += 1
+    return found
+
+
+def chance(late, total, base_late, base_total):
+    """Fisher's exact test, one side: how probable at least this many late replies are, if the plugin changes nothing."""
+    every, all_late = total + base_total, late + base_late
+    return sum(math.comb(total, count) * math.comb(base_total, all_late - count) for count in range(late, min(total, all_late) + 1)
+               if all_late - count <= base_total) / math.comb(every, all_late)
+
+
+def later_with_the_plugin(found):
+    base = found['without the plugin']
+    return [f'{way}, {step}' for way in list(WAYS)[1:] for step, (late, total) in found[way].items() if step in base and chance(late, total, *base[step]) < .05]
 
 
 def late_calls(report):
@@ -185,12 +202,12 @@ def one(source, options):
     complete = all(report['finished'] for report in reports.values())
     result = {'passed': all(verdict.values()), 'verdict': verdict, 'absent': absent(reports['enabled']), 'undetected': undetected(reports['enabled']),
               'classic_difference': native.compare(reports) if complete else None, 'classic_page_requests': request_difference(reports) if complete else None,
-              'seconds_until_a_classic_reply': {name: late_replies(report) for name, report in reports.items()},
+              'late_classic_replies': late_replies([reports]),
               'late_classic_calls': {name: late_calls(report) for name, report in reports.items()}, **reports}
     for report in reports.values():
         report.pop('page_cost', None)
         report.pop('first_plugin_loads', None)
-    print(json.dumps({key: result[key] for key in ('passed', 'verdict', 'absent', 'undetected', 'classic_difference', 'seconds_until_a_classic_reply', 'late_classic_calls')} | {
+    print(json.dumps({key: result[key] for key in ('passed', 'verdict', 'absent', 'undetected', 'classic_difference', 'late_classic_replies', 'late_classic_calls')} | {
         name: {key: report[key] for key in ('error', 'server_problems') if report.get(key)} | {'violations': report['violations'][:5]} for name, report in reports.items()}, indent=2), flush=True)
     return result
 
@@ -213,14 +230,15 @@ def main():
         raise SystemExit('the last build did not finish; run drill.py prepare again')
     runs = [one(source, options) for _ in range(options.repeat)]
     current = not built['tested']['deerflow']['uncommitted'] and not native.git(source, 'status', '--porcelain')
-    only_with = late_only_with_the_plugin(runs)
-    evidence = {'passed': current and not only_with and all(item['passed'] for item in runs), 'diagnosis_with_named_aborts': options.name_aborts,
-                'classic_replies_are_late_only_with_the_plugin': only_with, 'passed_runs': [item['passed'] for item in runs], 'tested': built['tested'], 'build_id': built['build_id'],
+    late = late_replies(runs)
+    later = later_with_the_plugin(late)
+    evidence = {'passed': current and not later and all(item['passed'] for item in runs), 'diagnosis_with_named_aborts': options.name_aborts,
+                'late_classic_replies': late, 'classic_replies_are_later_with_the_plugin': later, 'passed_runs': [item['passed'] for item in runs], 'tested': built['tested'], 'build_id': built['build_id'],
                 'changed_since_build': owned.drift(built, source), 'deerflow_checkout_is_unmodified': current,
                 'package': {str(path.relative_to(HERE)): owned.digest(path.read_bytes()) for path in sorted(drill.PACKAGE.rglob('*')) if path.is_file() and '__pycache__' not in path.parts},
                 'drill': {name: owned.digest((drill.ROOT / name).read_bytes()) for name in DRILL}, 'platform': f'{platform.system()} {platform.machine()}', 'runs': runs}
     (HERE / 'evidence' / ('gate1_named_aborts.json' if options.name_aborts else 'gate1.json')).write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + '\n')
-    print('passed:', evidence['passed'], evidence['passed_runs'])
+    print('passed:', evidence['passed'], evidence['passed_runs'], json.dumps(late), later)
     raise SystemExit(not evidence['passed'])
 
 
