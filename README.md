@@ -4,7 +4,7 @@ Local experiment for [DeerFlow #9332](https://github.com/bytedance/deer-flow/iss
 
 **Quickstart:** [DEPLOY.md](DEPLOY.md) builds, installs and runs a packaged Host.
 
-**In the DeerFlow workspace:** [extension/](extension/README.md) is a trial of the Bots page as a DeerFlow extension, with no change to DeerFlow.
+**In the DeerFlow workspace:** [extension/](https://github.com/YukoOshima/deerflow-bot-host/blob/main/extension/README.md) is a trial of the Bots page as a DeerFlow extension, with no change to DeerFlow.
 
 ## Reproduce
 
