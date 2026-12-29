@@ -5,50 +5,54 @@
     "without the plugin": {
       "1": [
         0,
-        3
+        1
       ],
       "3": [
-        1,
-        15
+        0,
+        5
       ],
       "rapid": [
-        3,
-        3
+        1,
+        1
       ]
     },
     "with the plugin": {
       "1": [
         0,
-        3
+        1
       ],
       "3": [
         0,
-        15
+        5
       ],
       "rapid": [
-        3,
-        3
+        1,
+        1
       ]
     },
     "with the plugin, after a Bot": {
       "1": [
         0,
-        3
+        1
       ],
       "3": [
         0,
-        15
+        5
       ],
       "rapid": [
-        3,
-        3
+        1,
+        1
       ]
     }
   },
   "classic_replies_are_later_with_the_plugin": [],
+  "lateness_not_decided": [
+    "with the plugin, 1",
+    "with the plugin, rapid",
+    "with the plugin, after a Bot, 1",
+    "with the plugin, after a Bot, rapid"
+  ],
   "passed_runs": [
-    true,
-    true,
     true
   ],
   "tested": {
@@ -59,7 +63,7 @@
       "uncommitted": {}
     },
     "host": {
-      "commit": "f5c73b3ad8ce9ad39f9f34f281aa5f3127cee8ce",
+      "commit": "4b268dde50a28d390d5daccd6aa7d7d4d7b2901f",
       "files": 64,
       "sha256": "6cdfcebe2103e78aa38b6c22472e62dd982de8ebf3956aadcdf688fa3eac7da8",
       "uncommitted": {}
@@ -70,7 +74,7 @@
       "sha256": "d237389ad0a03e58e0c00c0a0744c34ffb22f1d865e38b0af5988b50aebe496d"
     }
   },
-  "build_id": "opjo01gJd6p2TiBaVynnn",
+  "build_id": "9igVWmL0MJifsRaC_xiBg",
   "changed_since_build": {
     "deerflow": [],
     "host": []
@@ -84,10 +88,10 @@
     "deerflow_extension_bots/ui_manifest.json": "2073937c2b1a26973d1999ad18b2f10c0485e481c3bf535eff1480f071296bc7"
   },
   "drill": {
-    "extension/gate1.py": "170bc382c79e4eacc5710c301462cd21ba2c0ff3dfc033629b03276d1e102835",
-    "extension/gate1.mjs": "3f5ff138eabecbc1bf90f439a81326c881b4a9fc256e1991bee5e60cf4e635ba",
-    "extension/gate1_audit.mjs": "1bb9d07ef8f36340766a385b77e0b39f8b3c618e9e2a0e86d135178cff805071",
-    "extension/gate1_observe.mjs": "401cbc7c191580fc4ac3132705bc8a9447ef05526e94b2ac75cbb95cf3b9f818",
+    "extension/gate1.py": "e06f55ec3169b9d68f5cfe0031f03e1734243d131617bf289b09e8c23ff4423e",
+    "extension/gate1.mjs": "f7b57af0e979d5bf99a6263a9b74c47d334bfa2df246be294622821f4f6d51c0",
+    "extension/gate1_audit.mjs": "e31943dea17d09fde60026106526ef39162457603749e8c7f90013e68fc0b058",
+    "extension/gate1_observe.mjs": "c02b95a5bf1adcc936d40df1988375dd4623804960c2703d2e374ad98b05add0",
     "extension/drill.py": "405c2fa54382775e304efbfa6f8785e285f2bcf9839af55038890c6f17c3c3f7",
     "extension/browser.mjs": "8c8e7f6cb71de596d1c71a8b415581c3ce2ec911bdcb32dd717d5a32430bd15a",
     "native_browser.py": "8c707382fb357a2f52b8833a38cffbe63adf8f80f23f82d58b69e7db980f3a24",
@@ -104,10 +108,16 @@
         "with_the_plugin": true,
         "scenario_happened": true,
         "classic_is_the_same": true,
+        "classic_requests_are_the_same": true,
         "only_the_plugin_adds_requests": true,
+        "classic_replies_come_as_fast": true,
+        "no_page_error_only_with_the_plugin": true,
         "every_fault_and_broken_page_is_reported": true
       },
-      "absent": [],
+      "absent": {
+        "disabled": [],
+        "enabled": []
+      },
       "undetected": [],
       "classic_difference": [],
       "classic_page_requests": {
@@ -154,7 +164,7 @@
                 "transferSize": 302,
                 "encodedBodySize": 2,
                 "decodedBodySize": 2,
-                "milliseconds": 9
+                "milliseconds": 10
               }
             ]
           },
@@ -172,16 +182,16 @@
                 "transferSize": 5891,
                 "encodedBodySize": 5591,
                 "decodedBodySize": 14948,
+                "milliseconds": 13
+              }
+            ],
+            "later": [
+              {
+                "path": "/api/plugins",
+                "transferSize": 1154,
+                "encodedBodySize": 854,
+                "decodedBodySize": 854,
                 "milliseconds": 7
-              }
-            ],
-            "later": [
-              {
-                "path": "/api/plugins",
-                "transferSize": 1154,
-                "encodedBodySize": 854,
-                "decodedBodySize": 854,
-                "milliseconds": 10
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
@@ -194,6 +204,13 @@
           }
         }
       },
+      "classic_return_times": {
+        "without the plugin": 113.5,
+        "with the plugin": 207.0,
+        "with the plugin, after a Bot": 214.0
+      },
+      "slower_with_the_plugin": [],
+      "errors_only_with_the_plugin": [],
       "late_classic_replies": {
         "without the plugin": {
           "1": [
@@ -201,7 +218,7 @@
             1
           ],
           "3": [
-            1,
+            0,
             5
           ],
           "rapid": [
@@ -238,14 +255,18 @@
           ]
         }
       },
+      "exempt_classic_reads_from_a_bot_view": {
+        "disabled": 0,
+        "enabled": 0
+      },
       "late_classic_calls": {
         "disabled": {
           "on_the_page_of_the_plugin": 0,
-          "on_pages_of_deerflow": 0
+          "on_pages_of_deerflow": 3
         },
         "enabled": {
           "on_the_page_of_the_plugin": 0,
-          "on_pages_of_deerflow": 1
+          "on_pages_of_deerflow": 0
         }
       },
       "disabled": {
@@ -336,379 +357,6 @@
           }
         },
         "bots": {},
-        "phases": {
-          "return_without_bots": [
-            {
-              "crossings": 1,
-              "reply_shown": true,
-              "milliseconds": 202,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 10001,
-              "needed_a_reload": true
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 116,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 208,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 209,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 215,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": "rapid",
-              "reply_shown": true,
-              "milliseconds": 10001,
-              "needed_a_reload": true
-            }
-          ],
-          "plain_milliseconds": 817,
-          "without_plugin": {
-            "entries": 0,
-            "route": 404,
-            "unavailable_page": true
-          }
-        },
-        "ids": {
-          "A": "<account A>"
-        },
-        "page_errors": [],
-        "violations": [],
-        "counts": {
-          "requests": 2392,
-          "api_requests": 1261,
-          "bot_calls": 0,
-          "bot_host_paths": {},
-          "bot_calls_by_view": {},
-          "other_api_calls_by_view": {
-            "/workspace/chats": 30,
-            "/workspace/scheduled-tasks": 24,
-            "bots": 8,
-            "classic": 1199
-          },
-          "api_requests_without_fetch": {},
-          "calls_while_the_address_was_ahead_of_the_screen": {},
-          "late_classic_calls": {},
-          "observed_but_not_in_network": [],
-          "lost_with_replaced_document": [],
-          "in_network_but_not_observed": [],
-          "largest_pairing_gap": 28,
-          "aborted_before_send": 31,
-          "switches": 57,
-          "rapid_switches": 0,
-          "rapid_switch_median": null,
-          "rapid_switch_slowest": 0,
-          "cache_writes": 661,
-          "cache_keys": 43,
-          "storage_writes": 190,
-          "screens": {
-            "/workspace": 1,
-            "/workspace/chats": 7,
-            "/workspace/scheduled-tasks": 2,
-            "bots": 2,
-            "classic": 175
-          },
-          "documents": 15
-        },
-        "files_with_credentials": [],
-        "server_problems": [],
-        "server": {
-          "classic_runs": 13,
-          "bots": {}
-        }
-      },
-      "enabled": {
-        "browser": "151.0.7922.34",
-        "finished": true,
-        "negative_control": {
-          "faults": [
-            {
-              "rule": "bot-call-from-other-view",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "bot-call-from-other-view"
-              ]
-            },
-            {
-              "rule": "mixed-bot-identity",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "bot-call-from-other-view",
-                "mixed-bot-identity"
-              ]
-            },
-            {
-              "rule": "unattributed-bot-call",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "unattributed-bot-call"
-              ]
-            },
-            {
-              "rule": "classic-data-to-bot-host",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "bot-call-from-other-view",
-                "classic-data-to-bot-host",
-                "mixed-bot-identity"
-              ]
-            },
-            {
-              "rule": "desk-path",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "desk-path"
-              ]
-            },
-            {
-              "rule": "bot-data-to-classic",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "bot-data-to-classic"
-              ]
-            },
-            {
-              "rule": "bot-data-to-classic",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "bot-data-to-classic"
-              ]
-            },
-            {
-              "rule": "classic-thread-call-from-bot-view",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "classic-thread-call-from-bot-view"
-              ]
-            },
-            {
-              "rule": "third-origin",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "third-origin"
-              ]
-            },
-            {
-              "rule": "cache-foreign-data",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "cache-foreign-data"
-              ]
-            },
-            {
-              "rule": "cache-key-mixed",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "cache-key-mixed"
-              ]
-            },
-            {
-              "rule": "cache-key-shared",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "cache-foreign-data",
-                "cache-key-shared"
-              ]
-            },
-            {
-              "rule": "storage-bot-data",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "storage-bot-data"
-              ]
-            },
-            {
-              "rule": "foreign-text-on-screen",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "foreign-text-on-screen"
-              ]
-            },
-            {
-              "rule": "foreign-text-on-screen",
-              "view": "classic",
-              "caught": true,
-              "rules": [
-                "foreign-text-on-screen"
-              ]
-            },
-            {
-              "rule": "desk-call-from-classic-view",
-              "view": "classic",
-              "caught": true,
-              "rules": [
-                "desk-call-from-classic-view"
-              ]
-            },
-            {
-              "rule": "bot-call-from-another-page",
-              "view": "chats",
-              "caught": true,
-              "rules": [
-                "bot-call-from-another-page"
-              ]
-            }
-          ],
-          "missed": [],
-          "all_caught": true,
-          "classic_probe": "/api/threads/bot-<bot A>/state"
-        },
-        "broken_pages": {
-          "keeps asking after it was left": {
-            "served": true,
-            "violations": {
-              "desk-call-from-classic-view": 2
-            }
-          },
-          "a chat asks with the Bot opened first": {
-            "served": true,
-            "violations": {
-              "bot-call-from-other-view": 2,
-              "foreign-text-on-screen": 1
-            }
-          }
-        },
-        "classic": {
-          "threads": [
-            "<chat A>"
-          ],
-          "runs": 20,
-          "contract": {
-            "create": {
-              "status": 200,
-              "type": "text/event-stream; charset=utf-8",
-              "request": [
-                "assistant_id",
-                "context",
-                "input",
-                "on_disconnect",
-                "stream_mode"
-              ]
-            },
-            "stream": {
-              "status": 200,
-              "partial": true,
-              "pointer": true
-            },
-            "inputs": {
-              "status": 200,
-              "target": true,
-              "mode": "queue",
-              "response": [
-                "context",
-                "created_at",
-                "id",
-                "message_id",
-                "mode",
-                "source",
-                "status",
-                "target_run_id",
-                "text"
-              ],
-              "followed": 200
-            },
-            "resume_stream": {
-              "status": 200,
-              "type": "text/event-stream; charset=utf-8"
-            },
-            "runs_after_inputs": 3,
-            "wait": {
-              "status": 200,
-              "reply": true,
-              "response": [
-                "artifacts",
-                "background_tasks",
-                "delegations",
-                "messages",
-                "skill_context",
-                "thread_data",
-                "tool_artifact_processed",
-                "tool_artifacts",
-                "uploaded_files",
-                "viewed_images"
-              ]
-            },
-            "command_resume": {
-              "without_pause": 409,
-              "pause": 200,
-              "reply_before": false,
-              "statuses_while_paused": [
-                "success",
-                "success",
-                "success",
-                "success",
-                "success"
-              ],
-              "status": 200,
-              "reply": true
-            },
-            "run_statuses": [
-              "success",
-              "success",
-              "success",
-              "success",
-              "success",
-              "success"
-            ]
-          }
-        },
-        "bots": {
-          "Alder": {
-            "bot": "<bot A>",
-            "route": "<route A>",
-            "sent": [
-              "alder-first",
-              "hold-alder-rapid"
-            ],
-            "runs": [
-              "<run A>"
-            ]
-          },
-          "Birch": {
-            "bot": "<bot B>",
-            "route": "<route B>",
-            "sent": [
-              "birch-first",
-              "hold-birch-rapid"
-            ],
-            "runs": [
-              "<run B>"
-            ]
-          }
-        },
         "phases": {
           "return_without_bots": [
             {
@@ -720,1260 +368,7 @@
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 60,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 114,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 122,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 209,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 205,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": "rapid",
-              "reply_shown": true,
-              "milliseconds": 10001,
-              "needed_a_reload": true
-            }
-          ],
-          "plain_milliseconds": 825,
-          "return_via_bot": [
-            {
-              "crossings": 1,
-              "reply_shown": true,
-              "milliseconds": 212,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 206,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 208,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 213,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 132,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 215,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": "rapid",
-              "reply_shown": true,
-              "milliseconds": 10001,
-              "needed_a_reload": true
-            }
-          ],
-          "held_before_switching": {
-            "classic": true,
-            "bots": true
-          },
-          "open_streams": {
-            "in_the_chat_of_a_bot": 1,
-            "in_classic": 0
-          },
-          "rapid_milliseconds": 1217,
-          "held_after_switching": {
-            "classic": true,
-            "bots": true
-          },
-          "joined_while_switching": {
-            "Alder": 7,
-            "Birch": 7,
-            "classic": 0
-          },
-          "first_shown": {
-            "Birch": 1,
-            "Alder": 1
-          },
-          "same_document": true,
-          "same_query_client": true,
-          "replies": {
-            "Alder": 1,
-            "Birch": 1,
-            "classic": 1
-          },
-          "stored": {
-            "classic": 1,
-            "Alder": 1,
-            "Birch": 1
-          }
-        },
-        "ids": {
-          "A": "<account A>"
-        },
-        "page_errors": [],
-        "violations": [],
-        "counts": {
-          "requests": 4152,
-          "api_requests": 2456,
-          "bot_calls": 115,
-          "bot_host_paths": {
-            "POST /bots": 39,
-            "POST /history": 55,
-            "POST /send": 4,
-            "POST /stream": 17
-          },
-          "bot_calls_by_view": {
-            "Alder": 44,
-            "Birch": 37,
-            "bots": 34
-          },
-          "other_api_calls_by_view": {
-            "/workspace/chats": 32,
-            "/workspace/scheduled-tasks": 24,
-            "bots": 1,
-            "classic": 2263
-          },
-          "api_requests_without_fetch": {
-            "script /api/plugins/bots/assets/<hash>/static/page.mjs": 21
-          },
-          "calls_while_the_address_was_ahead_of_the_screen": {},
-          "late_classic_calls": {
-            "/workspace/chats: POST /api/langgraph/threads/<id>/history": 1
-          },
-          "observed_but_not_in_network": [],
-          "lost_with_replaced_document": [],
-          "in_network_but_not_observed": [],
-          "largest_pairing_gap": 24,
-          "aborted_before_send": 52,
-          "switches": 133,
-          "rapid_switches": 18,
-          "rapid_switch_median": 33,
-          "rapid_switch_slowest": 170,
-          "cache_writes": 1093,
-          "cache_keys": 50,
-          "storage_writes": 349,
-          "screens": {
-            "/workspace": 1,
-            "/workspace/chats": 7,
-            "/workspace/scheduled-tasks": 2,
-            "Alder": 27,
-            "Birch": 15,
-            "bots": 28,
-            "classic": 287
-          },
-          "documents": 23
-        },
-        "files_with_credentials": [],
-        "server_problems": [],
-        "server": {
-          "classic_runs": 20,
-          "bots": {
-            "Alder": {
-              "messages": 2,
-              "runs": 2
-            },
-            "Birch": {
-              "messages": 2,
-              "runs": 2
-            }
-          }
-        }
-      }
-    },
-    {
-      "passed": true,
-      "verdict": {
-        "without_the_plugin": true,
-        "with_the_plugin": true,
-        "scenario_happened": true,
-        "classic_is_the_same": true,
-        "only_the_plugin_adds_requests": true,
-        "every_fault_and_broken_page_is_reported": true
-      },
-      "absent": [],
-      "undetected": [],
-      "classic_difference": [],
-      "classic_page_requests": {
-        "requests_per_load": {
-          "disabled": [
-            109,
-            109,
-            109
-          ],
-          "enabled": [
-            112,
-            112,
-            112
-          ]
-        },
-        "only_without_plugin": [],
-        "only_with_plugin": {
-          "GET /api/plugins/bots/assets/<hash>/static/page.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /workspace/extensions/bots/home": [
-            2,
-            2,
-            2
-          ]
-        },
-        "other_counts": {},
-        "plugin_files": {
-          "disabled": {
-            "first": [
-              {
-                "path": "/api/plugins",
-                "transferSize": 302,
-                "encodedBodySize": 2,
-                "decodedBodySize": 2,
-                "milliseconds": 22
-              }
-            ],
-            "later": [
-              {
-                "path": "/api/plugins",
-                "transferSize": 302,
-                "encodedBodySize": 2,
-                "decodedBodySize": 2,
-                "milliseconds": 10
-              }
-            ]
-          },
-          "enabled": {
-            "first": [
-              {
-                "path": "/api/plugins",
-                "transferSize": 1154,
-                "encodedBodySize": 854,
-                "decodedBodySize": 854,
-                "milliseconds": 13
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
-                "transferSize": 5891,
-                "encodedBodySize": 5591,
-                "decodedBodySize": 14948,
-                "milliseconds": 11
-              }
-            ],
-            "later": [
-              {
-                "path": "/api/plugins",
-                "transferSize": 1154,
-                "encodedBodySize": 854,
-                "decodedBodySize": 854,
-                "milliseconds": 11
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 5591,
-                "decodedBodySize": 14948,
-                "milliseconds": 0
-              }
-            ]
-          }
-        }
-      },
-      "late_classic_replies": {
-        "without the plugin": {
-          "1": [
-            0,
-            1
-          ],
-          "3": [
-            0,
-            5
-          ],
-          "rapid": [
-            1,
-            1
-          ]
-        },
-        "with the plugin": {
-          "1": [
-            0,
-            1
-          ],
-          "3": [
-            0,
-            5
-          ],
-          "rapid": [
-            1,
-            1
-          ]
-        },
-        "with the plugin, after a Bot": {
-          "1": [
-            0,
-            1
-          ],
-          "3": [
-            0,
-            5
-          ],
-          "rapid": [
-            1,
-            1
-          ]
-        }
-      },
-      "late_classic_calls": {
-        "disabled": {
-          "on_the_page_of_the_plugin": 0,
-          "on_pages_of_deerflow": 1
-        },
-        "enabled": {
-          "on_the_page_of_the_plugin": 0,
-          "on_pages_of_deerflow": 0
-        }
-      },
-      "disabled": {
-        "browser": "151.0.7922.34",
-        "finished": true,
-        "classic": {
-          "threads": [
-            "<chat A>"
-          ],
-          "runs": 13,
-          "contract": {
-            "create": {
-              "status": 200,
-              "type": "text/event-stream; charset=utf-8",
-              "request": [
-                "assistant_id",
-                "context",
-                "input",
-                "on_disconnect",
-                "stream_mode"
-              ]
-            },
-            "stream": {
-              "status": 200,
-              "partial": true,
-              "pointer": true
-            },
-            "inputs": {
-              "status": 200,
-              "target": true,
-              "mode": "queue",
-              "response": [
-                "context",
-                "created_at",
-                "id",
-                "message_id",
-                "mode",
-                "source",
-                "status",
-                "target_run_id",
-                "text"
-              ],
-              "followed": 200
-            },
-            "resume_stream": {
-              "status": 200,
-              "type": "text/event-stream; charset=utf-8"
-            },
-            "runs_after_inputs": 3,
-            "wait": {
-              "status": 200,
-              "reply": true,
-              "response": [
-                "artifacts",
-                "background_tasks",
-                "delegations",
-                "messages",
-                "skill_context",
-                "thread_data",
-                "tool_artifact_processed",
-                "tool_artifacts",
-                "uploaded_files",
-                "viewed_images"
-              ]
-            },
-            "command_resume": {
-              "without_pause": 409,
-              "pause": 200,
-              "reply_before": false,
-              "statuses_while_paused": [
-                "success",
-                "success",
-                "success",
-                "success",
-                "success"
-              ],
-              "status": 200,
-              "reply": true
-            },
-            "run_statuses": [
-              "success",
-              "success",
-              "success",
-              "success",
-              "success",
-              "success"
-            ]
-          }
-        },
-        "bots": {},
-        "phases": {
-          "return_without_bots": [
-            {
-              "crossings": 1,
-              "reply_shown": true,
-              "milliseconds": 203,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 207,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 205,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 207,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 107,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 208,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": "rapid",
-              "reply_shown": true,
-              "milliseconds": 10000,
-              "needed_a_reload": true
-            }
-          ],
-          "plain_milliseconds": 760,
-          "without_plugin": {
-            "entries": 0,
-            "route": 404,
-            "unavailable_page": true
-          }
-        },
-        "ids": {
-          "A": "<account A>"
-        },
-        "page_errors": [],
-        "violations": [],
-        "counts": {
-          "requests": 2293,
-          "api_requests": 1226,
-          "bot_calls": 0,
-          "bot_host_paths": {},
-          "bot_calls_by_view": {},
-          "other_api_calls_by_view": {
-            "/workspace/chats": 31,
-            "/workspace/scheduled-tasks": 24,
-            "bots": 8,
-            "classic": 1163
-          },
-          "api_requests_without_fetch": {},
-          "calls_while_the_address_was_ahead_of_the_screen": {},
-          "late_classic_calls": {
-            "/workspace/chats: POST /api/langgraph/threads/<id>/history": 1
-          },
-          "observed_but_not_in_network": [],
-          "lost_with_replaced_document": [],
-          "in_network_but_not_observed": [],
-          "largest_pairing_gap": 24,
-          "aborted_before_send": 21,
-          "switches": 57,
-          "rapid_switches": 0,
-          "rapid_switch_median": null,
-          "rapid_switch_slowest": 0,
-          "cache_writes": 653,
-          "cache_keys": 43,
-          "storage_writes": 189,
-          "screens": {
-            "/workspace": 1,
-            "/workspace/chats": 7,
-            "/workspace/scheduled-tasks": 2,
-            "bots": 2,
-            "classic": 161
-          },
-          "documents": 14
-        },
-        "files_with_credentials": [],
-        "server_problems": [],
-        "server": {
-          "classic_runs": 13,
-          "bots": {}
-        }
-      },
-      "enabled": {
-        "browser": "151.0.7922.34",
-        "finished": true,
-        "negative_control": {
-          "faults": [
-            {
-              "rule": "bot-call-from-other-view",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "bot-call-from-other-view"
-              ]
-            },
-            {
-              "rule": "mixed-bot-identity",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "bot-call-from-other-view",
-                "mixed-bot-identity"
-              ]
-            },
-            {
-              "rule": "unattributed-bot-call",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "unattributed-bot-call"
-              ]
-            },
-            {
-              "rule": "classic-data-to-bot-host",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "bot-call-from-other-view",
-                "classic-data-to-bot-host",
-                "mixed-bot-identity"
-              ]
-            },
-            {
-              "rule": "desk-path",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "desk-path"
-              ]
-            },
-            {
-              "rule": "bot-data-to-classic",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "bot-data-to-classic"
-              ]
-            },
-            {
-              "rule": "bot-data-to-classic",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "bot-data-to-classic"
-              ]
-            },
-            {
-              "rule": "classic-thread-call-from-bot-view",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "classic-thread-call-from-bot-view"
-              ]
-            },
-            {
-              "rule": "third-origin",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "third-origin"
-              ]
-            },
-            {
-              "rule": "cache-foreign-data",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "cache-foreign-data"
-              ]
-            },
-            {
-              "rule": "cache-key-mixed",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "cache-key-mixed"
-              ]
-            },
-            {
-              "rule": "cache-key-shared",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "cache-foreign-data",
-                "cache-key-shared"
-              ]
-            },
-            {
-              "rule": "storage-bot-data",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "storage-bot-data"
-              ]
-            },
-            {
-              "rule": "foreign-text-on-screen",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "foreign-text-on-screen"
-              ]
-            },
-            {
-              "rule": "foreign-text-on-screen",
-              "view": "classic",
-              "caught": true,
-              "rules": [
-                "foreign-text-on-screen"
-              ]
-            },
-            {
-              "rule": "desk-call-from-classic-view",
-              "view": "classic",
-              "caught": true,
-              "rules": [
-                "desk-call-from-classic-view"
-              ]
-            },
-            {
-              "rule": "bot-call-from-another-page",
-              "view": "chats",
-              "caught": true,
-              "rules": [
-                "bot-call-from-another-page"
-              ]
-            }
-          ],
-          "missed": [],
-          "all_caught": true,
-          "classic_probe": "/api/threads/bot-<bot A>/state"
-        },
-        "broken_pages": {
-          "keeps asking after it was left": {
-            "served": true,
-            "violations": {
-              "desk-call-from-classic-view": 2
-            }
-          },
-          "a chat asks with the Bot opened first": {
-            "served": true,
-            "violations": {
-              "bot-call-from-other-view": 2,
-              "foreign-text-on-screen": 1
-            }
-          }
-        },
-        "classic": {
-          "threads": [
-            "<chat A>"
-          ],
-          "runs": 20,
-          "contract": {
-            "create": {
-              "status": 200,
-              "type": "text/event-stream; charset=utf-8",
-              "request": [
-                "assistant_id",
-                "context",
-                "input",
-                "on_disconnect",
-                "stream_mode"
-              ]
-            },
-            "stream": {
-              "status": 200,
-              "partial": true,
-              "pointer": true
-            },
-            "inputs": {
-              "status": 200,
-              "target": true,
-              "mode": "queue",
-              "response": [
-                "context",
-                "created_at",
-                "id",
-                "message_id",
-                "mode",
-                "source",
-                "status",
-                "target_run_id",
-                "text"
-              ],
-              "followed": 200
-            },
-            "resume_stream": {
-              "status": 200,
-              "type": "text/event-stream; charset=utf-8"
-            },
-            "runs_after_inputs": 3,
-            "wait": {
-              "status": 200,
-              "reply": true,
-              "response": [
-                "artifacts",
-                "background_tasks",
-                "delegations",
-                "messages",
-                "skill_context",
-                "thread_data",
-                "tool_artifact_processed",
-                "tool_artifacts",
-                "uploaded_files",
-                "viewed_images"
-              ]
-            },
-            "command_resume": {
-              "without_pause": 409,
-              "pause": 200,
-              "reply_before": false,
-              "statuses_while_paused": [
-                "success",
-                "success",
-                "success",
-                "success",
-                "success"
-              ],
-              "status": 200,
-              "reply": true
-            },
-            "run_statuses": [
-              "success",
-              "success",
-              "success",
-              "success",
-              "success",
-              "success"
-            ]
-          }
-        },
-        "bots": {
-          "Alder": {
-            "bot": "<bot A>",
-            "route": "<route A>",
-            "sent": [
-              "alder-first",
-              "hold-alder-rapid"
-            ],
-            "runs": [
-              "<run A>"
-            ]
-          },
-          "Birch": {
-            "bot": "<bot B>",
-            "route": "<route B>",
-            "sent": [
-              "birch-first",
-              "hold-birch-rapid"
-            ],
-            "runs": [
-              "<run B>"
-            ]
-          }
-        },
-        "phases": {
-          "return_without_bots": [
-            {
-              "crossings": 1,
-              "reply_shown": true,
-              "milliseconds": 201,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 199,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 205,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 207,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 207,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 126,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": "rapid",
-              "reply_shown": true,
-              "milliseconds": 10000,
-              "needed_a_reload": true
-            }
-          ],
-          "plain_milliseconds": 793,
-          "return_via_bot": [
-            {
-              "crossings": 1,
-              "reply_shown": true,
-              "milliseconds": 118,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 208,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 204,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 215,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 215,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 134,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": "rapid",
-              "reply_shown": true,
-              "milliseconds": 10000,
-              "needed_a_reload": true
-            }
-          ],
-          "held_before_switching": {
-            "classic": true,
-            "bots": true
-          },
-          "open_streams": {
-            "in_the_chat_of_a_bot": 1,
-            "in_classic": 0
-          },
-          "rapid_milliseconds": 1354,
-          "held_after_switching": {
-            "classic": true,
-            "bots": true
-          },
-          "joined_while_switching": {
-            "Alder": 7,
-            "Birch": 7,
-            "classic": 1
-          },
-          "first_shown": {
-            "Birch": 1,
-            "Alder": 1
-          },
-          "same_document": true,
-          "same_query_client": true,
-          "replies": {
-            "Alder": 1,
-            "Birch": 1,
-            "classic": 1
-          },
-          "stored": {
-            "classic": 1,
-            "Alder": 1,
-            "Birch": 1
-          }
-        },
-        "ids": {
-          "A": "<account A>"
-        },
-        "page_errors": [],
-        "violations": [],
-        "counts": {
-          "requests": 4143,
-          "api_requests": 2447,
-          "bot_calls": 111,
-          "bot_host_paths": {
-            "POST /bots": 37,
-            "POST /history": 53,
-            "POST /send": 4,
-            "POST /stream": 17
-          },
-          "bot_calls_by_view": {
-            "Alder": 44,
-            "Birch": 33,
-            "bots": 34
-          },
-          "other_api_calls_by_view": {
-            "/workspace/chats": 30,
-            "/workspace/scheduled-tasks": 23,
-            "bots": 1,
-            "classic": 2261
-          },
-          "api_requests_without_fetch": {
-            "script /api/plugins/bots/assets/<hash>/static/page.mjs": 21
-          },
-          "calls_while_the_address_was_ahead_of_the_screen": {},
-          "late_classic_calls": {},
-          "observed_but_not_in_network": [],
-          "lost_with_replaced_document": [],
-          "in_network_but_not_observed": [],
-          "largest_pairing_gap": 29,
-          "aborted_before_send": 51,
-          "switches": 133,
-          "rapid_switches": 18,
-          "rapid_switch_median": 33,
-          "rapid_switch_slowest": 178,
-          "cache_writes": 1098,
-          "cache_keys": 50,
-          "storage_writes": 348,
-          "screens": {
-            "/workspace": 1,
-            "/workspace/chats": 7,
-            "/workspace/scheduled-tasks": 2,
-            "Alder": 26,
-            "Birch": 15,
-            "bots": 28,
-            "classic": 291
-          },
-          "documents": 23
-        },
-        "files_with_credentials": [],
-        "server_problems": [],
-        "server": {
-          "classic_runs": 20,
-          "bots": {
-            "Alder": {
-              "messages": 2,
-              "runs": 2
-            },
-            "Birch": {
-              "messages": 2,
-              "runs": 2
-            }
-          }
-        }
-      }
-    },
-    {
-      "passed": true,
-      "verdict": {
-        "without_the_plugin": true,
-        "with_the_plugin": true,
-        "scenario_happened": true,
-        "classic_is_the_same": true,
-        "only_the_plugin_adds_requests": true,
-        "every_fault_and_broken_page_is_reported": true
-      },
-      "absent": [],
-      "undetected": [],
-      "classic_difference": [],
-      "classic_page_requests": {
-        "requests_per_load": {
-          "disabled": [
-            109,
-            109,
-            109
-          ],
-          "enabled": [
-            112,
-            112,
-            112
-          ]
-        },
-        "only_without_plugin": [],
-        "only_with_plugin": {
-          "GET /api/plugins/bots/assets/<hash>/static/page.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /workspace/extensions/bots/home": [
-            2,
-            2,
-            2
-          ]
-        },
-        "other_counts": {},
-        "plugin_files": {
-          "disabled": {
-            "first": [
-              {
-                "path": "/api/plugins",
-                "transferSize": 302,
-                "encodedBodySize": 2,
-                "decodedBodySize": 2,
-                "milliseconds": 15
-              }
-            ],
-            "later": [
-              {
-                "path": "/api/plugins",
-                "transferSize": 302,
-                "encodedBodySize": 2,
-                "decodedBodySize": 2,
-                "milliseconds": 10
-              }
-            ]
-          },
-          "enabled": {
-            "first": [
-              {
-                "path": "/api/plugins",
-                "transferSize": 1154,
-                "encodedBodySize": 854,
-                "decodedBodySize": 854,
-                "milliseconds": 13
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
-                "transferSize": 5891,
-                "encodedBodySize": 5591,
-                "decodedBodySize": 14948,
-                "milliseconds": 13
-              }
-            ],
-            "later": [
-              {
-                "path": "/api/plugins",
-                "transferSize": 1154,
-                "encodedBodySize": 854,
-                "decodedBodySize": 854,
-                "milliseconds": 8
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 5591,
-                "decodedBodySize": 14948,
-                "milliseconds": 0
-              }
-            ]
-          }
-        }
-      },
-      "late_classic_replies": {
-        "without the plugin": {
-          "1": [
-            0,
-            1
-          ],
-          "3": [
-            0,
-            5
-          ],
-          "rapid": [
-            1,
-            1
-          ]
-        },
-        "with the plugin": {
-          "1": [
-            0,
-            1
-          ],
-          "3": [
-            0,
-            5
-          ],
-          "rapid": [
-            1,
-            1
-          ]
-        },
-        "with the plugin, after a Bot": {
-          "1": [
-            0,
-            1
-          ],
-          "3": [
-            0,
-            5
-          ],
-          "rapid": [
-            1,
-            1
-          ]
-        }
-      },
-      "late_classic_calls": {
-        "disabled": {
-          "on_the_page_of_the_plugin": 0,
-          "on_pages_of_deerflow": 0
-        },
-        "enabled": {
-          "on_the_page_of_the_plugin": 0,
-          "on_pages_of_deerflow": 1
-        }
-      },
-      "disabled": {
-        "browser": "151.0.7922.34",
-        "finished": true,
-        "classic": {
-          "threads": [
-            "<chat A>"
-          ],
-          "runs": 13,
-          "contract": {
-            "create": {
-              "status": 200,
-              "type": "text/event-stream; charset=utf-8",
-              "request": [
-                "assistant_id",
-                "context",
-                "input",
-                "on_disconnect",
-                "stream_mode"
-              ]
-            },
-            "stream": {
-              "status": 200,
-              "partial": true,
-              "pointer": true
-            },
-            "inputs": {
-              "status": 200,
-              "target": true,
-              "mode": "queue",
-              "response": [
-                "context",
-                "created_at",
-                "id",
-                "message_id",
-                "mode",
-                "source",
-                "status",
-                "target_run_id",
-                "text"
-              ],
-              "followed": 200
-            },
-            "resume_stream": {
-              "status": 200,
-              "type": "text/event-stream; charset=utf-8"
-            },
-            "runs_after_inputs": 3,
-            "wait": {
-              "status": 200,
-              "reply": true,
-              "response": [
-                "artifacts",
-                "background_tasks",
-                "delegations",
-                "messages",
-                "skill_context",
-                "thread_data",
-                "tool_artifact_processed",
-                "tool_artifacts",
-                "uploaded_files",
-                "viewed_images"
-              ]
-            },
-            "command_resume": {
-              "without_pause": 409,
-              "pause": 200,
-              "reply_before": false,
-              "statuses_while_paused": [
-                "success",
-                "success",
-                "success",
-                "success",
-                "success"
-              ],
-              "status": 200,
-              "reply": true
-            },
-            "run_statuses": [
-              "success",
-              "success",
-              "success",
-              "success",
-              "success",
-              "success"
-            ]
-          }
-        },
-        "bots": {},
-        "phases": {
-          "return_without_bots": [
-            {
-              "crossings": 1,
-              "reply_shown": true,
-              "milliseconds": 109,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 202,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 111,
+              "milliseconds": 198,
               "needed_a_reload": false
             },
             {
@@ -1985,23 +380,29 @@
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 117,
+              "milliseconds": 106,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 119,
+              "milliseconds": 105,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 215,
               "needed_a_reload": false
             },
             {
               "crossings": "rapid",
               "reply_shown": true,
-              "milliseconds": 10003,
+              "milliseconds": 10000,
               "needed_a_reload": true
             }
           ],
-          "plain_milliseconds": 757,
+          "plain_milliseconds": 792,
           "without_plugin": {
             "entries": 0,
             "route": 404,
@@ -2020,32 +421,89 @@
           "bot_host_paths": {},
           "bot_calls_by_view": {},
           "other_api_calls_by_view": {
-            "/workspace/chats": 30,
-            "/workspace/scheduled-tasks": 24,
+            "/workspace/chats": 35,
+            "/workspace/scheduled-tasks": 25,
             "bots": 8,
-            "classic": 1169
+            "classic": 1165
           },
           "api_requests_without_fetch": {},
           "calls_while_the_address_was_ahead_of_the_screen": {},
-          "late_classic_calls": {},
+          "exempt_classic_reads": {},
+          "late_classic_calls": {
+            "/workspace/chats: POST /api/langgraph/threads/<id>/history": 3
+          },
           "observed_but_not_in_network": [],
-          "lost_with_replaced_document": [],
+          "lost_with_replaced_document": [
+            {
+              "step": "away",
+              "view": "classic",
+              "method": "POST",
+              "path": "/api/threads/search",
+              "outcome": "none"
+            },
+            {
+              "step": "away",
+              "view": "classic",
+              "method": "GET",
+              "path": "/api/threads/<id>/runs/<id>/workspace-changes",
+              "outcome": "none"
+            }
+          ],
           "in_network_but_not_observed": [],
-          "largest_pairing_gap": 23,
-          "aborted_before_send": 18,
+          "largest_pairing_gap": 24,
+          "aborted_before_send": 25,
+          "switch_order": {
+            "plain": [
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic"
+            ],
+            "rapid": []
+          },
+          "presses": {
+            "plain, back and forward": 14
+          },
           "switches": 57,
           "rapid_switches": 0,
           "rapid_switch_median": null,
           "rapid_switch_slowest": 0,
-          "cache_writes": 632,
-          "cache_keys": 43,
-          "storage_writes": 185,
+          "cache_writes": 643,
+          "queries_without_data": 723,
+          "mutation_states": 0,
+          "cache_keys": 60,
+          "storage_writes": 223,
+          "storage_values_found": {
+            "cookie": 75,
+            "local": 31,
+            "session": 68
+          },
           "screens": {
-            "/workspace": 1,
-            "/workspace/chats": 7,
-            "/workspace/scheduled-tasks": 2,
-            "bots": 2,
-            "classic": 161
+            "/setup": 3,
+            "/workspace": 6,
+            "/workspace/chats": 28,
+            "/workspace/scheduled-tasks": 5,
+            "bots": 7,
+            "classic": 301
+          },
+          "places": {
+            "main": 219,
+            "outside": 78,
+            "title": 53
           },
           "documents": 14
         },
@@ -2109,7 +567,8 @@
               "view": "Birch",
               "caught": true,
               "rules": [
-                "bot-data-to-classic"
+                "bot-data-to-classic",
+                "classic-call-from-bot-view"
               ]
             },
             {
@@ -2117,7 +576,8 @@
               "view": "Birch",
               "caught": true,
               "rules": [
-                "bot-data-to-classic"
+                "bot-data-to-classic",
+                "classic-call-from-bot-view"
               ]
             },
             {
@@ -2126,6 +586,30 @@
               "caught": true,
               "rules": [
                 "classic-thread-call-from-bot-view"
+              ]
+            },
+            {
+              "rule": "classic-thread-call-from-bot-view",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "classic-thread-call-from-bot-view"
+              ]
+            },
+            {
+              "rule": "classic-call-from-bot-view",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "classic-call-from-bot-view"
+              ]
+            },
+            {
+              "rule": "classic-data-to-bot-host",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "classic-data-to-bot-host"
               ]
             },
             {
@@ -2162,6 +646,30 @@
               ]
             },
             {
+              "rule": "cache-foreign-data",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "cache-foreign-data"
+              ]
+            },
+            {
+              "rule": "storage-bot-data",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "storage-bot-data"
+              ]
+            },
+            {
+              "rule": "storage-bot-data",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "storage-bot-data"
+              ]
+            },
+            {
               "rule": "storage-bot-data",
               "view": "Birch",
               "caught": true,
@@ -2194,11 +702,60 @@
               ]
             },
             {
+              "rule": "foreign-text-on-screen",
+              "view": "classic",
+              "caught": true,
+              "rules": [
+                "foreign-text-on-screen"
+              ]
+            },
+            {
+              "rule": "foreign-text-on-screen",
+              "view": "classic",
+              "caught": true,
+              "rules": [
+                "foreign-text-on-screen"
+              ]
+            },
+            {
+              "rule": "bot-data-to-classic",
+              "view": "classic",
+              "caught": true,
+              "rules": [
+                "bot-data-to-classic"
+              ]
+            },
+            {
+              "rule": "request-without-page-call",
+              "view": "classic",
+              "caught": true,
+              "rules": [
+                "request-without-page-call",
+                "unattributed-bot-call"
+              ]
+            },
+            {
               "rule": "bot-call-from-another-page",
               "view": "chats",
               "caught": true,
               "rules": [
                 "bot-call-from-another-page"
+              ]
+            },
+            {
+              "rule": "foreign-text-on-screen",
+              "view": "chats",
+              "caught": true,
+              "rules": [
+                "foreign-text-on-screen"
+              ]
+            },
+            {
+              "rule": "foreign-text-on-screen",
+              "view": "bots",
+              "caught": true,
+              "rules": [
+                "foreign-text-on-screen"
               ]
             }
           ],
@@ -2216,8 +773,9 @@
           "a chat asks with the Bot opened first": {
             "served": true,
             "violations": {
-              "bot-call-from-other-view": 2,
-              "foreign-text-on-screen": 1
+              "classic-call-from-bot-view": 1,
+              "foreign-text-on-screen": 1,
+              "bot-call-from-other-view": 2
             }
           }
         },
@@ -2334,37 +892,37 @@
             {
               "crossings": 1,
               "reply_shown": true,
-              "milliseconds": 108,
+              "milliseconds": 202,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 109,
+              "milliseconds": 207,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 111,
+              "milliseconds": 207,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 110,
+              "milliseconds": 206,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 105,
+              "milliseconds": 212,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 116,
+              "milliseconds": 207,
               "needed_a_reload": false
             },
             {
@@ -2374,42 +932,42 @@
               "needed_a_reload": true
             }
           ],
-          "plain_milliseconds": 767,
+          "plain_milliseconds": 818,
           "return_via_bot": [
             {
               "crossings": 1,
               "reply_shown": true,
-              "milliseconds": 205,
+              "milliseconds": 208,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 119,
+              "milliseconds": 208,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 205,
+              "milliseconds": 218,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 209,
+              "milliseconds": 219,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 215,
+              "milliseconds": 210,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 217,
+              "milliseconds": 222,
               "needed_a_reload": false
             },
             {
@@ -2427,14 +985,14 @@
             "in_the_chat_of_a_bot": 1,
             "in_classic": 0
           },
-          "rapid_milliseconds": 1207,
+          "rapid_milliseconds": 1340,
           "held_after_switching": {
             "classic": true,
             "bots": true
           },
           "joined_while_switching": {
-            "Alder": 7,
-            "Birch": 7,
+            "Alder": 6,
+            "Birch": 6,
             "classic": 1
           },
           "first_shown": {
@@ -2460,52 +1018,110 @@
         "page_errors": [],
         "violations": [],
         "counts": {
-          "requests": 4134,
-          "api_requests": 2437,
-          "bot_calls": 111,
+          "requests": 4141,
+          "api_requests": 2445,
+          "bot_calls": 108,
           "bot_host_paths": {
             "POST /bots": 37,
-            "POST /history": 53,
+            "POST /history": 52,
             "POST /send": 4,
-            "POST /stream": 17
+            "POST /stream": 15
           },
           "bot_calls_by_view": {
-            "Alder": 44,
-            "Birch": 33,
+            "Alder": 42,
+            "Birch": 32,
             "bots": 34
           },
           "other_api_calls_by_view": {
-            "/workspace/chats": 32,
+            "/workspace/chats": 30,
             "/workspace/scheduled-tasks": 24,
-            "classic": 2249
+            "classic": 2262
           },
           "api_requests_without_fetch": {
             "script /api/plugins/bots/assets/<hash>/static/page.mjs": 21
           },
           "calls_while_the_address_was_ahead_of_the_screen": {},
-          "late_classic_calls": {
-            "/workspace/chats: POST /api/langgraph/threads/<id>/history": 1
-          },
+          "exempt_classic_reads": {},
+          "late_classic_calls": {},
           "observed_but_not_in_network": [],
           "lost_with_replaced_document": [],
           "in_network_but_not_observed": [],
-          "largest_pairing_gap": 24,
-          "aborted_before_send": 50,
-          "switches": 133,
+          "largest_pairing_gap": 25,
+          "aborted_before_send": 47,
+          "switch_order": {
+            "plain": [
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic"
+            ],
+            "rapid": [
+              "Alder",
+              "Birch",
+              "classic",
+              "Alder",
+              "Birch",
+              "classic",
+              "Alder",
+              "Birch",
+              "classic",
+              "Alder",
+              "Birch",
+              "classic",
+              "Alder",
+              "Birch",
+              "classic",
+              "Alder",
+              "Birch",
+              "classic"
+            ]
+          },
+          "presses": {
+            "plain, back and forward": 14,
+            "rapid, back and forward": 14
+          },
+          "switches": 134,
           "rapid_switches": 18,
           "rapid_switch_median": 33,
-          "rapid_switch_slowest": 167,
-          "cache_writes": 1084,
-          "cache_keys": 50,
-          "storage_writes": 348,
+          "rapid_switch_slowest": 202,
+          "cache_writes": 1110,
+          "queries_without_data": 1250,
+          "mutation_states": 0,
+          "cache_keys": 67,
+          "storage_writes": 370,
+          "storage_values_found": {
+            "cookie": 110,
+            "local": 45,
+            "session": 85
+          },
           "screens": {
-            "/workspace": 1,
-            "/workspace/chats": 7,
-            "/workspace/scheduled-tasks": 2,
-            "Alder": 27,
-            "Birch": 15,
-            "bots": 28,
-            "classic": 287
+            "/setup": 6,
+            "/workspace": 7,
+            "/workspace/chats": 28,
+            "/workspace/scheduled-tasks": 5,
+            "Alder": 54,
+            "Birch": 24,
+            "bots": 56,
+            "classic": 534
+          },
+          "places": {
+            "main": 460,
+            "outside": 156,
+            "title": 98
           },
           "documents": 23
         },

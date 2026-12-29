@@ -4,8 +4,8 @@ import {join} from 'node:path';
 
 import {observe} from '../native_browser_observe.mjs';
 import {ask, browser, call, finish, job, options, settles, shareSecrets, sleep, until} from './browser.mjs';
-import {judge, LATE, lateClassicCalls, operationOf, pair, ROUTE, RULES} from './gate1_audit.mjs';
-import {watchBots} from './gate1_observe.mjs';
+import {described, exemptReads, judge, lateClassicCalls, operationOf, pair, ROUTE, RULES} from './gate1_audit.mjs';
+import {watchBots, watchRest} from './gate1_observe.mjs';
 
 const enabled = job.variant === 'enabled';
 const HOME = '/workspace/extensions/bots/home';
@@ -21,6 +21,7 @@ const outcomes = new Map();
 const loads = [];
 const pageErrors = [];
 const switches = [];
+const presses = [];
 const contract = {};
 const classic = {threads: [], runs: 0, contract};
 const phases = {};
@@ -38,11 +39,12 @@ const nameAborts = () => {
   window.fetch = (input, init) => fetch(input, init).catch(error => { throw init?.signal?.aborted ? new DOMException('AbortError', 'AbortError') : error; });
 };
 await context.addInitScript({content: `${job.nameAborts ? `(${nameAborts})();` : ''}
-(${observe})();\n(${watchBots})(${JSON.stringify(HOME)});`});
+(${observe})();\n(${watchBots})(${JSON.stringify(HOME)});\n(${watchRest})();`});
 const ended = new Set();
-context.on('request', request => network.push({request, url: request.url(), method: request.method(), body: request.postData() ?? undefined, kind: request.resourceType(), seen: Date.now(), step}));
+context.on('request', request => network.push({request, url: request.url(), method: request.method(), body: request.postData() ?? undefined, kind: request.resourceType(), headers: request.headers(), seen: Date.now(), step}));
 for (const event of ['requestfinished', 'requestfailed']) context.on(event, request => ended.add(request));
 const page = await context.newPage();
+page.on('websocket', socket => network.push({request: socket, url: socket.url(), method: 'GET', kind: 'websocket', seen: Date.now(), step}));
 page.on('pageerror', error => pageErrors.push({step, message: error.message.slice(0, 200)}));
 
 const main = () => page.locator('main').first();
@@ -65,7 +67,9 @@ async function collect(into = target) {
     for (const list of ['cache', 'storage', 'screens']) recording[list].length = 0;
     return copy;
   });
-  for (const list of ['cache', 'storage', 'screens']) into[list].push(...part[list].map(entry => ({...entry, step})));
+  // Page code cannot read these cookies, but every request carries them.
+  const hidden = (await context.cookies()).filter(({httpOnly}) => httpOnly).map(({name, value}) => ({store: 'cookie', method: 'found', key: name, value}));
+  for (const list of ['cache', 'storage', 'screens']) into[list].push(...[...part[list], ...(list === 'storage' ? hidden : [])].map(entry => ({...entry, step})));
 }
 
 async function load(address) {
@@ -207,7 +211,7 @@ const pluginLoads = async () => (await page.evaluate(() => performance.getEntrie
 
 const follow = address => page.locator(`a[href="${address}"]`).first().click();
 /** Pages of DeerFlow for the same switching without a Bot. */
-const PLAIN = {chats: CHATS, tasks: '/workspace/scheduled-tasks'};
+const PLAIN = {chats: CHATS, tasks: '/workspace/scheduled-tasks', bots: HOME};
 
 const addressOf = name => name in bots ? HOME : PLAIN[name] ?? `${CHATS}/${thread}`;
 const at = name => page.waitForURL(url => url.pathname === addressOf(name), {waitUntil: 'commit'});
@@ -218,6 +222,7 @@ async function press(button) {
   const next = await place() + (button === 'Back' ? -1 : 1);
   await page[`go${button}`]({waitUntil: 'commit'});
   await until(async () => await place() === next, `the end of ${button}`, 15000, 5);
+  presses.push({step});
 }
 
 /** One switch by clicks. It waits for the next thing to click, and for nothing else. */
@@ -440,7 +445,8 @@ function learnRuns() {
   }
 }
 
-const audited = part => judge(part, network.filter(entry => part !== recording || entry.seen >= started), {scopes, bots, origin: job.origin});
+const rules = () => ({scopes, bots, origin: job.origin, threads: classic.threads});
+const audited = part => judge(part, network.filter(entry => part !== recording || entry.seen >= started), rules());
 
 /** Faults in the live page: the rule that must report it, the view to start from, and what happens. */
 const FAULTS = [
@@ -452,20 +458,36 @@ const FAULTS = [
   ['bot-data-to-classic', 'Birch', ({probe}) => fetch(probe)],
   ['bot-data-to-classic', 'Birch', ({run, post}) => post('/api/threads/search', {metadata: {run}})],
   ['classic-thread-call-from-bot-view', 'Birch', ({thread}) => fetch(`/api/threads/${thread}/runs`)],
+  ['classic-thread-call-from-bot-view', 'Birch', ({thread, post}) => post(`/api/langgraph/threads/${thread}`, {metadata: {}}, 'PATCH')],
+  ['classic-call-from-bot-view', 'Birch', () => fetch('/api/models')],
+  ['classic-data-to-bot-host', 'Birch', ({route, birch, thread, post}) => post(route + 'history', birch, 'POST', {'X-Fault': thread})],
   ['third-origin', 'Birch', () => fetch('http://third.invalid/').catch(() => undefined)],
   ['cache-foreign-data', 'Birch', ({text}) => window.nativeBrowser.client.setQueryData(['fault', 'data'], {text})],
   ['cache-key-mixed', 'Birch', ({birch}) => window.nativeBrowser.client.setQueryData(['fault', birch.route], 1)],
   ['cache-key-shared', 'Birch', ({alder, birch}) => [alder, birch].forEach(bot => window.nativeBrowser.client.setQueryData(['fault', 'shared'], bot))],
-  ['storage-bot-data', 'Birch', ({alder}) => sessionStorage.setItem('fault', alder.bot)],
+  ['cache-foreign-data', 'Birch', ({text}) => window.nativeBrowser.client.getMutationCache().build(window.nativeBrowser.client, {mutationFn: async () => text}).execute()],
+  ['storage-bot-data', 'Birch', ({alder, briefly}) => briefly(() => sessionStorage.setItem('fault', alder.bot), () => sessionStorage.removeItem('fault'))],
+  ['storage-bot-data', 'Birch', ({alder, briefly}) => briefly(() => { localStorage.fault = alder.bot; }, () => { delete localStorage.fault; })],
+  ['storage-bot-data', 'Birch', ({alder, briefly}) => briefly(() => { document.cookie = `fault=${alder.bot}; path=/`; }, () => { document.cookie = 'fault=; path=/; max-age=0'; })],
   ['foreign-text-on-screen', 'Birch', ({text, plant}) => plant([...document.querySelectorAll('main section > div')].find(element => element.shadowRoot).shadowRoot, text)],
   ['foreign-text-on-screen', 'classic', ({text, plant}) => plant(document.querySelector('main'), text)],
   ['desk-call-from-classic-view', 'classic', ({route, post}) => post(route + 'bots', {})],
+  ['foreign-text-on-screen', 'classic', ({text, plant}) => plant(document.body, text)],
+  ['foreign-text-on-screen', 'classic', ({text, briefly}) => { const old = document.title; briefly(() => { document.title = text; }, () => { document.title = old; }); }],
+  ['bot-data-to-classic', 'classic', ({alder}) => fetch('/api/v1/auth/me', {headers: {'X-Fault': alder.bot}})],
+  ['request-without-page-call', 'classic', ({route, alder}) => navigator.sendBeacon(route + 'history', new Blob([JSON.stringify(alder)], {type: 'application/json'}))],
   ['bot-call-from-another-page', 'chats', ({route, post}) => post(route + 'bots', {})],
+  ['foreign-text-on-screen', 'chats', ({text, plant}) => plant(document.querySelector('main'), text)],
+  ['foreign-text-on-screen', 'bots', ({thread, plant}) => plant([...document.querySelectorAll('main section > div')].find(element => element.shadowRoot).shadowRoot, thread)],
 ];
 
 const tools = () => ({
-  post: (path, body) => fetch(path, {method: 'POST', body: JSON.stringify(body), headers: {'Content-Type': 'application/json',
-    'X-CSRF-Token': decodeURIComponent(document.cookie.match(/csrf_token=([^;]+)/)[1])}}),
+  post: (path, body, method = 'POST', headers = {}) => fetch(path, {method, body: JSON.stringify(body), headers: {'Content-Type': 'application/json',
+    'X-CSRF-Token': decodeURIComponent(document.cookie.match(/csrf_token=([^;]+)/)[1]), ...headers}}),
+  briefly(start, stop) {
+    start();
+    setTimeout(stop, 200);
+  },
   plant(root, text) {
     const note = Object.assign(document.createElement('p'), {textContent: text});
     root.append(note);
@@ -482,17 +504,18 @@ async function negativeControl() {
   for (const [rule, view, fault] of FAULTS) {
     if (current !== view) await open(view);
     current = view;
+    if (view === 'bots') await page.locator('.bot').first().waitFor();
     await sleep(100);
     await collect();
     const part = target = fresh();
     const from = network.length;
     await page.evaluate(`Promise.resolve((${fault})({...${JSON.stringify(facts)}, ...(${tools})()})).then(() => undefined)`);
-    const rules = () => [...new Set(judge(part, network.slice(from), {scopes, bots, origin: job.origin}).map(item => item.rule))].sort();
+    const found = () => [...new Set(judge(part, network.slice(from), rules()).map(item => item.rule))].sort();
     const caught = await settles(until(async () => {
       await collect(part);
-      return rules().includes(rule);
+      return found().includes(rule);
     }, rule, 3000));
-    results.push({rule, view, caught, rules: rules()});
+    results.push({rule, view, caught, rules: found()});
     target = fresh();
   }
   return {faults: results, missed: RULES.filter(rule => !results.some(item => item.rule === rule && item.caught)), all_caught: results.every(item => item.caught), classic_probe: probe};
@@ -510,7 +533,7 @@ async function brokenPage(name) {
   const from = network.length;
   await visits();
   await collect(part);
-  const found = judge(part, network.slice(from), {scopes, bots, origin: job.origin});
+  const found = judge(part, network.slice(from), rules());
   target = fresh();
   return {served: network.findLast(entry => entry.url.endsWith('/page.mjs')).url !== old,
     violations: Object.fromEntries(Object.entries(Object.groupBy(found, item => item.rule)).map(([rule, list]) => [rule, list.length]))};
@@ -595,20 +618,27 @@ const rapidSwitches = switches.filter(entry => entry.step === 'rapid').map(entry
 if (job.screenshots) {
   writeFileSync(join(job.screenshots, 'calls.json'), JSON.stringify(recording.calls.map(entry => ({at: entry.at - started, step: entry.step, view: entry.view, method: entry.method,
     url: entry.url.replace(job.origin, ''), unsent: entry.unsent, outcome: outcomes.get(entry.id)})), null, 1));
+  writeFileSync(join(job.screenshots, 'recording.json'), JSON.stringify({scopes, screens: recording.screens, cache: recording.cache,
+    storage: recording.storage.map(({store, method, key, view: at}) => ({store, method, key, view: at})), headers: tally(network, entry => Object.keys(entry.headers ?? {}).sort().join(' '))}, null, 1));
 }
 finish({...report, classic, bots, phases, ids: {A: person.id}, page_errors: pageErrors,
-  violations: violations.filter(({rule}) => rule !== LATE).map(({rule, view, method, url, step: at, key, text, since_switch}) => ({rule, view, step: at, ...(url ? {method, path: general(url), since_switch} : {}), ...(key ? {key} : {}), ...(text ? {text: text.slice(-200)} : {})})),
+  violations: violations.map(item => described(item, general)),
   counts: {
     requests: requests.length, api_requests: requests.filter(isApi).length, bot_calls: requests.filter(isBotCall).length,
     bot_host_paths: tally(requests.filter(isBotCall), entry => `${entry.method} /${operationOf(entry, job.origin)}`),
     bot_calls_by_view: tally(sent.filter(isBotCall), entry => entry.view), other_api_calls_by_view: tally(sent.filter(entry => !isBotCall(entry)), entry => entry.view),
     api_requests_without_fetch: tally(requests.filter(entry => isApi(entry) && !['fetch', 'xhr'].includes(entry.kind)), entry => `${entry.kind} ${general(entry.url)}`),
     calls_while_the_address_was_ahead_of_the_screen: tally(sent.filter(entry => isBotView(entry) !== (entry.address === HOME)), entry => `${entry.view} ${general(entry.url)}`),
+    exempt_classic_reads: tally(exemptReads(sent, rules()), entry => `${entry.view}: ${entry.method} ${general(entry.url)}`),
     late_classic_calls: tally(late, entry => `${isBotView(entry) ? 'page of the plugin' : entry.view}: ${entry.method} ${general(entry.url)}`),
     observed_but_not_in_network: matched.missing.map(brief), lost_with_replaced_document: matched.replaced.map(brief),
     in_network_but_not_observed: matched.extra.map(brief), largest_pairing_gap: Math.round(matched.gap),
     aborted_before_send: recording.calls.filter(entry => entry.unsent).length,
+    switch_order: Object.fromEntries(['plain', 'rapid'].map(name => [name, switches.filter(entry => entry.step === name).map(entry => entry.to)])),
+    presses: tally(presses, entry => entry.step),
     switches: switches.length, rapid_switches: rapidSwitches.length, rapid_switch_median: rapidSwitches[Math.floor(rapidSwitches.length / 2)] ?? null, rapid_switch_slowest: slowest(rapidSwitches),
-    cache_writes: recording.cache.length, cache_keys: new Set(recording.cache.map(entry => entry.key)).size, storage_writes: recording.storage.length,
-    screens: tally(recording.screens, entry => entry.view), documents: loads.length,
+    cache_writes: recording.cache.filter(entry => !entry.state).length, queries_without_data: recording.cache.filter(entry => entry.state === 'query').length,
+    mutation_states: recording.cache.filter(entry => entry.state === 'mutation').length, cache_keys: new Set(recording.cache.map(entry => entry.key)).size, storage_writes: recording.storage.filter(entry => entry.method !== 'found').length,
+    storage_values_found: tally(recording.storage.filter(entry => entry.method === 'found'), entry => entry.store),
+    screens: tally(recording.screens, entry => entry.view), places: tally(recording.screens, entry => entry.place ?? 'main'), documents: loads.length,
   }});
