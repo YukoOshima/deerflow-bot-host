@@ -23,9 +23,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path[:0] = [str(ROOT), str(HERE / 'tests')]
 
+from fake_desk import FakeDesk
+
 import native_browser as native
 import owner_browser as owned
-from fake_desk import FakeDesk
 
 WORK = ROOT / '.state-bots-extension'
 PACKAGE = HERE / 'deerflow_extension_bots'

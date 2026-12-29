@@ -21,10 +21,9 @@ from fastapi import FastAPI
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 
-from fake_desk import FakeDesk, frame
-
 import deerflow_extension_bots as package
 from deerflow_extension_bots import router
+from fake_desk import FakeDesk, frame
 
 USER = '11111111-1111-4111-8111-111111111111'
 ORIGIN = 'http://localhost:2026'

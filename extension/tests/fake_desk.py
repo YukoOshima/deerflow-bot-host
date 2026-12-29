@@ -70,8 +70,6 @@ class FakeDesk:
         mode = body.get('bot', '')
         if mode == 'hang':
             await asyncio.sleep(3600)
-        if mode == 'slow':
-            await asyncio.sleep(2)
         if mode.isdigit():
             page = b'<html>private detail</html>'
             extra = 'Location: http://127.0.0.1:1/elsewhere\r\n' if mode.startswith('3') else ''

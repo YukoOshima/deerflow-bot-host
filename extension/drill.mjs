@@ -19,10 +19,10 @@ const timings = {};
 const network = [];
 const frames = [];
 const probes = new Set();
+const absences = [];
 const pageErrors = [];
 const names = new Map();
 let step = 'start';
-let expected = null;
 
 /** Report every change of the visible text, also inside open shadow roots, where an extension page lives. */
 function observe() {
@@ -102,7 +102,6 @@ async function open(context, name, address = '/login') {
 }
 
 async function submit(page, who, secret = people[who].secret) {
-  expected = who;
   await page.locator('#email').fill(people[who].email);
   for (const field of await page.locator('input[type=password]').all()) await field.fill(secret);
   await page.locator('form button[type=submit]').click();
@@ -311,6 +310,7 @@ try {
   const heapBefore = await heapHolds(first, 'alder-first');
   check('control: the Bot, a live reply and a draft of A are on the page', ['Alder', 'alder-first', 'alder-draft'].every(text => before.text.includes(text)) && heapBefore > 0, {heap: heapBefore});
   await signOut(first);
+  const signedOut = network.findLast(entry => entry.page === 'first' && entry.path === '/api/v1/auth/logout').ended;
   await clean('nothing of A remains after the sign-out', first, null);
   await toLogin(first);
   const switched = Date.now();
@@ -356,6 +356,7 @@ try {
   step = 'stale tab';
   await signOut(first);
   await toLogin(first);
+  absences.push({name: 'A, in the same tab, from 250 ms after its sign-out until it signs in again', owner: 'A', from: signedOut + 250, to: Date.now()});
   await submit(first, 'A');
   await openBot(first, 'A');
   await shown(first, 'Alder: alder-first');
@@ -374,6 +375,8 @@ try {
   report.host_cache_keeps_the_account_id_in_a_stale_tab = (await first.evaluate(() => window.drill.residue().cache)).includes(scopes.A.id);
   await sleep(6000);
   check('the open tab of A never shows a Bot of B', !(await first.evaluate(() => window.drill.residue().text)).includes('Birch'));
+  absences.push({name: 'A, in its open tab, from 1 s after the first refusal until A is back', owner: 'A', from: refusal.ended + 1000, to: Date.now()},
+    {name: 'B, in the open tab of A, while B is signed in', owner: 'B', from: flipped, to: Date.now()});
   await flip(second, 'A');
   check('the Bots return to that tab when A is back, without a reload', await settles(card(first, 'A').waitFor({timeout: 10000})) && await documentOf(first) === stale);
   await card(first, 'A').click();
@@ -490,6 +493,11 @@ try {
   await ask({op: 'plugin', state: 'enabled'});
   await first.goto(job.origin + '/workspace/chats/new');
   check('the entry returns with the plugin', await settles(entryOf(first).waitFor()));
+  const views = frames.filter(frame => frame.page === 'first');
+  const seen = (owner, from, to) => views.filter((frame, index) => frame.at < to && (views[index + 1]?.at ?? Infinity) > from && ownersOf(frame.text, scopes, ['bot']).includes(owner)).length;
+  const scan = absences.map(({name, owner, from, to}) => ({name, seconds: Math.round((to - from) / 1000), frames_with_it: seen(owner, from, to), frames_with_it_in_the_10_s_before: seen(owner, from - 10000, from)}));
+  check('no recorded change of the visible text showed the other account at any time', scan.length === 3 && scan.every(item => !item.frames_with_it)
+    && scan.filter(item => item.name.startsWith('A')).every(item => item.frames_with_it_in_the_10_s_before), scan);
   report.finished = true;
 } catch (error) {
   report.error = {step, message: error.message.split('\n').slice(0, 6).join('\n')};

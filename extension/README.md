@@ -39,7 +39,7 @@ plugins:
 The drill installs nothing. It copies the package to an import path of its own Gateway only.
 
 ```sh
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 ../.venv/bin/python -m pytest -q tests
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 ../.venv/bin/python -m pytest -q tests          # in this directory
 ../.venv/bin/python -I drill.py prepare --source /path/to/deer-flow              # build the frontend once
 ../.venv/bin/python -I drill.py hop --source /path/to/deer-flow                  # transport only, fake desk
 ../.venv/bin/python -I drill.py run --source /path/to/deer-flow                  # real accounts, Next.js proxy
@@ -50,21 +50,22 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 ../.venv/bin/python -m pytest -q tests
 
 ## Results
 
-macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.json) (17 checks), [browser_next.json](evidence/browser_next.json) and [browser_nginx.json](evidence/browser_nginx.json) (36 checks each). All passed.
+macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.json) (17 checks), [browser_next.json](evidence/browser_next.json) and [browser_nginx.json](evidence/browser_nginx.json) (37 checks each). All passed.
 
 | Question | Next.js proxy | nginx |
 | --- | --- | --- |
-| Six pieces sent every 0.5 s: latest arrival after sending | 9 ms | 2 ms |
-| First byte while the reply is held | 11 ms | 12 ms |
+| Six pieces sent every 0.5 s: latest arrival after sending | 8 ms | 2 ms |
+| First byte while the reply is held | 7 ms | 11 ms |
 | The same stream without `no-transform` | held back 3.0 s, gzip | not held back |
 | A stream with no byte for 35 s | cut after 30.0 s | survives |
 | A stream with a heartbeat every 17.5 s | survives | survives |
 | Desk connections right after each of 20 aborted streams, and at the end | at most 1, then 0 | at most 1, then 0 |
-| `/api/v1/auth/me` idle, median / max | 12 / 21 ms | 6 / 16 ms |
-| beside 10 held streams | 10 / 32 ms | 6 / 9 ms |
-| beside 10 requests to a desk that hangs | 11 / 13 ms | 5 / 8 ms |
-| Control: a route that blocks for 2 s | max 1809 ms | max 1819 ms |
+| `/api/v1/auth/me` idle, median / max | 12 / 34 ms | 6 / 18 ms |
+| beside 10 held streams | 5 / 14 ms | 6 / 11 ms |
+| beside 10 requests to a desk that hangs | 10 / 14 ms | 7 / 11 ms |
+| Control: a route that blocks for 2 s | max 1806 ms | max 1815 ms |
 
+- **Streams can end without an `end` event.** `host.py` leaves its loop once the turn is over, so it can drop the last frame. The page then reads the reply from the history. The evidence shows this as `reached_the_end: false` beside a normal duration.
 - **Heartbeats matter.** The Next.js proxy ends a connection after 30 seconds without a byte. The real unit sends a heartbeat about every 15 seconds, and the desk passes it on. The held streams of the browser drill lasted 38 seconds through both.
 - **Aborted before an answer.** If the browser leaves while the desk hangs, the connection to the desk stays until the route's own limit: 6 seconds for the list and the history, 15 seconds for sending and joining. It was measured for joining: 5 connections, closed 14.4 seconds after the measurement began.
 
@@ -72,14 +73,16 @@ macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.jso
 | --- | --- | --- |
 | Leave the page, come back, reload: messages sent / times the same Run was joined | 1 / 3 | 1 / 3 |
 | A signs out and B signs in, same tab: text of A on the page, in the query cache, in storage, in the JavaScript heap | none | none |
-| Another tab signs in as B: change to clean / refusal to clean | 1.5 s / 4 ms | 1.6 s / 5 ms |
+| Another tab signs in as B: change to clean / refusal to clean | 1.5 s / under 1 ms | 1.5 s / 4 ms |
 | The same while the desk hangs, at the worst moment | 8.8 s | 8.8 s |
 | Another tab signs out: change to clean | 0.1 s | 0.1 s |
-| Desk hangs: time to the notice | 6.8 s | 6.8 s |
+| Desk hangs: time to the notice | 7.3 s | 7.3 s |
 | Open stream of a revoked session (new password): ends after | 30.0 s | 30.0 s |
-| Open stream of a disabled account: ends after it was opened | 24.2 s | 24.0 s |
+| Open stream of a disabled account: ends after it was opened | 23.7 s | 23.0 s |
 
 - **Storage.** Each message has one reply. Each ran once, except the turn that the suspension interrupted on purpose. The Classic Gateway stored no Run.
+- **Every frame.** The table's "none" comes from checks at fixed moments. In addition, the drill records each change of the visible text, once per animation frame and also inside the shadow root. No frame showed A from 250 ms after its sign-out until it signed in again, or in its old tab from 1 second after the first refusal until it was back. That old tab never showed B.
+- **A hanging desk leaves little margin.** The 8.8 seconds are the 6-second limit of the route plus the 3-second pause of the list. The limit in OWNER_BROWSER.md is 10 seconds.
 - **Unknown outcome.** A message sent while the desk hung kept its text in the field. Sending it again stored it once.
 - **B and the Bot of A.** B used the real IDs of A with its own session during a live turn. The desk answered 409. One pair, B's own Bot with the route of A, gets 200 with an empty list from the desk.
 - **Disabled or removed plugin.** The entry is gone, the address shows DeerFlow's "Extension page unavailable", and the route answers 404. This needs a restart of the Gateway. A tab that is already open was not tested.
@@ -88,7 +91,7 @@ macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.jso
 
 - `resolve_principal` does not check anything again. It reads the user that the middleware stored at the start of the request (`backend/app/gateway/app.py:1296`). With a fake desk that never checks, a stream of a revoked session stayed open for 35 seconds. So the check of the desk is needed.
 - **The desk's check works through the extension route.** The revoked session lost its stream after 30.0 seconds. The Bot's own token was still valid, so this was the desk and not the host. A renewed session kept its stream of the same turn.
-- The disabled account lost its stream before the desk's 30 seconds were over. That was the owner check of `host.py`, which stops the Bot.
+- The disabled account lost its stream 23 to 24 seconds after it was opened, which is before the desk's check at 30 seconds. The host reported the Bot as held afterwards. So `host.py`, which checks the owner on its own schedule, was probably first. The desk's check is therefore proven for the revoked session, not separately for a disabled account.
 - **A sign-out does not end a stream that is already open elsewhere.** DeerFlow's sign-out deletes the cookies and does not revoke the session (`backend/app/gateway/routers/auth.py:517`). The desk asks with the old cookie and gets a yes. The stream ran on until its turn ended. The page itself ends its streams at once, so only another client that copied the session is affected. This is not special to an extension.
 
 ## Limits compared with the core draft
@@ -96,7 +99,7 @@ macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.jso
 Confirmed in DeerFlow `0995c4653`:
 
 - **Frame and title.** The host draws a breadcrumb, a fixed title and a padded column of at most `max-w-6xl` inside its own scroll area (`frontend/src/components/workspace/plugin-page.tsx:37-43`). The page cannot name the open Bot there. The surface gets no height, so the text field follows the messages instead of staying at the bottom of a short chat.
-- **No address for one Bot.** A surface has one address (`frontend/src/core/extensions/pages.ts:5`), and `SurfaceContext` has no address parameters (`frontend/src/core/extensions/contracts.ts:15`). After a reload the user clicks the Bot again.
+- **No address for one Bot.** A surface has one address (`frontend/src/core/extensions/pages.ts:5`), and `SurfaceContext` has no address parameters (`frontend/src/core/extensions/contracts.ts:16`). After a reload the user clicks the Bot again.
 - **Own components.** The page is in a shadow root (`frontend/src/core/extensions/surfaces.ts:14`). It inherits the CSS variables, so colors fit, but it cannot use DeerFlow's components, Markdown view or translations. This trial shows replies as plain text.
 - **Sidebar.** The entry is in the group "Extensions" below the navigation (`frontend/src/components/workspace/plugin-navigation.tsx:28`), not beside Chats.
 - **No handover of a selected passage.** The only slot is `page` (`contracts.ts:11`). An action in a chat gets the thread and its messages (`contracts.ts:58`), not a selection, and it cannot open the page.
@@ -107,7 +110,7 @@ What would need a core change: an address parameter for a surface, a full-height
 
 ## Also seen
 
-- After a suspension, DeerFlow's login page failed with React error 130 in both runs. `frontend/src/app/(auth)/layout.tsx:47` renders the provider of a client context in a server layout. It is not caused by this extension; it appears as `page_errors` in the evidence. [OWNER_BROWSER.md](../OWNER_BROWSER.md#signed-in-browser-result) describes the same error.
+- After a suspension, DeerFlow's login page failed with React error 130 in both runs. It is recorded as `page_errors` in the evidence. A likely cause is `frontend/src/app/(auth)/layout.tsx:47`, which renders the provider of a client context in a server layout: [OWNER_BROWSER.md](../OWNER_BROWSER.md#signed-in-browser-result) describes that error for another commit. This trial did not test the cause.
 - `httpx` writes one INFO line for each forwarded request to the Gateway log. The page asks often, so the log grows.
 - After another tab changes the account, DeerFlow's own query cache in the old tab keeps the account ID of A, but no Bot data.
 

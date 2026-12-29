@@ -91,6 +91,7 @@ class Relay(StreamingResponse):
 async def forward(desk, account, operation, data, headers):
     try:
         async with AsyncExitStack() as stack, asyncio.timeout(ANSWER_WAIT[operation]):
+            # The address is plain HTTP on this machine. verify=False only avoids loading CA files on the event loop for each request.
             client = await stack.enter_async_context(httpx.AsyncClient(
                 base_url=desk, trust_env=False, follow_redirects=False, verify=False, timeout=httpx.Timeout(IDLE_LIMIT, connect=5)))
             upstream = await client.send(client.build_request(
