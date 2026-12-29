@@ -15,6 +15,7 @@ import cron
 from runtime import exclusive
 
 MAX_ATTEMPTS = 3
+MAX_BOTS = 20  # for each account of owner mode
 MAX_CRONS = 32
 MAX_WAITS = 32
 OPEN_WAIT_SECONDS = 7 * 86400
@@ -99,6 +100,10 @@ def validate_policy(policy):
 
 class StaleProfile(ValueError):
     pass
+
+
+class BotLimit(ValueError):
+    """The account has as many Bots as it may have. Nothing was stored."""
 
 
 class EventConflict(ValueError):
@@ -374,6 +379,9 @@ class Control:
             raise ValueError('owner mode registers a Bot for an account, and local mode never does')
         if account is not None and not db.execute('SELECT 1 FROM owners WHERE account=?', (account,)).fetchone():
             raise PermissionError('the owner is not enrolled')
+        # A Bot that is still being deleted counts, because its unit and its files still exist.
+        if account is not None and db.execute('SELECT count(*) FROM bots WHERE account=?', (account,)).fetchone()[0] >= MAX_BOTS:
+            raise BotLimit(f'an account has at most {MAX_BOTS} Bots')
         if db.execute(f'SELECT 1 FROM {ROUTES} WHERE route=? AND audience!=?', (route, OWNER)).fetchone():
             raise ValueError('route in use')
         db.execute('INSERT INTO bots(bot,route,account,registration_id) VALUES(?,?,?,?)',
