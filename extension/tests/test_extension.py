@@ -1,6 +1,7 @@
 """The package against a fake desk over real sockets, behind the kind of middleware that the Gateway uses."""
 import json
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -112,7 +113,7 @@ def test_other_operations_and_bodies_do_not_reach_the_desk(gateway, desk, operat
 
 
 @pytest.mark.parametrize('headers', [
-    {'Origin': ''}, {'X-CSRF-Token': ''}, {'Cookie': 'csrf_token=guard'}, {'Cookie': 'access_token=a; access_token=b; csrf_token=guard'}])
+    {'Origin': ''}, {'X-CSRF-Token': ''}, {'Origin': b'http://caf\xe9'}, {'X-CSRF-Token': b'\xe9'}, {'Cookie': b'access_token=\xe9; csrf_token=guard'}, {'Cookie': 'csrf_token=guard'}, {'Cookie': 'access_token=a; access_token=b; csrf_token=guard'}])
 def test_incomplete_or_doubled_credentials_do_not_reach_the_desk(gateway, desk, headers):
     kept = {name: value for name, value in {**HEADERS, **headers}.items() if value}
     assert post(gateway, 'bots', {}, kept).json() == {'code': 'no_access'}
@@ -133,6 +134,21 @@ def test_refusals_of_the_desk_carry_a_code_and_no_detail(gateway, desk, operatio
     answer = post(gateway, operation, {**(TURN if operation == 'stream' else CHAT), 'bot': str(answered)})
     assert (answer.status_code, answer.json()) == (status, {'code': code})
     until(lambda: not desk.open)
+
+
+def test_a_body_that_does_not_arrive_is_given_up(gateway, desk, monkeypatch, caplog):
+    monkeypatch.setattr(router, 'BODY_WAIT', 1)
+    address = (gateway.base_url.host, gateway.base_url.port)
+    lines = ['POST /api/extensions/bots/bots HTTP/1.1', 'Host: gateway', *(f'{name}: {value}' for name, value in HEADERS.items()), 'Content-Length: 50', '', '{']
+    with socket.create_connection(address, timeout=10) as slow:
+        slow.sendall('\r\n'.join(lines).encode())
+        started = time.monotonic()
+        assert slow.recv(100).startswith(b'HTTP/1.1 400') and .9 < time.monotonic() - started < 5
+    with socket.create_connection(address, timeout=10) as leaving:
+        leaving.sendall('\r\n'.join(lines).encode())
+    time.sleep(.3)
+    assert gateway.get('/me').status_code == 200
+    assert not [record for record in caplog.records if record.exc_info] and not desk.requests
 
 
 def test_an_absent_desk_is_unavailable(gateway, desk):

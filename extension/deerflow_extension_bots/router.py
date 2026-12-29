@@ -11,6 +11,7 @@ import httpx
 from deerflow_extension_api.auth import resolve_principal
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from starlette.requests import ClientDisconnect
 
 FIELDS = {
     'bots': {},
@@ -19,6 +20,7 @@ FIELDS = {
     'stream': {'bot': str, 'route': str, 'seq': int, 'run_id': str},
 }
 BODY_LIMIT = 8192
+BODY_WAIT = 10
 ANSWER_LIMIT = 8 * 1024 * 1024
 # The page asks for the list and the history again and again. A desk that hangs must not hide a changed account for long.
 ANSWER_WAIT = {'bots': 6, 'history': 6, 'send': 15, 'stream': 15}
@@ -49,15 +51,20 @@ def credentials(request):
     found = [(name, value) for name, value in pairs if name in CREDENTIALS]
     if len(origins) != 1 or len(tokens) != 1 or sorted(name for name, _ in found) != sorted(CREDENTIALS):
         return None
-    return {'Origin': origins[0], 'X-CSRF-Token': tokens[0], 'Cookie': '; '.join(f'{name}={value}' for name, value in found)}
+    headers = {'Origin': origins[0], 'X-CSRF-Token': tokens[0], 'Cookie': '; '.join(f'{name}={value}' for name, value in found)}
+    return headers if all(value.isascii() for value in headers.values()) else None
 
 
 async def read_body(request, fields):
     body = bytearray()
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > BODY_LIMIT:
-            return None
+    try:
+        async with asyncio.timeout(BODY_WAIT):
+            async for chunk in request.stream():
+                body += chunk
+                if len(body) > BODY_LIMIT:
+                    return None
+    except (ClientDisconnect, TimeoutError):
+        return None
     try:
         data = json.loads(body)
         json.dumps(data, ensure_ascii=False).encode()  # half of a surrogate pair cannot be sent on
