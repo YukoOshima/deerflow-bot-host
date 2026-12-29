@@ -1,6 +1,6 @@
 /** The Bots page. All state lives inside one mount: the module is imported once per document and outlives a sign-out. */
 const ROUTE = '/api/extensions/bots/';
-const LIST_EVERY = 5000;
+const LIST_EVERY = 3000;
 const HISTORY_EVERY = 2000;
 const STARTING_EVERY = 500;
 const STABLE = 15000;

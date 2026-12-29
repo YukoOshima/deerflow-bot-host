@@ -134,7 +134,7 @@ def test_an_absent_desk_is_unavailable(gateway, desk):
 
 
 def test_a_hanging_desk_is_given_up_and_blocks_nobody(gateway, desk, monkeypatch):
-    monkeypatch.setattr(router, 'ANSWER_WAIT', 1)
+    monkeypatch.setitem(router.ANSWER_WAIT, 'history', 1)
     with ThreadPoolExecutor(8) as pool:
         waiting = [pool.submit(post, gateway, 'history', {**CHAT, 'bot': 'hang'}) for _ in range(8)]
         until(lambda: desk.open == 8)

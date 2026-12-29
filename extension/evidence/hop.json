@@ -27,12 +27,13 @@
   "package": {
     "deerflow_extension_bots/__init__.py": "c945e463e19186b025fb137c6efc9eee2421dc0e1984ff38119aad9fcd599246",
     "deerflow_extension_bots/deerflow-extension.json": "071bf80b4cfa97c372a96df95e72308881825ea0e463958aba6cb94385c669bb",
-    "deerflow_extension_bots/router.py": "4da096dd60cc156a0a77c90812e31974fa8b380354e070956db328224fecce56",
-    "deerflow_extension_bots/static/page.mjs": "d7339e59007e41dcfe1092983ed461a5e173ad4562495003f7c219747209a751",
+    "deerflow_extension_bots/router.py": "aca94dfb98f43f60e712bdba89177fb933279ed91bde50082e8f937e55f12484",
+    "deerflow_extension_bots/static/page.mjs": "40d17d70989dc962fe656344b1357b93782ab84d9c06b560ef4894c88dd39fbf",
     "deerflow_extension_bots/ui_manifest.json": "2073937c2b1a26973d1999ad18b2f10c0485e481c3bf535eff1480f071296bc7"
   },
   "drill": {
-    "drill.py": "676eacc705a7d5375a3d91af5f631b6c903874acc4c67d29f4e218a47c913583",
+    "drill.py": "3e7ffbdc805151dc190a8a02c492470ad0bbcfe14e10852ede216308a756f5ea",
+    "drill.mjs": "89bfc1782a50ab6bdb660207d4b0bc2531330c039e8c5dcad0d12eabe13fb70a",
     "hop.mjs": "583977936f888eae2360360afafa6e5c36b06679962d6d40bf4e2c30b87e76c6",
     "browser.mjs": "8c8e7f6cb71de596d1c71a8b415581c3ce2ec911bdcb32dd717d5a32430bd15a",
     "drill_control.py": "6fca1a39c7f540c38e020c500fe09fd4a2e19bda5bb2b2076ebf35bc0c8d0d40",
@@ -45,30 +46,30 @@
     "next: six pieces arrive one by one": {
       "passed": true,
       "detail": {
-        "bytes": 621,
+        "bytes": 618,
         "status": 200,
         "encoding": null,
-        "answered": 44,
-        "first": 56,
+        "answered": 41,
+        "first": 42,
         "ended": true,
-        "lasted": 3052,
+        "lasted": 3047,
         "parts": 6,
-        "latest_part_ms": 19,
+        "latest_part_ms": 9,
         "arrivals_ms": [
-          56,
-          541,
-          1043,
-          1543,
-          2046,
-          2547
+          42,
+          536,
+          1039,
+          1540,
+          2051,
+          2545
         ]
       }
     },
     "next: the first byte is there while the reply is held": {
       "passed": true,
       "detail": {
-        "first_byte_ms": 13,
-        "ended_after_ms": 1081
+        "first_byte_ms": 11,
+        "ended_after_ms": 1061
       }
     },
     "next: twenty aborted streams leave no desk connection": {
@@ -94,7 +95,7 @@
         "count": 5,
         "done": true,
         "left": 0,
-        "milliseconds": 14365
+        "milliseconds": 14371
       }
     },
     "next: classic requests stay fast beside held streams and a hanging desk": {
@@ -102,28 +103,28 @@
       "detail": {
         "idle": {
           "count": 20,
-          "median": 11,
-          "max": 17
+          "median": 12,
+          "max": 21
         },
         "held_streams": {
           "open": 10,
           "count": 20,
           "median": 10,
-          "max": 18
+          "max": 32
         },
         "hanging_desk": {
           "open": 10,
           "count": 20,
-          "median": 4,
-          "max": 14,
+          "median": 11,
+          "max": 13,
           "answered": [
             503
           ]
         },
         "blocking_control": {
           "count": 3,
-          "median": 11,
-          "max": 1807
+          "median": 12,
+          "max": 1809
         }
       }
     },
@@ -131,37 +132,37 @@
       "passed": true,
       "detail": {
         "count": 3,
-        "median": 11,
-        "max": 1807
+        "median": 12,
+        "max": 1809
       }
     },
     "nginx: six pieces arrive one by one": {
       "passed": true,
       "detail": {
-        "bytes": 620,
+        "bytes": 623,
         "status": 200,
         "encoding": null,
-        "answered": 17,
-        "first": 17,
+        "answered": 10,
+        "first": 10,
         "ended": true,
-        "lasted": 3030,
+        "lasted": 3025,
         "parts": 6,
         "latest_part_ms": 2,
         "arrivals_ms": [
-          17,
+          10,
           519,
           1020,
-          1523,
-          2025,
-          2527
+          1522,
+          2023,
+          2525
         ]
       }
     },
     "nginx: the first byte is there while the reply is held": {
       "passed": true,
       "detail": {
-        "first_byte_ms": 9,
-        "ended_after_ms": 1075
+        "first_byte_ms": 12,
+        "ended_after_ms": 1074
       }
     },
     "nginx: twenty aborted streams leave no desk connection": {
@@ -187,7 +188,7 @@
         "count": 5,
         "done": true,
         "left": 0,
-        "milliseconds": 14361
+        "milliseconds": 14375
       }
     },
     "nginx: classic requests stay fast beside held streams and a hanging desk": {
@@ -195,19 +196,19 @@
       "detail": {
         "idle": {
           "count": 20,
-          "median": 5,
-          "max": 8
+          "median": 6,
+          "max": 16
         },
         "held_streams": {
           "open": 10,
           "count": 20,
-          "median": 5,
-          "max": 6
+          "median": 6,
+          "max": 9
         },
         "hanging_desk": {
           "open": 10,
           "count": 20,
-          "median": 4,
+          "median": 5,
           "max": 8,
           "answered": [
             503
@@ -215,8 +216,8 @@
         },
         "blocking_control": {
           "count": 3,
-          "median": 6,
-          "max": 1812
+          "median": 7,
+          "max": 1819
         }
       }
     },
@@ -224,29 +225,29 @@
       "passed": true,
       "detail": {
         "count": 3,
-        "median": 6,
-        "max": 1812
+        "median": 7,
+        "max": 1819
       }
     },
     "control: the Next.js proxy holds back a stream without no-transform": {
       "passed": true,
       "detail": {
-        "bytes": 617,
+        "bytes": 620,
         "status": 200,
         "encoding": "gzip",
-        "answered": 14,
-        "first": 3022,
+        "answered": 13,
+        "first": 3028,
         "ended": true,
-        "lasted": 3022,
+        "lasted": 3028,
         "parts": 6,
-        "latest_part_ms": 3012,
+        "latest_part_ms": 3018,
         "arrivals_ms": [
-          3022,
-          3022,
-          3022,
-          3022,
-          3022,
-          3022
+          3028,
+          3028,
+          3028,
+          3028,
+          3028,
+          3028
         ]
       }
     },
@@ -258,24 +259,24 @@
           "bytes": 43,
           "status": 200,
           "encoding": null,
-          "answered": 19,
-          "first": 19,
+          "answered": 17,
+          "first": 17,
           "error": "TypeError",
-          "lasted": 30020
+          "lasted": 30017
         },
         "nginx_without_heartbeat": {
           "parts": [
             {
               "content": "late",
-              "late": 1.862060546875,
-              "at": 35017
+              "late": 1.0859375,
+              "at": 35016
             }
           ],
           "bytes": 155,
           "status": 200,
           "encoding": null,
-          "answered": 16,
-          "first": 16,
+          "answered": 14,
+          "first": 14,
           "ended": true,
           "lasted": 35017
         },
@@ -283,33 +284,33 @@
           "parts": [
             {
               "content": "late",
-              "late": 6.09716796875,
-              "at": 35018
-            }
-          ],
-          "bytes": 182,
-          "status": 200,
-          "encoding": null,
-          "answered": 19,
-          "first": 19,
-          "ended": true,
-          "lasted": 35018
-        },
-        "nginx_with_heartbeat_every_17_5_s": {
-          "parts": [
-            {
-              "content": "late",
-              "late": 1.805908203125,
-              "at": 35017
+              "late": 0.471923828125,
+              "at": 35015
             }
           ],
           "bytes": 181,
           "status": 200,
           "encoding": null,
-          "answered": 16,
-          "first": 16,
+          "answered": 17,
+          "first": 17,
           "ended": true,
-          "lasted": 35017
+          "lasted": 35015
+        },
+        "nginx_with_heartbeat_every_17_5_s": {
+          "parts": [
+            {
+              "content": "late",
+              "late": 0.98095703125,
+              "at": 35015
+            }
+          ],
+          "bytes": 181,
+          "status": 200,
+          "encoding": null,
+          "answered": 15,
+          "first": 15,
+          "ended": true,
+          "lasted": 35015
         }
       }
     },
@@ -319,62 +320,62 @@
         "parts": [
           {
             "content": "late",
-            "late": 5.184814453125,
-            "at": 35018
+            "late": 8.18212890625,
+            "at": 35023
           }
         ],
         "bytes": 182,
         "status": 200,
         "encoding": null,
-        "answered": 19,
+        "answered": 20,
         "first": 20,
         "ended": true,
-        "lasted": 35018
+        "lasted": 35023
       }
     }
   },
   "measured": {
     "next": {
       "paced": {
-        "bytes": 621,
+        "bytes": 618,
         "status": 200,
         "encoding": null,
-        "answered": 44,
-        "first": 56,
+        "answered": 41,
+        "first": 42,
         "ended": true,
-        "lasted": 3052,
+        "lasted": 3047,
         "parts": 6,
-        "latest_part_ms": 19,
+        "latest_part_ms": 9,
         "arrivals_ms": [
-          56,
-          541,
-          1043,
-          1543,
-          2046,
-          2547
+          42,
+          536,
+          1039,
+          1540,
+          2051,
+          2545
         ]
       },
       "held": {
-        "first_byte_ms": 13,
-        "ended_after_ms": 1081
+        "first_byte_ms": 11,
+        "ended_after_ms": 1061
       },
       "without_no_transform": {
-        "bytes": 617,
+        "bytes": 620,
         "status": 200,
         "encoding": "gzip",
-        "answered": 14,
-        "first": 3022,
+        "answered": 13,
+        "first": 3028,
         "ended": true,
-        "lasted": 3022,
+        "lasted": 3028,
         "parts": 6,
-        "latest_part_ms": 3012,
+        "latest_part_ms": 3018,
         "arrivals_ms": [
-          3022,
-          3022,
-          3022,
-          3022,
-          3022,
-          3022
+          3028,
+          3028,
+          3028,
+          3028,
+          3028,
+          3028
         ]
       },
       "aborted_streams": {
@@ -392,77 +393,77 @@
         "count": 5,
         "done": true,
         "left": 0,
-        "milliseconds": 14365
+        "milliseconds": 14371
       },
       "classic_me_ms": {
         "idle": {
           "count": 20,
-          "median": 11,
-          "max": 17
+          "median": 12,
+          "max": 21
         },
         "held_streams": {
           "open": 10,
           "count": 20,
           "median": 10,
-          "max": 18
+          "max": 32
         },
         "hanging_desk": {
           "open": 10,
           "count": 20,
-          "median": 4,
-          "max": 14,
+          "median": 11,
+          "max": 13,
           "answered": [
             503
           ]
         },
         "blocking_control": {
           "count": 3,
-          "median": 11,
-          "max": 1807
+          "median": 12,
+          "max": 1809
         }
       }
     },
     "nginx": {
       "paced": {
-        "bytes": 620,
-        "status": 200,
-        "encoding": null,
-        "answered": 17,
-        "first": 17,
-        "ended": true,
-        "lasted": 3030,
-        "parts": 6,
-        "latest_part_ms": 2,
-        "arrivals_ms": [
-          17,
-          519,
-          1020,
-          1523,
-          2025,
-          2527
-        ]
-      },
-      "held": {
-        "first_byte_ms": 9,
-        "ended_after_ms": 1075
-      },
-      "without_no_transform": {
-        "bytes": 617,
+        "bytes": 623,
         "status": 200,
         "encoding": null,
         "answered": 10,
+        "first": 10,
+        "ended": true,
+        "lasted": 3025,
+        "parts": 6,
+        "latest_part_ms": 2,
+        "arrivals_ms": [
+          10,
+          519,
+          1020,
+          1522,
+          2023,
+          2525
+        ]
+      },
+      "held": {
+        "first_byte_ms": 12,
+        "ended_after_ms": 1074
+      },
+      "without_no_transform": {
+        "bytes": 621,
+        "status": 200,
+        "encoding": null,
+        "answered": 11,
         "first": 11,
         "ended": true,
-        "lasted": 3023,
+        "lasted": 3024,
         "parts": 6,
         "latest_part_ms": 2,
         "arrivals_ms": [
           11,
           513,
-          1015,
-          1518,
-          2019,
-          2521
+          1016,
+          1517,
+          2020,
+          2522
         ]
       },
       "aborted_streams": {
@@ -480,24 +481,24 @@
         "count": 5,
         "done": true,
         "left": 0,
-        "milliseconds": 14361
+        "milliseconds": 14375
       },
       "classic_me_ms": {
         "idle": {
           "count": 20,
-          "median": 5,
-          "max": 8
+          "median": 6,
+          "max": 16
         },
         "held_streams": {
           "open": 10,
           "count": 20,
-          "median": 5,
-          "max": 6
+          "median": 6,
+          "max": 9
         },
         "hanging_desk": {
           "open": 10,
           "count": 20,
-          "median": 4,
+          "median": 5,
           "max": 8,
           "answered": [
             503
@@ -505,8 +506,8 @@
         },
         "blocking_control": {
           "count": 3,
-          "median": 6,
-          "max": 1812
+          "median": 7,
+          "max": 1819
         }
       }
     },
@@ -516,24 +517,24 @@
         "bytes": 43,
         "status": 200,
         "encoding": null,
-        "answered": 19,
-        "first": 19,
+        "answered": 17,
+        "first": 17,
         "error": "TypeError",
-        "lasted": 30020
+        "lasted": 30017
       },
       "nginx_without_heartbeat": {
         "parts": [
           {
             "content": "late",
-            "late": 1.862060546875,
-            "at": 35017
+            "late": 1.0859375,
+            "at": 35016
           }
         ],
         "bytes": 155,
         "status": 200,
         "encoding": null,
-        "answered": 16,
-        "first": 16,
+        "answered": 14,
+        "first": 14,
         "ended": true,
         "lasted": 35017
       },
@@ -541,50 +542,50 @@
         "parts": [
           {
             "content": "late",
-            "late": 6.09716796875,
-            "at": 35018
-          }
-        ],
-        "bytes": 182,
-        "status": 200,
-        "encoding": null,
-        "answered": 19,
-        "first": 19,
-        "ended": true,
-        "lasted": 35018
-      },
-      "nginx_with_heartbeat_every_17_5_s": {
-        "parts": [
-          {
-            "content": "late",
-            "late": 1.805908203125,
-            "at": 35017
+            "late": 0.471923828125,
+            "at": 35015
           }
         ],
         "bytes": 181,
         "status": 200,
         "encoding": null,
-        "answered": 16,
-        "first": 16,
+        "answered": 17,
+        "first": 17,
         "ended": true,
-        "lasted": 35017
+        "lasted": 35015
+      },
+      "nginx_with_heartbeat_every_17_5_s": {
+        "parts": [
+          {
+            "content": "late",
+            "late": 0.98095703125,
+            "at": 35015
+          }
+        ],
+        "bytes": 181,
+        "status": 200,
+        "encoding": null,
+        "answered": 15,
+        "first": 15,
+        "ended": true,
+        "lasted": 35015
       }
     },
     "revoked_session": {
       "parts": [
         {
           "content": "late",
-          "late": 5.184814453125,
-          "at": 35018
+          "late": 8.18212890625,
+          "at": 35023
         }
       ],
       "bytes": 182,
       "status": 200,
       "encoding": null,
-      "answered": 19,
+      "answered": 20,
       "first": 20,
       "ended": true,
-      "lasted": 35018
+      "lasted": 35023
     }
   },
   "failed_checks": [],
