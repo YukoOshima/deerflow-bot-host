@@ -4,6 +4,8 @@ Local experiment for [DeerFlow #9332](https://github.com/bytedance/deer-flow/iss
 
 **Quickstart:** [DEPLOY.md](DEPLOY.md) builds, installs and runs a packaged Host.
 
+**In the DeerFlow workspace:** [extension/](extension/README.md) is a trial of the Bots page as a DeerFlow extension, with no change to DeerFlow.
+
 ## Reproduce
 
 Use a POSIX host with Git, `uv`, Python 3.12 (uv can install it), and optionally a local Docker daemon with bind-mount access to this directory. Run from this repository root. The first install needs network access for Python dependencies and image layers. No running DeerFlow stack or frontend is needed.
