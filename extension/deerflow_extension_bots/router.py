@@ -104,7 +104,7 @@ async def refused(operation, upstream):
     except (AttributeError, KeyError, RecursionError, TypeError, ValueError):
         error = outcome = None
     if error not in ITEM_ERRORS or outcome not in ('unchanged', 'unknown'):
-        return refusal(*known, {'outcome': 'unchanged' if operation == 'items' or 400 <= status < 500 else 'unknown'})
+        return refusal(*known, {'outcome': 'unchanged' if operation == 'items' or status in (400, 404, 413, 422) else 'unknown'})
     return refusal(*known, {'error': error, 'outcome': outcome,
                             **({'message': message.encode(errors='replace').decode()} if error == 'refused' and isinstance(message, str) else {})})
 
@@ -129,7 +129,7 @@ async def read_body(request, operation):
         data = json.loads(body)
         if not isinstance(data, dict) or not any(fits(data, shape) for shape in SHAPES[operation]):
             return None
-        return json.dumps(data, ensure_ascii=False, allow_nan=False).encode()  # half of a surrogate pair cannot be sent on
+        return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()  # half of a surrogate pair cannot be sent on
     except (ValueError, RecursionError):
         return None
 
@@ -182,6 +182,22 @@ async def forward(desk, account, operation, body, headers):
         return unanswered(operation, sent=True)
 
 
+async def while_connected(request, work):
+    """The result of `work`, or None if the browser left first. The body must be read already."""
+    async def left():
+        while (await request.receive())['type'] != 'http.disconnect':
+            pass
+
+    work, gone = asyncio.create_task(work), asyncio.create_task(left())
+    try:
+        await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
+        return work.result() if work.done() else None
+    finally:
+        for task in (work, gone):
+            task.cancel()
+        await asyncio.gather(work, gone, return_exceptions=True)
+
+
 def build_router(desk_url):
     desk = desk_address(desk_url)
     router = APIRouter(prefix='/api/extensions/bots', tags=['bots'])
@@ -202,6 +218,9 @@ def build_router(desk_url):
             return unanswered(operation, sent=False)
         if body is None:
             return refusal(400, 'invalid')
-        return await forward(desk, principal.user_id, operation, body, headers)
+        answering = forward(desk, principal.user_id, operation, body, headers)
+        if operation == 'stream':  # `Relay` takes the connection over and closes it
+            return await answering
+        return await while_connected(request, answering) or Response(status_code=499)  # nobody is left to read it
 
     return router
