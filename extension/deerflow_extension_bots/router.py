@@ -63,7 +63,7 @@ async def read_body(request, fields):
                 body += chunk
                 if len(body) > BODY_LIMIT:
                     return None
-    except (ClientDisconnect, TimeoutError):
+    except ClientDisconnect:
         return None
     try:
         data = json.loads(body)
@@ -133,7 +133,10 @@ def build_router(desk_url):
         headers = credentials(request)
         if headers is None or not re.fullmatch('[0-9a-f-]{36}', principal.user_id):
             return refusal(403, 'no_access')
-        data = await read_body(request, FIELDS[operation])
+        try:
+            data = await read_body(request, FIELDS[operation])
+        except TimeoutError:
+            return refusal(503, 'unavailable')
         if data is None:
             return refusal(400, 'invalid')
         return await forward(desk, principal.user_id, operation, data, headers)

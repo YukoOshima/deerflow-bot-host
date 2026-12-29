@@ -10,6 +10,8 @@ test('a refusal without a code is the Gateway\'s and means another account', asy
   assert.equal(await reasonOf(answer(409, {code: 'conflict'})), 'gone');
   assert.equal(await reasonOf(answer(403, {code: 'session'})), 'changed');
   assert.equal(await reasonOf(answer(403, {code: 'no_access'})), 'no_access');
+  assert.equal(await reasonOf(answer(403, {detail: 'CSRF token missing'})), 'changed');
+  assert.equal(await reasonOf(answer(401, {})), 'changed');
   assert.equal(await reasonOf(answer(503, {code: 'unavailable'})), 'unavailable');
   assert.equal(await reasonOf(answer(500, 'Internal Server Error')), 'unavailable');
 });

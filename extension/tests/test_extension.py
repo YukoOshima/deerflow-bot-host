@@ -78,16 +78,17 @@ def post(gateway, operation, body, headers=HEADERS):
 
 
 def test_only_what_the_desk_needs_is_forwarded(gateway, desk):
-    noise = {'X-Forwarded-For': '10.0.0.1', 'X-Forwarded-Host': 'evil', 'Authorization': 'Bearer x', 'X-Deerflow-Plugin-Viewer': 'someone'}
-    assert post(gateway, 'bots', {}, {**HEADERS, **noise}).json() == []
+    other = '22222222-2222-4222-8222-222222222222'
+    noise = {'Referer': 'http://localhost:2026/x', 'X-User-Id': other, 'X-Forwarded-For': '10.0.0.1', 'X-Forwarded-Host': 'evil', 'Authorization': 'Bearer x', 'X-Deerflow-Plugin-Viewer': 'someone'}
+    assert post(gateway, f'bots?user={other}&account={other}', {}, {**HEADERS, **noise}).json() == []
     request, = desk.requests
     assert request['line'] == f'POST /{USER}/bots HTTP/1.1' and request['body'] == {}
     names = [name.lower() for name, _ in request['headers']]
-    assert len(names) == len(set(names)) and not {name.lower() for name in noise} & set(names)
+    assert sorted(names) == ['accept', 'accept-encoding', 'connection', 'content-length', 'content-type', 'cookie', 'host', 'origin', 'user-agent', 'x-csrf-token']
     headers = {name.lower(): value for name, value in request['headers']}
     assert headers['host'] == desk.url.removeprefix('http://')
     assert headers['cookie'] == 'access_token=session; csrf_token=guard'
-    assert headers['origin'] == ORIGIN and headers['x-csrf-token'] == 'guard'
+    assert headers['origin'] == ORIGIN and headers['x-csrf-token'] == 'guard' and headers['accept-encoding'] == 'identity'
 
 
 def test_text_is_passed_on_unchanged_and_half_a_surrogate_pair_is_refused(gateway, desk):
@@ -120,6 +121,12 @@ def test_incomplete_or_doubled_credentials_do_not_reach_the_desk(gateway, desk, 
     assert not desk.requests
 
 
+@pytest.mark.parametrize('name', ['Origin', 'X-CSRF-Token'])
+def test_a_header_sent_twice_does_not_reach_the_desk(gateway, desk, name):
+    assert post(gateway, 'bots', {}, [*HEADERS.items(), (name, HEADERS[name])]).status_code == 403
+    assert not desk.requests
+
+
 @pytest.mark.parametrize('principal', [None, ExtensionPrincipal(USER, is_internal=True), ExtensionPrincipal('../x')])
 def test_a_caller_without_a_real_account_does_not_reach_the_desk(gateway, desk, principal):
     gateway.principal.value = principal
@@ -128,12 +135,18 @@ def test_a_caller_without_a_real_account_does_not_reach_the_desk(gateway, desk, 
 
 
 @pytest.mark.parametrize(('answered', 'status', 'code'), [
-    (400, 400, 'invalid'), (401, 403, 'session'), (403, 403, 'no_access'), (409, 409, 'conflict'), (302, 503, 'unavailable'), (500, 503, 'unavailable'), (503, 503, 'unavailable')])
+    (400, 400, 'invalid'), (401, 403, 'session'), (403, 403, 'no_access'), (409, 409, 'conflict'), (302, 503, 'unavailable'), (307, 503, 'unavailable'), (500, 503, 'unavailable'), (503, 503, 'unavailable')])
 @pytest.mark.parametrize('operation', ['history', 'stream'])
 def test_refusals_of_the_desk_carry_a_code_and_no_detail(gateway, desk, operation, answered, status, code):
     answer = post(gateway, operation, {**(TURN if operation == 'stream' else CHAT), 'bot': str(answered)})
     assert (answer.status_code, answer.json()) == (status, {'code': code})
+    assert len(desk.requests) == 1
     until(lambda: not desk.open)
+
+
+def test_an_answer_without_end_is_unavailable(gateway, desk, monkeypatch):
+    monkeypatch.setattr(router, 'ANSWER_LIMIT', 1)
+    assert (post(gateway, 'bots', {}).status_code, len(desk.requests)) == (503, 1)
 
 
 def test_a_body_that_does_not_arrive_is_given_up(gateway, desk, monkeypatch, caplog):
@@ -143,7 +156,7 @@ def test_a_body_that_does_not_arrive_is_given_up(gateway, desk, monkeypatch, cap
     with socket.create_connection(address, timeout=10) as slow:
         slow.sendall('\r\n'.join(lines).encode())
         started = time.monotonic()
-        assert slow.recv(100).startswith(b'HTTP/1.1 400') and .9 < time.monotonic() - started < 5
+        assert slow.recv(100).startswith(b'HTTP/1.1 503') and .9 < time.monotonic() - started < 5
     with socket.create_connection(address, timeout=10) as leaving:
         leaving.sendall('\r\n'.join(lines).encode())
     time.sleep(.3)
