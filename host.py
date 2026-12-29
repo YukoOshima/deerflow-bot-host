@@ -30,6 +30,7 @@ from consumer import turn_timeout
 from control import (
     OWNER,
     TOOLS,
+    BotLimit,
     Control,
     EventConflict,
     InvalidReceipt,
@@ -82,6 +83,8 @@ def command_failure(error, desk):
     """
     if isinstance(error, (PermissionError, owner.Unverified)):
         kind = {'denied': True}
+    elif desk and isinstance(error, BotLimit):
+        kind = {'full': True}
     elif not desk or isinstance(error, (ValueError, TypeError, sqlite3.IntegrityError)):
         kind = {}
     else:

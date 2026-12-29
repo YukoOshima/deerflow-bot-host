@@ -19,11 +19,13 @@ from control import (
     EXTERNAL_FAILURE,
     EXTERNAL_THREAD,
     MAX_ATTEMPTS,
+    MAX_BOTS,
     MAX_CRONS,
     MAX_RECEIPT_TEXT,
     MAX_WAIT_SECONDS,
     MAX_WAITS,
     OPEN_WAIT_SECONDS,
+    BotLimit,
     Control,
     Delivery,
     EventConflict,
@@ -138,6 +140,36 @@ def test_a_refused_creation_leaves_its_client_id_free(store):
     with pytest.raises(ValueError, match='bad display name'):
         store.create(CLIENT, ' ', '', POLICY)
     assert store.create(CLIENT, 'Reader', '', POLICY)['bot'].startswith('bot-')
+
+
+def test_an_account_has_a_limited_number_of_bots(tmp_path):
+    store = Control(tmp_path, owned=True)
+    for account in ('a', 'b'):
+        store.enroll(account, '/token')
+    ids = [f'{number:08d}-3333-4333-8333-333333333333' for number in range(MAX_BOTS + 1)]
+    made = [store.create(client_id, 'Reader', '', POLICY, account='a') for client_id in ids[:-1]]
+    assert len(made) == MAX_BOTS == 20
+
+    def refused():
+        with pytest.raises(BotLimit):
+            store.create(ids[-1], 'Reader', '', POLICY, account='a')
+        with pytest.raises(BotLimit):
+            store.register('extra', 'extra-room', account='a')
+        assert len([row for row in store.catalog() if store.account(row['bot']) == 'a']) == MAX_BOTS
+
+    refused()
+    assert store.create(ids[0], 'Reader', '', POLICY, account='a') == made[0]
+    assert store.create(ids[-1], 'Reader', '', POLICY, account='b')['bot'].startswith('bot-')
+    store.begin_delete(made[0]['bot'])
+    refused()
+    store.finish_delete(made[0]['bot'])
+    assert store.create(ids[-1], 'Reader', '', POLICY, account='a')['bot'].startswith('bot-')
+    store.close()
+
+
+def test_the_local_mode_has_no_limit_of_bots(store):
+    for number in range(MAX_BOTS + 1):
+        store.register(f'extra-{number}', f'extra-room-{number}')
 
 
 def test_handoff_checks_target_before_inserting(store):

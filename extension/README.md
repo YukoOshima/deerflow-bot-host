@@ -23,6 +23,7 @@ browser page --> Next.js proxy or nginx --> Gateway, /api/extensions/bots/<opera
 | 403 `session` | The desk did not accept the session. It is not passed on as 401, which would send a signed-in user to `/login`. | Forgets everything and says so |
 | 403 `no_access` | The desk refused | Forgets everything and says so |
 | 409 `conflict`, 400 `invalid` | The desk or the route: unknown Bot, the turn is over, or a message or change that is not accepted | Asks for the history again. After sending, says that the message was not accepted |
+| 422 `limit` | Only for `create`: the account has 20 Bots, and nothing was stored | Keeps the entries and asks the user to delete a Bot first |
 | 503 `unavailable` | No usable answer of the desk | Keeps the chat and says so. It repeats reads and joins by itself, and never a message: the user sends that again |
 | 412 `stale` | The settings or the Bot changed since the page read them | Not used yet. Read `bots` again |
 | 504 `no_answer` | Only for `create`, `update`, `delete`, `retry`, `items` and `item`: the desk got the request, and no answer came back. The change may be stored. | Not used yet. `create` and `item` are safe to repeat with the same body |

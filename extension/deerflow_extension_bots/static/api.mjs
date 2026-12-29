@@ -13,7 +13,7 @@ export function kindOf(status, body) {
   const code = body?.code;
   if (status === 401 || code === 'session' || (status === 409 && !code)) return 'changed';
   if (status === 403) return code === 'no_access' ? 'no_access' : 'changed';
-  if (code === 'stale') return 'stale';
+  if (code === 'stale' || code === 'limit') return code;
   return code === 'conflict' || code === 'invalid' ? 'gone' : 'unavailable';
 }
 
