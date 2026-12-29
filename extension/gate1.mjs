@@ -207,13 +207,22 @@ const follow = address => page.locator(`a[href="${address}"]`).first().click();
 /** Pages of DeerFlow for the same switching without a Bot. */
 const PLAIN = {chats: CHATS, tasks: '/workspace/scheduled-tasks'};
 
+const addressOf = name => name in bots ? HOME : PLAIN[name] ?? `${CHATS}/${thread}`;
+const at = name => page.waitForURL(url => url.pathname === addressOf(name), {waitUntil: 'commit'});
+
+/** Playwright can return from Back and Forward before the browser arrives. The next click depends on where it is. */
+const place = () => page.evaluate(() => window.navigation.currentEntry.index);
+async function arrive(index, name) {
+  await until(async () => await place() === index, 'the place in the browser history');
+  await at(name);
+}
+
 /** One switch by clicks. It waits for the next thing to click, and for nothing else. */
 async function open(name) {
   const from = Date.now();
   if (!(name in bots)) {
-    const address = PLAIN[name] ?? `${CHATS}/${thread}`;
-    await follow(address);
-    await page.waitForURL(url => url.pathname === address);
+    await follow(addressOf(name));
+    await at(name);
   } else {
     if (!page.url().endsWith(HOME)) await follow(HOME);
     else if (await viewNow() in bots) await page.getByRole('button', {name: 'All Bots', exact: true}).click();
@@ -260,15 +269,19 @@ async function switching(label, [one, two]) {
   }
   phases[label + '_milliseconds'] = Date.now() - from;
   enter(label + ', back and forward');
+  const last = await place();
   for (let count = 0; count < 5; count += 1) await page.goBack({waitUntil: 'commit'});
   for (let count = 0; count < 5; count += 1) await page.goForward({waitUntil: 'commit'});
+  await arrive(last, 'classic');
   // The address changes before DeerFlow removes the page. An open chat of a Bot is still on screen then.
   for (const name of [one, two]) {
     await open(name);
+    const here = await place();
     await sleep(300);
     await page.goBack({waitUntil: 'commit'});
     await sleep(300);
     await page.goForward({waitUntil: 'commit'});
+    await arrive(here, name);
   }
 }
 
@@ -449,10 +462,10 @@ async function negativeControl() {
   const probe = `/api/threads/bot-${bots.Alder.bot}/state`;
   const facts = {route: ROUTE, alder: identity('Alder'), birch: identity('Birch'), thread, text: answerOf('Alder'), run: bots.Alder.runs[0], probe};
   const results = [];
-  let at;
+  let current;
   for (const [rule, view, fault] of FAULTS) {
-    if (at !== view) await open(view);
-    at = view;
+    if (current !== view) await open(view);
+    current = view;
     await sleep(100);
     await collect();
     const part = target = fresh();
