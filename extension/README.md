@@ -94,6 +94,74 @@ macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.jso
 - The disabled account lost its stream 15 to 22 seconds after it was opened, which is before the desk's check at 30 seconds. The host reported the Bot as held afterwards. So `host.py`, which checks the owner on its own schedule, was probably first. The desk's check is therefore proven for the revoked session, not separately for a disabled account.
 - **A sign-out does not end a stream that is already open elsewhere.** DeerFlow's sign-out deletes the cookies and does not revoke the session (`backend/app/gateway/routers/auth.py:517`). The desk asks with the old cookie and gets a yes. The stream ran on until its turn ended. The page itself ends its streams at once, so only another client that copied the session is affected. This is not special to an extension.
 
+## Gate 1: classic chats and quick switching
+
+Gate 1 of the RFC asks that classic chats behave the same with Bots off and on, and that quick switching gives no call and no cache write in the wrong scope. [BROWSER.md](../BROWSER.md) proves this for the older version inside DeerFlow's core. `gate1.py` proves it for this extension.
+
+```sh
+../.venv/bin/python -I gate1.py --repeat 3 --source /path/to/deer-flow      # after `drill.py prepare`; no Docker
+../.venv/bin/python -I gate1.py --name-aborts --source /path/to/deer-flow   # diagnosis, see "Late classic replies"
+```
+
+**What it does.** Two variants use the same frontend build, each with new data and one new user. Only `plugins:` in the Gateway's `config.yaml` differs: the entry is removed, or it is there.
+
+1. **Classic, both variants:** create, a stream that is held open, a message queued during the Run, a reload in the middle and joining again, `wait`, and `resume` with and without a paused Run. `wait` and `resume` are HTTP calls from the page. Status, response fields and outcome must be equal.
+2. **Switching, plugin on:** one held Run each in Classic, Alder and Birch. Then six rounds Classic → Alder → Birch → Classic by clicks in one document. The drill waits for the next thing to click, never for content. Then Back and Forward, also out of an open Bot. The Runs end while another view is open.
+3. **Control for step 2, both variants:** the same switching between Classic and two other pages of DeerFlow.
+4. **Negative control:** 17 faults in the live page, at least one for each of the 15 rules, each in its own recording. Then the Gateway serves two broken copies of `page.mjs`: one keeps asking after it was left, one asks with the Bot that was opened first.
+
+**How the view is known.** The page has one address for the list and for all Bots. So the view of each call is read from the shadow root at the moment of the call: the name in the heading, or the list. After each click on a Bot, the drill checks that this is the Bot it clicked.
+
+**What fails a run:**
+
+- a classic Thread, Run or text in a Bot call, or a Bot ID, route, Run or text in any other `/api` call;
+- a Bot call for another Bot than the one on screen, or from any page that is not the Bots page;
+- any Bot ID, route or text in DeerFlow's client cache or in browser storage, or on screen in another view;
+- a Bot stream that is still open 0.5 seconds after the change to Classic;
+- a reply that is missing, shown twice or stored twice, or stored data that differs from what was sent;
+- a scenario that did not happen: a Run that was not held through the switching, another document or query client, fewer than six rounds, or fewer than two joins of a Bot;
+- a fault or a broken copy that is not reported.
+
+### Gate 1 results
+
+**Three runs in a row passed** on 2026-12-29, about four minutes each: [gate1.json](evidence/gate1.json). `page.mjs` and `router.py` needed no change.
+
+| Question | Run 1 / 2 / 3 |
+| --- | --- |
+| Calls in the wrong scope | 0 / 0 / 0, of 115 / 111 / 111 Bot calls |
+| Bot data in the client cache | 0 / 0 / 0, of 1093 / 1098 / 1084 recorded writes |
+| Bot data in storage, or text in another view | 0 / 0 / 0 |
+| Six rapid rounds, 18 switches | 1.2 / 1.4 / 1.2 s in all, median 33 ms |
+| Joins of the held Run while switching: Alder, Birch | 7, 7 in each run |
+| Bot streams still open in Classic | 0 / 0 / 0; control in the chat of a Bot: 1 |
+| Each of the three replies: shown in its view / stored | once / once |
+| Differences in the classic steps, plugin off and on | none |
+| Faults found | 17 of 17, for all 15 rules |
+| Broken copies found | both, by the expected rule |
+| Classic reply late after 1 visit, plugin off / on / on and after a Bot | 0 of 3 / 0 of 3 / 0 of 3 |
+| after 3 visits | 1 of 15 / 0 of 15 / 0 of 15 |
+| after rapid switching | 3 of 3 / 3 of 3 / 3 of 3 |
+
+- **What the plugin adds to a classic page:** three requests for each load, 112 instead of 109. One is the module: 5.6 KB on the wire the first time, then from the browser cache. Two are Next.js requests for the address of the Bots page, because the sidebar has a link to it. The list `/api/plugins` is requested in both variants, with 2 or 854 bytes. A classic page sends no request to `/api/extensions/bots/`.
+- **Earlier series failed because of the drill.** The first series of three had one failed run, and all three runs of the second failed. Both times the drill lost its place: Chromium drops a second press of Back or Forward that comes too early. The drill now waits for each new address. None of these runs reported a crossing.
+
+### Late classic replies
+
+This comes from DeerFlow and happens **without the plugin** too. After quick switching, a finished classic reply can stay away for a long time. In one measurement it took 57 seconds with the plugin removed. The drill waits 10 seconds, then reloads once, and the reply must be there.
+
+- **Cause.** When a chat is left, DeerFlow aborts its reads. The LangGraph SDK 1.6.0 stops only for errors whose text starts with `AbortError` (`dist/utils/async_caller.js:84`), and the browser's text is another one. So it repeats each aborted read up to four times with growing pauses, and each one keeps one of four places in the queue (`dist/client.js:92-93`). DeerFlow creates its clients without a correction for this (`frontend/src/core/api/api-client.ts:512` and `:523`).
+- **Check of the cause.** With `--name-aborts`, the drill gives these errors the expected text inside the browser. DeerFlow's files stay as they are. Then no reply was late, with the plugin off (0 of 7), on (0 of 7) and on after a Bot (0 of 7), and the held classic Run was joined 5 times while switching instead of at most once: [gate1_named_aborts.json](evidence/gate1_named_aborts.json), one run.
+- **A related effect.** History reads have no abort signal (`frontend/src/core/threads/hooks.ts:2326`), so one can leave the queue after the chat was left. The read goes to the classic API, for its own chat, and carries nothing of a Bot. The drill counts these calls (`late_classic_calls`) and does not fail on them. The three runs had three, all on other pages of DeerFlow and one of them without the plugin. The run with `--name-aborts` had 6 on the Bots page, 3 on other pages, and 8 without the plugin. The older drill in BROWSER.md does fail on them.
+- Commit `903680a1e` on a feature branch of DeerFlow changes both. It is not in the tested `0995c4653`.
+
+### Limits of this drill
+
+- The comparison of classic chats covers status, fields and outcome after at most one reload. Time is not compared, except for how often a reply is late.
+- One tab, one user, Chromium, the Next.js proxy and one Gateway worker. Several browser tabs were not tested.
+- Back and Forward move between Classic and the list, because an open Bot has no address of its own.
+- "Client cache" means DeerFlow's query client. The LangGraph SDK keeps a private map of clients that a page cannot read. It is covered only through its requests.
+- DeerFlow's `requestBackend` already refuses calls of a page that was left. So the first broken copy had to use its own `fetch`.
+
 ## Limits compared with the core draft
 
 Confirmed in DeerFlow `0995c4653`:
