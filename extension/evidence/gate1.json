@@ -65,7 +65,7 @@
       "uncommitted": {}
     },
     "host": {
-      "commit": "831ce1ef115300a02883d2077387682a7dd5c017",
+      "commit": "437cc50ac489796c5cfaee3af38590b355a46d75",
       "files": 65,
       "sha256": "19633d148f6fc3435dde5d364d25a0158f8bb6cf13dcec4b1f287468c0544cc6",
       "uncommitted": {}
@@ -76,14 +76,14 @@
       "sha256": "d237389ad0a03e58e0c00c0a0744c34ffb22f1d865e38b0af5988b50aebe496d"
     }
   },
-  "build_id": "l6czh4pcvcv1QdX3hdhcJ",
+  "build_id": "s0wppawVc1-WerFqATHYX",
   "changed_since_build": {
     "deerflow": [],
     "host": []
   },
   "deerflow_checkout_is_unmodified": true,
   "package": {
-    "deerflow_extension_bots/__init__.py": "4c8f4bec3d66fa29011b6b1abefba9a6a93a5c52e01161932518fb1e7993ab7d",
+    "deerflow_extension_bots/__init__.py": "d72c35a31e6be75d16d6faff2a142d24e00d188ed6d5d36f5d6a9299133db3cd",
     "deerflow_extension_bots/deerflow-extension.json": "071bf80b4cfa97c372a96df95e72308881825ea0e463958aba6cb94385c669bb",
     "deerflow_extension_bots/router.py": "d0794130a0d0bcab3ce6b75117d9132d4a159537e962eaf3bbb60de46d5101f2",
     "deerflow_extension_bots/static/api.mjs": "14120e95fb08e371520ac404c1c3fa752b192fcc4c4fa0664b4a9700bf58762d",
@@ -98,7 +98,7 @@
     "deerflow_extension_bots/static/markdown.mjs": "ebeb46a28b2be1100e8a236650920b8576108de3dcb6b803d7b0f6867daace65",
     "deerflow_extension_bots/static/page.mjs": "1cfd03ef28e065a7ec95d0621250626cb4382a2a2d24fecaa13f8932952bc82a",
     "deerflow_extension_bots/static/settings.mjs": "8aba1ed56b9ebc0a05ca7b92e8c24a6c848e4e6ba1794dc8984f2cabd16ba20f",
-    "deerflow_extension_bots/static/style.mjs": "d3a1ff5ad3600d381b85ffd53047b926f18a4c2dc7bd8083a99e8402549d61c3",
+    "deerflow_extension_bots/static/style.mjs": "6082f20597a8ff39f2b21934fd06fde05939984d8813f362ce0d5d95cde82d2a",
     "deerflow_extension_bots/static/text.mjs": "fa3559972e2d05f3a8d49c83c6f03c5dc4a7550f060b33078e8cfd2281f86e8b",
     "deerflow_extension_bots/ui_manifest.json": "7b60c1a08c47f9edf4cecab3da686c01a1d046489b4011a92c3db83a828d800c"
   },
@@ -262,7 +262,14 @@
                 "transferSize": 2755,
                 "encodedBodySize": 2455,
                 "decodedBodySize": 6069,
-                "milliseconds": 22
+                "milliseconds": 7
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/api.mjs",
+                "transferSize": 2603,
+                "encodedBodySize": 2303,
+                "decodedBodySize": 6407,
+                "milliseconds": 11
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/chat.mjs",
@@ -272,88 +279,81 @@
                 "milliseconds": 11
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/api.mjs",
-                "transferSize": 2603,
-                "encodedBodySize": 2303,
-                "decodedBodySize": 6407,
-                "milliseconds": 12
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/create.mjs",
-                "transferSize": 2347,
-                "encodedBodySize": 2047,
-                "decodedBodySize": 5661,
-                "milliseconds": 14
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/dom.mjs",
-                "transferSize": 1793,
-                "encodedBodySize": 1493,
-                "decodedBodySize": 3314,
-                "milliseconds": 16
-              },
-              {
                 "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
                 "transferSize": 1503,
                 "encodedBodySize": 1203,
                 "decodedBodySize": 3013,
-                "milliseconds": 16
+                "milliseconds": 18
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/settings.mjs",
                 "transferSize": 4160,
                 "encodedBodySize": 3860,
                 "decodedBodySize": 12525,
-                "milliseconds": 18
+                "milliseconds": 21
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
-                "transferSize": 3693,
-                "encodedBodySize": 3393,
-                "decodedBodySize": 13572,
-                "milliseconds": 20
+                "transferSize": 3707,
+                "encodedBodySize": 3407,
+                "decodedBodySize": 13591,
+                "milliseconds": 22
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/create.mjs",
+                "transferSize": 2347,
+                "encodedBodySize": 2047,
+                "decodedBodySize": 5661,
+                "milliseconds": 24
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/dom.mjs",
+                "transferSize": 1793,
+                "encodedBodySize": 1493,
+                "decodedBodySize": 3314,
+                "milliseconds": 27
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
                 "transferSize": 8327,
                 "encodedBodySize": 8027,
                 "decodedBodySize": 20634,
-                "milliseconds": 21
+                "milliseconds": 23
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/avatar.mjs",
                 "transferSize": 2889,
                 "encodedBodySize": 2589,
                 "decodedBodySize": 6001,
-                "milliseconds": 14
+                "milliseconds": 18
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/files.mjs",
                 "transferSize": 2671,
                 "encodedBodySize": 2371,
                 "decodedBodySize": 6593,
-                "milliseconds": 15
+                "milliseconds": 18
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/items.mjs",
                 "transferSize": 5058,
                 "encodedBodySize": 4758,
                 "decodedBodySize": 14673,
-                "milliseconds": 17
+                "milliseconds": 19
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/markdown.mjs",
                 "transferSize": 6032,
                 "encodedBodySize": 5732,
                 "decodedBodySize": 17260,
-                "milliseconds": 17
+                "milliseconds": 20
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/catalog.mjs",
                 "transferSize": 2478,
                 "encodedBodySize": 2178,
                 "decodedBodySize": 6285,
-                "milliseconds": 11
+                "milliseconds": 12
               }
             ],
             "later": [
@@ -362,7 +362,7 @@
                 "transferSize": 1154,
                 "encodedBodySize": 854,
                 "decodedBodySize": 854,
-                "milliseconds": 11
+                "milliseconds": 8
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
@@ -416,8 +416,8 @@
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 3393,
-                "decodedBodySize": 13572,
+                "encodedBodySize": 3407,
+                "decodedBodySize": 13591,
                 "milliseconds": 0
               },
               {
@@ -467,9 +467,9 @@
         }
       },
       "classic_return_times": {
-        "without the plugin": 116.5,
-        "with the plugin": 206.0,
-        "with the plugin, after a Bot": 172.0
+        "without the plugin": 161.0,
+        "with the plugin": 116.5,
+        "with the plugin, after a Bot": 214.5
       },
       "slower_with_the_plugin": [],
       "errors_only_with_the_plugin": [],
@@ -519,7 +519,7 @@
       },
       "exempt_classic_reads_from_a_bot_view": {
         "disabled": 0,
-        "enabled": 2
+        "enabled": 1
       },
       "frame_reads_from_a_bot_view": {
         "disabled": {
@@ -531,10 +531,10 @@
       "late_classic_calls": {
         "disabled": {
           "on_the_page_of_the_plugin": 0,
-          "on_pages_of_deerflow": 0
+          "on_pages_of_deerflow": 1
         },
         "enabled": {
-          "on_the_page_of_the_plugin": 2,
+          "on_the_page_of_the_plugin": 1,
           "on_pages_of_deerflow": 0
         }
       },
@@ -631,31 +631,31 @@
             {
               "crossings": 1,
               "reply_shown": true,
+              "milliseconds": 199,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
               "milliseconds": 109,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 202,
+              "milliseconds": 105,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 113,
+              "milliseconds": 210,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 113,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 120,
+              "milliseconds": 207,
               "needed_a_reload": false
             },
             {
@@ -667,11 +667,11 @@
             {
               "crossings": "rapid",
               "reply_shown": true,
-              "milliseconds": 10002,
+              "milliseconds": 10003,
               "needed_a_reload": true
             }
           ],
-          "plain_milliseconds": 801,
+          "plain_milliseconds": 792,
           "without_plugin": {
             "entries": 0,
             "route": 404,
@@ -684,16 +684,16 @@
         "page_errors": [],
         "violations": [],
         "counts": {
-          "requests": 2294,
+          "requests": 2295,
           "api_requests": 1228,
           "bot_calls": 0,
           "bot_host_paths": {},
           "bot_calls_by_view": {},
           "other_api_calls_by_view": {
-            "/workspace/chats": 30,
+            "/workspace/chats": 32,
             "/workspace/scheduled-tasks": 24,
             "bots": 8,
-            "classic": 1166
+            "classic": 1164
           },
           "api_requests_without_fetch": {},
           "calls_while_the_address_was_ahead_of_the_screen": {},
@@ -702,12 +702,14 @@
             "bots: GET /api/thread-activity": 1,
             "bots: POST /api/threads/search": 2
           },
-          "late_classic_calls": {},
+          "late_classic_calls": {
+            "/workspace/chats: POST /api/langgraph/threads/<id>/history": 1
+          },
           "observed_but_not_in_network": [],
           "lost_with_replaced_document": [],
           "in_network_but_not_observed": [],
           "largest_pairing_gap": 24,
-          "aborted_before_send": 20,
+          "aborted_before_send": 21,
           "switch_order": {
             "plain": [
               "chats",
@@ -738,27 +740,27 @@
           "rapid_switches": 0,
           "rapid_switch_median": null,
           "rapid_switch_slowest": 0,
-          "cache_writes": 623,
-          "queries_without_data": 713,
+          "cache_writes": 643,
+          "queries_without_data": 712,
           "mutation_states": 0,
           "cache_keys": 60,
-          "storage_writes": 199,
+          "storage_writes": 204,
           "storage_values_found": {
             "cookie": 75,
             "local": 31,
-            "session": 56
+            "session": 57
           },
           "screens": {
             "/setup": 6,
             "/workspace": 7,
             "/workspace/chats": 97,
             "/workspace/scheduled-tasks": 42,
-            "bots": 8,
-            "classic": 538
+            "bots": 9,
+            "classic": 534
           },
           "places": {
-            "main": 427,
-            "outside": 133,
+            "main": 418,
+            "outside": 139,
             "title": 138
           },
           "documents": 14
@@ -1205,25 +1207,19 @@
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 205,
+              "milliseconds": 115,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 207,
+              "milliseconds": 111,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 210,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 120,
+              "milliseconds": 118,
               "needed_a_reload": false
             },
             {
@@ -1233,48 +1229,54 @@
               "needed_a_reload": false
             },
             {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 206,
+              "needed_a_reload": false
+            },
+            {
               "crossings": "rapid",
               "reply_shown": true,
-              "milliseconds": 10000,
+              "milliseconds": 10003,
               "needed_a_reload": true
             }
           ],
-          "plain_milliseconds": 885,
+          "plain_milliseconds": 822,
           "return_via_bot": [
             {
               "crossings": 1,
               "reply_shown": true,
-              "milliseconds": 209,
+              "milliseconds": 214,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 209,
+              "milliseconds": 125,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 126,
+              "milliseconds": 206,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 135,
+              "milliseconds": 215,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 217,
+              "milliseconds": 222,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 133,
+              "milliseconds": 221,
               "needed_a_reload": false
             },
             {
@@ -1292,13 +1294,13 @@
             "in_the_chat_of_a_bot": 1,
             "in_classic": 0
           },
-          "rapid_milliseconds": 1309,
+          "rapid_milliseconds": 1344,
           "held_after_switching": {
             "classic": true,
             "bots": true
           },
           "joined_while_switching": {
-            "Alder": 7,
+            "Alder": 6,
             "Birch": 7,
             "classic": 3
           },
@@ -1325,25 +1327,25 @@
         "page_errors": [],
         "violations": [],
         "counts": {
-          "requests": 4434,
-          "api_requests": 2738,
-          "bot_calls": 115,
+          "requests": 4439,
+          "api_requests": 2742,
+          "bot_calls": 109,
           "bot_host_paths": {
-            "POST /bots": 39,
-            "POST /history": 55,
+            "POST /bots": 37,
+            "POST /history": 52,
             "POST /send": 4,
-            "POST /stream": 17
+            "POST /stream": 16
           },
           "bot_calls_by_view": {
-            "Alder": 44,
-            "Birch": 37,
+            "Alder": 42,
+            "Birch": 33,
             "bots": 34
           },
           "other_api_calls_by_view": {
             "/workspace/chats": 30,
             "/workspace/scheduled-tasks": 24,
-            "bots": 2,
-            "classic": 2273
+            "bots": 1,
+            "classic": 2284
           },
           "api_requests_without_fetch": {
             "script /api/plugins/bots/assets/<hash>/static/api.mjs": 21,
@@ -1363,19 +1365,17 @@
           },
           "calls_while_the_address_was_ahead_of_the_screen": {},
           "exempt_classic_reads": {
-            "bots: POST /api/langgraph/threads/<id>/history": 1,
-            "bots: POST /api/langgraph/threads/search": 1
+            "bots: POST /api/langgraph/threads/<id>/history": 1
           },
           "frame_reads": {},
           "late_classic_calls": {
-            "page of the plugin: POST /api/langgraph/threads/<id>/history": 1,
-            "page of the plugin: POST /api/langgraph/threads/search": 1
+            "page of the plugin: POST /api/langgraph/threads/<id>/history": 1
           },
           "observed_but_not_in_network": [],
           "lost_with_replaced_document": [],
           "in_network_but_not_observed": [],
           "largest_pairing_gap": 25,
-          "aborted_before_send": 45,
+          "aborted_before_send": 53,
           "switch_order": {
             "plain": [
               "chats",
@@ -1425,8 +1425,8 @@
           "switches": 134,
           "rapid_switches": 18,
           "rapid_switch_median": 33,
-          "rapid_switch_slowest": 173,
-          "cache_writes": 1086,
+          "rapid_switch_slowest": 239,
+          "cache_writes": 1087,
           "queries_without_data": 1240,
           "mutation_states": 0,
           "cache_keys": 67,
@@ -1434,20 +1434,1369 @@
           "storage_values_found": {
             "cookie": 110,
             "local": 45,
-            "session": 85
+            "session": 86
           },
           "screens": {
-            "/setup": 6,
+            "/setup": 7,
             "/workspace": 8,
             "/workspace/chats": 97,
             "/workspace/scheduled-tasks": 39,
-            "Alder": 149,
+            "Alder": 150,
             "Birch": 67,
-            "bots": 227,
-            "classic": 985
+            "bots": 226,
+            "classic": 981
           },
           "places": {
-            "main": 965,
+            "main": 969,
+            "outside": 304,
+            "title": 302
+          },
+          "documents": 23
+        },
+        "files_with_credentials": [],
+        "server_problems": [],
+        "server": {
+          "classic_runs": 20,
+          "bots": {
+            "Alder": {
+              "messages": 2,
+              "runs": 2
+            },
+            "Birch": {
+              "messages": 2,
+              "runs": 2
+            }
+          }
+        }
+      }
+    },
+    {
+      "passed": true,
+      "verdict": {
+        "without_the_plugin": true,
+        "with_the_plugin": true,
+        "scenario_happened": true,
+        "classic_is_the_same": true,
+        "classic_requests_are_the_same": true,
+        "only_the_plugin_adds_requests": true,
+        "classic_replies_come_as_fast": true,
+        "no_page_error_only_with_the_plugin": true,
+        "every_fault_and_broken_page_is_reported": true
+      },
+      "absent": {
+        "disabled": [],
+        "enabled": []
+      },
+      "undetected": [],
+      "classic_difference": [],
+      "classic_page_requests": {
+        "requests_per_load": {
+          "disabled": [
+            109,
+            109,
+            109
+          ],
+          "enabled": [
+            125,
+            125,
+            125
+          ]
+        },
+        "only_without_plugin": [],
+        "only_with_plugin": {
+          "GET /api/plugins/bots/assets/<hash>/static/api.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/avatar.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/catalog.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/chat.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/create.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/dom.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/files.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/items.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/list.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/markdown.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/page.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/settings.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/style.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/text.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /workspace/extensions/bots/home": [
+            2,
+            2,
+            2
+          ]
+        },
+        "other_counts": {},
+        "plugin_files": {
+          "disabled": {
+            "first": [
+              {
+                "path": "/api/plugins",
+                "transferSize": 302,
+                "encodedBodySize": 2,
+                "decodedBodySize": 2,
+                "milliseconds": 13
+              }
+            ],
+            "later": [
+              {
+                "path": "/api/plugins",
+                "transferSize": 302,
+                "encodedBodySize": 2,
+                "decodedBodySize": 2,
+                "milliseconds": 11
+              }
+            ]
+          },
+          "enabled": {
+            "first": [
+              {
+                "path": "/api/plugins",
+                "transferSize": 1154,
+                "encodedBodySize": 854,
+                "decodedBodySize": 854,
+                "milliseconds": 13
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
+                "transferSize": 2755,
+                "encodedBodySize": 2455,
+                "decodedBodySize": 6069,
+                "milliseconds": 6
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/api.mjs",
+                "transferSize": 2603,
+                "encodedBodySize": 2303,
+                "decodedBodySize": 6407,
+                "milliseconds": 11
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/chat.mjs",
+                "transferSize": 4206,
+                "encodedBodySize": 3906,
+                "decodedBodySize": 11718,
+                "milliseconds": 12
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/create.mjs",
+                "transferSize": 2347,
+                "encodedBodySize": 2047,
+                "decodedBodySize": 5661,
+                "milliseconds": 13
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/dom.mjs",
+                "transferSize": 1793,
+                "encodedBodySize": 1493,
+                "decodedBodySize": 3314,
+                "milliseconds": 14
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
+                "transferSize": 1503,
+                "encodedBodySize": 1203,
+                "decodedBodySize": 3013,
+                "milliseconds": 19
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings.mjs",
+                "transferSize": 4160,
+                "encodedBodySize": 3860,
+                "decodedBodySize": 12525,
+                "milliseconds": 20
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
+                "transferSize": 3707,
+                "encodedBodySize": 3407,
+                "decodedBodySize": 13591,
+                "milliseconds": 21
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
+                "transferSize": 8327,
+                "encodedBodySize": 8027,
+                "decodedBodySize": 20634,
+                "milliseconds": 21
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/files.mjs",
+                "transferSize": 2671,
+                "encodedBodySize": 2371,
+                "decodedBodySize": 6593,
+                "milliseconds": 13
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items.mjs",
+                "transferSize": 5058,
+                "encodedBodySize": 4758,
+                "decodedBodySize": 14673,
+                "milliseconds": 14
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/markdown.mjs",
+                "transferSize": 6032,
+                "encodedBodySize": 5732,
+                "decodedBodySize": 17260,
+                "milliseconds": 15
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/avatar.mjs",
+                "transferSize": 2889,
+                "encodedBodySize": 2589,
+                "decodedBodySize": 6001,
+                "milliseconds": 21
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/catalog.mjs",
+                "transferSize": 2478,
+                "encodedBodySize": 2178,
+                "decodedBodySize": 6285,
+                "milliseconds": 8
+              }
+            ],
+            "later": [
+              {
+                "path": "/api/plugins",
+                "transferSize": 1154,
+                "encodedBodySize": 854,
+                "decodedBodySize": 854,
+                "milliseconds": 8
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 2455,
+                "decodedBodySize": 6069,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/api.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 2303,
+                "decodedBodySize": 6407,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/chat.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 3906,
+                "decodedBodySize": 11718,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/create.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 2047,
+                "decodedBodySize": 5661,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/dom.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1493,
+                "decodedBodySize": 3314,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1203,
+                "decodedBodySize": 3013,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 3860,
+                "decodedBodySize": 12525,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 3407,
+                "decodedBodySize": 13591,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 8027,
+                "decodedBodySize": 20634,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/avatar.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 2589,
+                "decodedBodySize": 6001,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/files.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 2371,
+                "decodedBodySize": 6593,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 4758,
+                "decodedBodySize": 14673,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/markdown.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 5732,
+                "decodedBodySize": 17260,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/catalog.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 2178,
+                "decodedBodySize": 6285,
+                "milliseconds": 0
+              }
+            ]
+          }
+        }
+      },
+      "classic_return_times": {
+        "without the plugin": 116.0,
+        "with the plugin": 117.5,
+        "with the plugin, after a Bot": 214.5
+      },
+      "slower_with_the_plugin": [],
+      "errors_only_with_the_plugin": [],
+      "late_classic_replies": {
+        "without the plugin": {
+          "1": [
+            0,
+            1
+          ],
+          "3": [
+            0,
+            5
+          ],
+          "rapid": [
+            1,
+            1
+          ]
+        },
+        "with the plugin": {
+          "1": [
+            0,
+            1
+          ],
+          "3": [
+            0,
+            5
+          ],
+          "rapid": [
+            1,
+            1
+          ]
+        },
+        "with the plugin, after a Bot": {
+          "1": [
+            0,
+            1
+          ],
+          "3": [
+            0,
+            5
+          ],
+          "rapid": [
+            1,
+            1
+          ]
+        }
+      },
+      "exempt_classic_reads_from_a_bot_view": {
+        "disabled": 0,
+        "enabled": 0
+      },
+      "frame_reads_from_a_bot_view": {
+        "disabled": {
+          "bots: GET /api/thread-activity": 1,
+          "bots: POST /api/threads/search": 2
+        },
+        "enabled": {}
+      },
+      "late_classic_calls": {
+        "disabled": {
+          "on_the_page_of_the_plugin": 0,
+          "on_pages_of_deerflow": 2
+        },
+        "enabled": {
+          "on_the_page_of_the_plugin": 0,
+          "on_pages_of_deerflow": 0
+        }
+      },
+      "disabled": {
+        "browser": "151.0.7922.34",
+        "finished": true,
+        "classic": {
+          "threads": [
+            "<chat A>"
+          ],
+          "runs": 13,
+          "contract": {
+            "create": {
+              "status": 200,
+              "type": "text/event-stream; charset=utf-8",
+              "request": [
+                "assistant_id",
+                "context",
+                "input",
+                "on_disconnect",
+                "stream_mode"
+              ]
+            },
+            "stream": {
+              "status": 200,
+              "partial": true,
+              "pointer": true
+            },
+            "inputs": {
+              "status": 200,
+              "target": true,
+              "mode": "queue",
+              "response": [
+                "context",
+                "created_at",
+                "id",
+                "message_id",
+                "mode",
+                "source",
+                "status",
+                "target_run_id",
+                "text"
+              ],
+              "followed": 200
+            },
+            "resume_stream": {
+              "status": 200,
+              "type": "text/event-stream; charset=utf-8"
+            },
+            "runs_after_inputs": 3,
+            "wait": {
+              "status": 200,
+              "reply": true,
+              "response": [
+                "artifacts",
+                "background_tasks",
+                "delegations",
+                "messages",
+                "skill_context",
+                "thread_data",
+                "tool_artifact_processed",
+                "tool_artifacts",
+                "uploaded_files",
+                "viewed_images"
+              ]
+            },
+            "command_resume": {
+              "without_pause": 409,
+              "pause": 200,
+              "reply_before": false,
+              "statuses_while_paused": [
+                "success",
+                "success",
+                "success",
+                "success",
+                "success"
+              ],
+              "status": 200,
+              "reply": true
+            },
+            "run_statuses": [
+              "success",
+              "success",
+              "success",
+              "success",
+              "success",
+              "success"
+            ]
+          }
+        },
+        "bots": {},
+        "phases": {
+          "return_without_bots": [
+            {
+              "crossings": 1,
+              "reply_shown": true,
+              "milliseconds": 111,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 65,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 121,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 115,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 121,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 117,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": "rapid",
+              "reply_shown": true,
+              "milliseconds": 10004,
+              "needed_a_reload": true
+            }
+          ],
+          "plain_milliseconds": 807,
+          "without_plugin": {
+            "entries": 0,
+            "route": 404,
+            "unavailable_page": true
+          }
+        },
+        "ids": {
+          "A": "<account A>"
+        },
+        "page_errors": [],
+        "violations": [],
+        "counts": {
+          "requests": 2298,
+          "api_requests": 1232,
+          "bot_calls": 0,
+          "bot_host_paths": {},
+          "bot_calls_by_view": {},
+          "other_api_calls_by_view": {
+            "/workspace/chats": 33,
+            "/workspace/scheduled-tasks": 23,
+            "bots": 8,
+            "classic": 1168
+          },
+          "api_requests_without_fetch": {},
+          "calls_while_the_address_was_ahead_of_the_screen": {},
+          "exempt_classic_reads": {},
+          "frame_reads": {
+            "bots: GET /api/thread-activity": 1,
+            "bots: POST /api/threads/search": 2
+          },
+          "late_classic_calls": {
+            "/workspace/chats: POST /api/langgraph/threads/<id>/history": 2
+          },
+          "observed_but_not_in_network": [],
+          "lost_with_replaced_document": [],
+          "in_network_but_not_observed": [],
+          "largest_pairing_gap": 23,
+          "aborted_before_send": 25,
+          "switch_order": {
+            "plain": [
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic"
+            ],
+            "rapid": []
+          },
+          "presses": {
+            "plain, back and forward": 14
+          },
+          "switches": 57,
+          "rapid_switches": 0,
+          "rapid_switch_median": null,
+          "rapid_switch_slowest": 0,
+          "cache_writes": 628,
+          "queries_without_data": 713,
+          "mutation_states": 0,
+          "cache_keys": 60,
+          "storage_writes": 201,
+          "storage_values_found": {
+            "cookie": 75,
+            "local": 31,
+            "session": 58
+          },
+          "screens": {
+            "/setup": 7,
+            "/workspace": 7,
+            "/workspace/chats": 97,
+            "/workspace/scheduled-tasks": 39,
+            "bots": 8,
+            "classic": 536
+          },
+          "places": {
+            "main": 423,
+            "outside": 134,
+            "title": 137
+          },
+          "documents": 14
+        },
+        "files_with_credentials": [],
+        "server_problems": [],
+        "server": {
+          "classic_runs": 13,
+          "bots": {}
+        }
+      },
+      "enabled": {
+        "browser": "151.0.7922.34",
+        "finished": true,
+        "negative_control": {
+          "faults": [
+            {
+              "rule": "bot-call-from-other-view",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "bot-call-from-other-view"
+              ]
+            },
+            {
+              "rule": "mixed-bot-identity",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "bot-call-from-other-view",
+                "mixed-bot-identity"
+              ]
+            },
+            {
+              "rule": "unattributed-bot-call",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "unattributed-bot-call"
+              ]
+            },
+            {
+              "rule": "classic-data-to-bot-host",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "bot-call-from-other-view",
+                "classic-data-to-bot-host",
+                "mixed-bot-identity"
+              ]
+            },
+            {
+              "rule": "desk-path",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "desk-path"
+              ]
+            },
+            {
+              "rule": "bot-data-to-classic",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "bot-data-to-classic",
+                "classic-call-from-bot-view"
+              ]
+            },
+            {
+              "rule": "bot-data-to-classic",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "bot-data-to-classic",
+                "classic-call-from-bot-view"
+              ]
+            },
+            {
+              "rule": "classic-thread-call-from-bot-view",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "classic-call-from-bot-view",
+                "classic-thread-call-from-bot-view"
+              ]
+            },
+            {
+              "rule": "classic-thread-call-from-bot-view",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "classic-call-from-bot-view",
+                "classic-thread-call-from-bot-view"
+              ]
+            },
+            {
+              "rule": "classic-call-from-bot-view",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "classic-call-from-bot-view"
+              ]
+            },
+            {
+              "rule": "classic-data-to-bot-host",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "classic-data-to-bot-host"
+              ]
+            },
+            {
+              "rule": "classic-thread-call-from-bot-view",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "classic-call-from-bot-view",
+                "classic-thread-call-from-bot-view"
+              ]
+            },
+            {
+              "rule": "classic-call-from-bot-view",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "classic-call-from-bot-view"
+              ]
+            },
+            {
+              "rule": "classic-call-from-bot-view",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "classic-call-from-bot-view"
+              ]
+            },
+            {
+              "rule": "classic-call-from-bot-view",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "classic-call-from-bot-view"
+              ]
+            },
+            {
+              "rule": "third-origin",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "third-origin"
+              ]
+            },
+            {
+              "rule": "cache-foreign-data",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "cache-foreign-data"
+              ]
+            },
+            {
+              "rule": "cache-key-mixed",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "cache-key-mixed"
+              ]
+            },
+            {
+              "rule": "cache-key-shared",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "cache-foreign-data",
+                "cache-key-shared"
+              ]
+            },
+            {
+              "rule": "cache-foreign-data",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "cache-foreign-data"
+              ]
+            },
+            {
+              "rule": "storage-bot-data",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "storage-bot-data"
+              ]
+            },
+            {
+              "rule": "storage-bot-data",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "storage-bot-data"
+              ]
+            },
+            {
+              "rule": "storage-bot-data",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "storage-bot-data"
+              ]
+            },
+            {
+              "rule": "foreign-text-on-screen",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "foreign-text-on-screen"
+              ]
+            },
+            {
+              "rule": "foreign-text-on-screen",
+              "view": "classic",
+              "caught": true,
+              "rules": [
+                "foreign-text-on-screen"
+              ]
+            },
+            {
+              "rule": "desk-call-from-classic-view",
+              "view": "classic",
+              "caught": true,
+              "rules": [
+                "desk-call-from-classic-view"
+              ]
+            },
+            {
+              "rule": "foreign-text-on-screen",
+              "view": "classic",
+              "caught": true,
+              "rules": [
+                "foreign-text-on-screen"
+              ]
+            },
+            {
+              "rule": "foreign-text-on-screen",
+              "view": "classic",
+              "caught": true,
+              "rules": [
+                "foreign-text-on-screen"
+              ]
+            },
+            {
+              "rule": "bot-data-to-classic",
+              "view": "classic",
+              "caught": true,
+              "rules": [
+                "bot-data-to-classic"
+              ]
+            },
+            {
+              "rule": "request-without-page-call",
+              "view": "classic",
+              "caught": true,
+              "rules": [
+                "request-without-page-call",
+                "unattributed-bot-call"
+              ]
+            },
+            {
+              "rule": "bot-call-from-another-page",
+              "view": "chats",
+              "caught": true,
+              "rules": [
+                "bot-call-from-another-page"
+              ]
+            },
+            {
+              "rule": "foreign-text-on-screen",
+              "view": "chats",
+              "caught": true,
+              "rules": [
+                "foreign-text-on-screen"
+              ]
+            },
+            {
+              "rule": "foreign-text-on-screen",
+              "view": "chats",
+              "caught": true,
+              "rules": [
+                "foreign-text-on-screen"
+              ]
+            },
+            {
+              "rule": "bot-data-to-classic",
+              "view": "bots",
+              "caught": true,
+              "rules": [
+                "bot-data-to-classic",
+                "classic-call-from-bot-view"
+              ]
+            },
+            {
+              "rule": "foreign-text-on-screen",
+              "view": "bots",
+              "caught": true,
+              "rules": [
+                "foreign-text-on-screen"
+              ]
+            }
+          ],
+          "missed": [],
+          "all_caught": true,
+          "classic_probe": "/api/threads/bot-<bot A>/state"
+        },
+        "broken_pages": {
+          "keeps asking after it was left": {
+            "served": true,
+            "violations": {
+              "desk-call-from-classic-view": 2
+            }
+          },
+          "a chat asks with the Bot opened first": {
+            "served": true,
+            "violations": {
+              "foreign-text-on-screen": 1,
+              "bot-call-from-other-view": 2
+            }
+          }
+        },
+        "classic": {
+          "threads": [
+            "<chat A>"
+          ],
+          "runs": 20,
+          "contract": {
+            "create": {
+              "status": 200,
+              "type": "text/event-stream; charset=utf-8",
+              "request": [
+                "assistant_id",
+                "context",
+                "input",
+                "on_disconnect",
+                "stream_mode"
+              ]
+            },
+            "stream": {
+              "status": 200,
+              "partial": true,
+              "pointer": true
+            },
+            "inputs": {
+              "status": 200,
+              "target": true,
+              "mode": "queue",
+              "response": [
+                "context",
+                "created_at",
+                "id",
+                "message_id",
+                "mode",
+                "source",
+                "status",
+                "target_run_id",
+                "text"
+              ],
+              "followed": 200
+            },
+            "resume_stream": {
+              "status": 200,
+              "type": "text/event-stream; charset=utf-8"
+            },
+            "runs_after_inputs": 3,
+            "wait": {
+              "status": 200,
+              "reply": true,
+              "response": [
+                "artifacts",
+                "background_tasks",
+                "delegations",
+                "messages",
+                "skill_context",
+                "thread_data",
+                "tool_artifact_processed",
+                "tool_artifacts",
+                "uploaded_files",
+                "viewed_images"
+              ]
+            },
+            "command_resume": {
+              "without_pause": 409,
+              "pause": 200,
+              "reply_before": false,
+              "statuses_while_paused": [
+                "success",
+                "success",
+                "success",
+                "success",
+                "success"
+              ],
+              "status": 200,
+              "reply": true
+            },
+            "run_statuses": [
+              "success",
+              "success",
+              "success",
+              "success",
+              "success",
+              "success"
+            ]
+          }
+        },
+        "bots": {
+          "Alder": {
+            "bot": "<bot A>",
+            "route": "<route A>",
+            "sent": [
+              "alder-first",
+              "hold-alder-rapid"
+            ],
+            "runs": [
+              "<run A>"
+            ]
+          },
+          "Birch": {
+            "bot": "<bot B>",
+            "route": "<route B>",
+            "sent": [
+              "birch-first",
+              "hold-birch-rapid"
+            ],
+            "runs": [
+              "<run B>"
+            ]
+          }
+        },
+        "phases": {
+          "return_without_bots": [
+            {
+              "crossings": 1,
+              "reply_shown": true,
+              "milliseconds": 112,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 201,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 118,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 117,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 210,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 116,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": "rapid",
+              "reply_shown": true,
+              "milliseconds": 10005,
+              "needed_a_reload": true
+            }
+          ],
+          "plain_milliseconds": 862,
+          "return_via_bot": [
+            {
+              "crossings": 1,
+              "reply_shown": true,
+              "milliseconds": 216,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 124,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 213,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 126,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 224,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 221,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": "rapid",
+              "reply_shown": true,
+              "milliseconds": 10002,
+              "needed_a_reload": true
+            }
+          ],
+          "held_before_switching": {
+            "classic": true,
+            "bots": true
+          },
+          "open_streams": {
+            "in_the_chat_of_a_bot": 1,
+            "in_classic": 0
+          },
+          "rapid_milliseconds": 1263,
+          "held_after_switching": {
+            "classic": true,
+            "bots": true
+          },
+          "joined_while_switching": {
+            "Alder": 7,
+            "Birch": 7,
+            "classic": 1
+          },
+          "first_shown": {
+            "Birch": 1,
+            "Alder": 1
+          },
+          "same_document": true,
+          "same_query_client": true,
+          "replies": {
+            "Alder": 1,
+            "Birch": 1,
+            "classic": 1
+          },
+          "stored": {
+            "classic": 1,
+            "Alder": 1,
+            "Birch": 1
+          }
+        },
+        "ids": {
+          "A": "<account A>"
+        },
+        "page_errors": [],
+        "violations": [],
+        "counts": {
+          "requests": 4437,
+          "api_requests": 2740,
+          "bot_calls": 111,
+          "bot_host_paths": {
+            "POST /bots": 37,
+            "POST /history": 53,
+            "POST /send": 4,
+            "POST /stream": 17
+          },
+          "bot_calls_by_view": {
+            "Alder": 44,
+            "Birch": 33,
+            "bots": 34
+          },
+          "other_api_calls_by_view": {
+            "/workspace/chats": 30,
+            "/workspace/scheduled-tasks": 24,
+            "classic": 2281
+          },
+          "api_requests_without_fetch": {
+            "script /api/plugins/bots/assets/<hash>/static/api.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/avatar.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/catalog.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/chat.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/create.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/dom.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/files.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/items.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/list.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/markdown.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/page.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/settings.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/style.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/text.mjs": 21
+          },
+          "calls_while_the_address_was_ahead_of_the_screen": {},
+          "exempt_classic_reads": {},
+          "frame_reads": {},
+          "late_classic_calls": {},
+          "observed_but_not_in_network": [],
+          "lost_with_replaced_document": [],
+          "in_network_but_not_observed": [],
+          "largest_pairing_gap": 23,
+          "aborted_before_send": 51,
+          "switch_order": {
+            "plain": [
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic",
+              "chats",
+              "tasks",
+              "classic"
+            ],
+            "rapid": [
+              "Alder",
+              "Birch",
+              "classic",
+              "Alder",
+              "Birch",
+              "classic",
+              "Alder",
+              "Birch",
+              "classic",
+              "Alder",
+              "Birch",
+              "classic",
+              "Alder",
+              "Birch",
+              "classic",
+              "Alder",
+              "Birch",
+              "classic"
+            ]
+          },
+          "presses": {
+            "plain, back and forward": 14,
+            "rapid, back and forward": 14
+          },
+          "switches": 134,
+          "rapid_switches": 18,
+          "rapid_switch_median": 32,
+          "rapid_switch_slowest": 179,
+          "cache_writes": 1074,
+          "queries_without_data": 1250,
+          "mutation_states": 0,
+          "cache_keys": 67,
+          "storage_writes": 370,
+          "storage_values_found": {
+            "cookie": 110,
+            "local": 45,
+            "session": 86
+          },
+          "screens": {
+            "/setup": 7,
+            "/workspace": 7,
+            "/workspace/chats": 97,
+            "/workspace/scheduled-tasks": 42,
+            "Alder": 149,
+            "Birch": 67,
+            "bots": 226,
+            "classic": 978
+          },
+          "places": {
+            "main": 960,
             "outside": 310,
             "title": 303
           },
@@ -1589,7 +2938,7 @@
                 "transferSize": 302,
                 "encodedBodySize": 2,
                 "decodedBodySize": 2,
-                "milliseconds": 14
+                "milliseconds": 13
               }
             ],
             "later": [
@@ -1598,7 +2947,7 @@
                 "transferSize": 302,
                 "encodedBodySize": 2,
                 "decodedBodySize": 2,
-                "milliseconds": 14
+                "milliseconds": 11
               }
             ]
           },
@@ -1609,77 +2958,70 @@
                 "transferSize": 1154,
                 "encodedBodySize": 854,
                 "decodedBodySize": 854,
-                "milliseconds": 12
+                "milliseconds": 14
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
                 "transferSize": 2755,
                 "encodedBodySize": 2455,
                 "decodedBodySize": 6069,
-                "milliseconds": 16
+                "milliseconds": 9
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/api.mjs",
                 "transferSize": 2603,
                 "encodedBodySize": 2303,
                 "decodedBodySize": 6407,
-                "milliseconds": 8
+                "milliseconds": 11
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/chat.mjs",
                 "transferSize": 4206,
                 "encodedBodySize": 3906,
                 "decodedBodySize": 11718,
-                "milliseconds": 10
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/create.mjs",
-                "transferSize": 2347,
-                "encodedBodySize": 2047,
-                "decodedBodySize": 5661,
                 "milliseconds": 11
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/dom.mjs",
-                "transferSize": 1793,
-                "encodedBodySize": 1493,
-                "decodedBodySize": 3314,
-                "milliseconds": 12
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
-                "transferSize": 1503,
-                "encodedBodySize": 1203,
-                "decodedBodySize": 3013,
-                "milliseconds": 15
+                "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
+                "transferSize": 3707,
+                "encodedBodySize": 3407,
+                "decodedBodySize": 13591,
+                "milliseconds": 18
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/settings.mjs",
                 "transferSize": 4160,
                 "encodedBodySize": 3860,
                 "decodedBodySize": 12525,
-                "milliseconds": 16
+                "milliseconds": 21
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/dom.mjs",
+                "transferSize": 1793,
+                "encodedBodySize": 1493,
+                "decodedBodySize": 3314,
+                "milliseconds": 25
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/create.mjs",
+                "transferSize": 2347,
+                "encodedBodySize": 2047,
+                "decodedBodySize": 5661,
+                "milliseconds": 26
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
+                "transferSize": 1503,
+                "encodedBodySize": 1203,
+                "decodedBodySize": 3013,
+                "milliseconds": 33
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
                 "transferSize": 8327,
                 "encodedBodySize": 8027,
                 "decodedBodySize": 20634,
-                "milliseconds": 17
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
-                "transferSize": 3693,
-                "encodedBodySize": 3393,
-                "decodedBodySize": 13572,
-                "milliseconds": 19
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/files.mjs",
-                "transferSize": 2671,
-                "encodedBodySize": 2371,
-                "decodedBodySize": 6593,
-                "milliseconds": 12
+                "milliseconds": 22
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/avatar.mjs",
@@ -1689,25 +3031,32 @@
                 "milliseconds": 16
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/markdown.mjs",
-                "transferSize": 6032,
-                "encodedBodySize": 5732,
-                "decodedBodySize": 17260,
-                "milliseconds": 13
-              },
-              {
                 "path": "/api/plugins/bots/assets/<hash>/static/items.mjs",
                 "transferSize": 5058,
                 "encodedBodySize": 4758,
                 "decodedBodySize": 14673,
-                "milliseconds": 14
+                "milliseconds": 22
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/markdown.mjs",
+                "transferSize": 6032,
+                "encodedBodySize": 5732,
+                "decodedBodySize": 17260,
+                "milliseconds": 24
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/files.mjs",
+                "transferSize": 2671,
+                "encodedBodySize": 2371,
+                "decodedBodySize": 6593,
+                "milliseconds": 25
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/catalog.mjs",
                 "transferSize": 2478,
                 "encodedBodySize": 2178,
                 "decodedBodySize": 6285,
-                "milliseconds": 8
+                "milliseconds": 17
               }
             ],
             "later": [
@@ -1716,7 +3065,7 @@
                 "transferSize": 1154,
                 "encodedBodySize": 854,
                 "decodedBodySize": 854,
-                "milliseconds": 10
+                "milliseconds": 8
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
@@ -1770,8 +3119,8 @@
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 3393,
-                "decodedBodySize": 13572,
+                "encodedBodySize": 3407,
+                "decodedBodySize": 13591,
                 "milliseconds": 0
               },
               {
@@ -1821,9 +3170,9 @@
         }
       },
       "classic_return_times": {
-        "without the plugin": 162.0,
-        "with the plugin": 162.5,
-        "with the plugin, after a Bot": 130.5
+        "without the plugin": 114.5,
+        "with the plugin": 160.0,
+        "with the plugin, after a Bot": 133.0
       },
       "slower_with_the_plugin": [],
       "errors_only_with_the_plugin": [],
@@ -1873,7 +3222,7 @@
       },
       "exempt_classic_reads_from_a_bot_view": {
         "disabled": 0,
-        "enabled": 0
+        "enabled": 1
       },
       "frame_reads_from_a_bot_view": {
         "disabled": {
@@ -1888,7 +3237,7 @@
           "on_pages_of_deerflow": 0
         },
         "enabled": {
-          "on_the_page_of_the_plugin": 0,
+          "on_the_page_of_the_plugin": 1,
           "on_pages_of_deerflow": 0
         }
       },
@@ -1985,19 +3334,31 @@
             {
               "crossings": 1,
               "reply_shown": true,
-              "milliseconds": 202,
+              "milliseconds": 113,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 203,
+              "milliseconds": 204,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 202,
+              "milliseconds": 110,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 112,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 207,
               "needed_a_reload": false
             },
             {
@@ -2007,21 +3368,9 @@
               "needed_a_reload": false
             },
             {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 121,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 122,
-              "needed_a_reload": false
-            },
-            {
               "crossings": "rapid",
               "reply_shown": true,
-              "milliseconds": 10003,
+              "milliseconds": 10001,
               "needed_a_reload": true
             }
           ],
@@ -2038,8 +3387,8 @@
         "page_errors": [],
         "violations": [],
         "counts": {
-          "requests": 2295,
-          "api_requests": 1229,
+          "requests": 2300,
+          "api_requests": 1234,
           "bot_calls": 0,
           "bot_host_paths": {},
           "bot_calls_by_view": {},
@@ -2047,7 +3396,7 @@
             "/workspace/chats": 30,
             "/workspace/scheduled-tasks": 24,
             "bots": 8,
-            "classic": 1167
+            "classic": 1172
           },
           "api_requests_without_fetch": {},
           "calls_while_the_address_was_ahead_of_the_screen": {},
@@ -2060,8 +3409,8 @@
           "observed_but_not_in_network": [],
           "lost_with_replaced_document": [],
           "in_network_but_not_observed": [],
-          "largest_pairing_gap": 23,
-          "aborted_before_send": 24,
+          "largest_pairing_gap": 24,
+          "aborted_before_send": 20,
           "switch_order": {
             "plain": [
               "chats",
@@ -2092,28 +3441,28 @@
           "rapid_switches": 0,
           "rapid_switch_median": null,
           "rapid_switch_slowest": 0,
-          "cache_writes": 634,
-          "queries_without_data": 728,
+          "cache_writes": 630,
+          "queries_without_data": 724,
           "mutation_states": 0,
-          "cache_keys": 63,
+          "cache_keys": 60,
           "storage_writes": 201,
           "storage_values_found": {
             "cookie": 75,
             "local": 31,
-            "session": 57
+            "session": 56
           },
           "screens": {
             "/setup": 4,
             "/workspace": 6,
-            "/workspace/chats": 97,
-            "/workspace/scheduled-tasks": 42,
+            "/workspace/chats": 91,
+            "/workspace/scheduled-tasks": 39,
             "bots": 8,
-            "classic": 538
+            "classic": 543
           },
           "places": {
-            "main": 424,
-            "outside": 133,
-            "title": 138
+            "main": 425,
+            "outside": 130,
+            "title": 136
           },
           "documents": 14
         },
@@ -2553,25 +3902,13 @@
             {
               "crossings": 1,
               "reply_shown": true,
+              "milliseconds": 111,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
               "milliseconds": 202,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 112,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 204,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 209,
               "needed_a_reload": false
             },
             {
@@ -2583,17 +3920,29 @@
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 123,
+              "milliseconds": 205,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 207,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 118,
               "needed_a_reload": false
             },
             {
               "crossings": "rapid",
               "reply_shown": true,
-              "milliseconds": 10001,
+              "milliseconds": 10003,
               "needed_a_reload": true
             }
           ],
-          "plain_milliseconds": 826,
+          "plain_milliseconds": 793,
           "return_via_bot": [
             {
               "crossings": 1,
@@ -2604,7 +3953,13 @@
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 212,
+              "milliseconds": 213,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 124,
               "needed_a_reload": false
             },
             {
@@ -2616,25 +3971,19 @@
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 129,
+              "milliseconds": 218,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 131,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 210,
+              "milliseconds": 136,
               "needed_a_reload": false
             },
             {
               "crossings": "rapid",
               "reply_shown": true,
-              "milliseconds": 10005,
+              "milliseconds": 10003,
               "needed_a_reload": true
             }
           ],
@@ -2646,7 +3995,7 @@
             "in_the_chat_of_a_bot": 1,
             "in_classic": 0
           },
-          "rapid_milliseconds": 1249,
+          "rapid_milliseconds": 1272,
           "held_after_switching": {
             "classic": true,
             "bots": true
@@ -2696,1359 +4045,8 @@
           "other_api_calls_by_view": {
             "/workspace/chats": 30,
             "/workspace/scheduled-tasks": 24,
-            "classic": 2278
-          },
-          "api_requests_without_fetch": {
-            "script /api/plugins/bots/assets/<hash>/static/api.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/avatar.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/catalog.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/chat.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/create.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/dom.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/files.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/items.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/list.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/markdown.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/page.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/settings.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/style.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/text.mjs": 21
-          },
-          "calls_while_the_address_was_ahead_of_the_screen": {},
-          "exempt_classic_reads": {},
-          "frame_reads": {},
-          "late_classic_calls": {},
-          "observed_but_not_in_network": [],
-          "lost_with_replaced_document": [],
-          "in_network_but_not_observed": [],
-          "largest_pairing_gap": 24,
-          "aborted_before_send": 48,
-          "switch_order": {
-            "plain": [
-              "chats",
-              "tasks",
-              "classic",
-              "chats",
-              "tasks",
-              "classic",
-              "chats",
-              "tasks",
-              "classic",
-              "chats",
-              "tasks",
-              "classic",
-              "chats",
-              "tasks",
-              "classic",
-              "chats",
-              "tasks",
-              "classic"
-            ],
-            "rapid": [
-              "Alder",
-              "Birch",
-              "classic",
-              "Alder",
-              "Birch",
-              "classic",
-              "Alder",
-              "Birch",
-              "classic",
-              "Alder",
-              "Birch",
-              "classic",
-              "Alder",
-              "Birch",
-              "classic",
-              "Alder",
-              "Birch",
-              "classic"
-            ]
-          },
-          "presses": {
-            "plain, back and forward": 14,
-            "rapid, back and forward": 14
-          },
-          "switches": 134,
-          "rapid_switches": 18,
-          "rapid_switch_median": 32,
-          "rapid_switch_slowest": 168,
-          "cache_writes": 1068,
-          "queries_without_data": 1250,
-          "mutation_states": 0,
-          "cache_keys": 67,
-          "storage_writes": 370,
-          "storage_values_found": {
-            "cookie": 110,
-            "local": 45,
-            "session": 85
-          },
-          "screens": {
-            "/setup": 7,
-            "/workspace": 8,
-            "/workspace/chats": 94,
-            "/workspace/scheduled-tasks": 39,
-            "Alder": 148,
-            "Birch": 66,
-            "bots": 226,
-            "classic": 988
-          },
-          "places": {
-            "main": 964,
-            "outside": 313,
-            "title": 299
-          },
-          "documents": 23
-        },
-        "files_with_credentials": [],
-        "server_problems": [],
-        "server": {
-          "classic_runs": 20,
-          "bots": {
-            "Alder": {
-              "messages": 2,
-              "runs": 2
-            },
-            "Birch": {
-              "messages": 2,
-              "runs": 2
-            }
-          }
-        }
-      }
-    },
-    {
-      "passed": true,
-      "verdict": {
-        "without_the_plugin": true,
-        "with_the_plugin": true,
-        "scenario_happened": true,
-        "classic_is_the_same": true,
-        "classic_requests_are_the_same": true,
-        "only_the_plugin_adds_requests": true,
-        "classic_replies_come_as_fast": true,
-        "no_page_error_only_with_the_plugin": true,
-        "every_fault_and_broken_page_is_reported": true
-      },
-      "absent": {
-        "disabled": [],
-        "enabled": []
-      },
-      "undetected": [],
-      "classic_difference": [],
-      "classic_page_requests": {
-        "requests_per_load": {
-          "disabled": [
-            109,
-            109,
-            109
-          ],
-          "enabled": [
-            125,
-            125,
-            125
-          ]
-        },
-        "only_without_plugin": [],
-        "only_with_plugin": {
-          "GET /api/plugins/bots/assets/<hash>/static/api.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /api/plugins/bots/assets/<hash>/static/avatar.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /api/plugins/bots/assets/<hash>/static/catalog.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /api/plugins/bots/assets/<hash>/static/chat.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /api/plugins/bots/assets/<hash>/static/create.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /api/plugins/bots/assets/<hash>/static/dom.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /api/plugins/bots/assets/<hash>/static/files.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /api/plugins/bots/assets/<hash>/static/items.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /api/plugins/bots/assets/<hash>/static/list.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /api/plugins/bots/assets/<hash>/static/markdown.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /api/plugins/bots/assets/<hash>/static/page.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /api/plugins/bots/assets/<hash>/static/settings.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /api/plugins/bots/assets/<hash>/static/style.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /api/plugins/bots/assets/<hash>/static/text.mjs": [
-            1,
-            1,
-            1
-          ],
-          "GET /workspace/extensions/bots/home": [
-            2,
-            2,
-            2
-          ]
-        },
-        "other_counts": {},
-        "plugin_files": {
-          "disabled": {
-            "first": [
-              {
-                "path": "/api/plugins",
-                "transferSize": 302,
-                "encodedBodySize": 2,
-                "decodedBodySize": 2,
-                "milliseconds": 13
-              }
-            ],
-            "later": [
-              {
-                "path": "/api/plugins",
-                "transferSize": 302,
-                "encodedBodySize": 2,
-                "decodedBodySize": 2,
-                "milliseconds": 8
-              }
-            ]
-          },
-          "enabled": {
-            "first": [
-              {
-                "path": "/api/plugins",
-                "transferSize": 1154,
-                "encodedBodySize": 854,
-                "decodedBodySize": 854,
-                "milliseconds": 14
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
-                "transferSize": 2755,
-                "encodedBodySize": 2455,
-                "decodedBodySize": 6069,
-                "milliseconds": 17
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/chat.mjs",
-                "transferSize": 4206,
-                "encodedBodySize": 3906,
-                "decodedBodySize": 11718,
-                "milliseconds": 10
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/api.mjs",
-                "transferSize": 2603,
-                "encodedBodySize": 2303,
-                "decodedBodySize": 6407,
-                "milliseconds": 11
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/create.mjs",
-                "transferSize": 2347,
-                "encodedBodySize": 2047,
-                "decodedBodySize": 5661,
-                "milliseconds": 14
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/dom.mjs",
-                "transferSize": 1793,
-                "encodedBodySize": 1493,
-                "decodedBodySize": 3314,
-                "milliseconds": 15
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
-                "transferSize": 1503,
-                "encodedBodySize": 1203,
-                "decodedBodySize": 3013,
-                "milliseconds": 18
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/settings.mjs",
-                "transferSize": 4160,
-                "encodedBodySize": 3860,
-                "decodedBodySize": 12525,
-                "milliseconds": 19
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
-                "transferSize": 3693,
-                "encodedBodySize": 3393,
-                "decodedBodySize": 13572,
-                "milliseconds": 20
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
-                "transferSize": 8327,
-                "encodedBodySize": 8027,
-                "decodedBodySize": 20634,
-                "milliseconds": 24
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/avatar.mjs",
-                "transferSize": 2889,
-                "encodedBodySize": 2589,
-                "decodedBodySize": 6001,
-                "milliseconds": 15
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/files.mjs",
-                "transferSize": 2671,
-                "encodedBodySize": 2371,
-                "decodedBodySize": 6593,
-                "milliseconds": 17
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/items.mjs",
-                "transferSize": 5058,
-                "encodedBodySize": 4758,
-                "decodedBodySize": 14673,
-                "milliseconds": 19
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/markdown.mjs",
-                "transferSize": 6032,
-                "encodedBodySize": 5732,
-                "decodedBodySize": 17260,
-                "milliseconds": 21
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/catalog.mjs",
-                "transferSize": 2478,
-                "encodedBodySize": 2178,
-                "decodedBodySize": 6285,
-                "milliseconds": 11
-              }
-            ],
-            "later": [
-              {
-                "path": "/api/plugins",
-                "transferSize": 1154,
-                "encodedBodySize": 854,
-                "decodedBodySize": 854,
-                "milliseconds": 9
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 2455,
-                "decodedBodySize": 6069,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/api.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 2303,
-                "decodedBodySize": 6407,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/chat.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 3906,
-                "decodedBodySize": 11718,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/create.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 2047,
-                "decodedBodySize": 5661,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/dom.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 1493,
-                "decodedBodySize": 3314,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 1203,
-                "decodedBodySize": 3013,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/settings.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 3860,
-                "decodedBodySize": 12525,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 3393,
-                "decodedBodySize": 13572,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 8027,
-                "decodedBodySize": 20634,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/avatar.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 2589,
-                "decodedBodySize": 6001,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/files.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 2371,
-                "decodedBodySize": 6593,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/items.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 4758,
-                "decodedBodySize": 14673,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/markdown.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 5732,
-                "decodedBodySize": 17260,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/catalog.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 2178,
-                "decodedBodySize": 6285,
-                "milliseconds": 0
-              }
-            ]
-          }
-        }
-      },
-      "classic_return_times": {
-        "without the plugin": 117.0,
-        "with the plugin": 116.5,
-        "with the plugin, after a Bot": 208.5
-      },
-      "slower_with_the_plugin": [],
-      "errors_only_with_the_plugin": [],
-      "late_classic_replies": {
-        "without the plugin": {
-          "1": [
-            0,
-            1
-          ],
-          "3": [
-            0,
-            5
-          ],
-          "rapid": [
-            1,
-            1
-          ]
-        },
-        "with the plugin": {
-          "1": [
-            0,
-            1
-          ],
-          "3": [
-            0,
-            5
-          ],
-          "rapid": [
-            1,
-            1
-          ]
-        },
-        "with the plugin, after a Bot": {
-          "1": [
-            0,
-            1
-          ],
-          "3": [
-            0,
-            5
-          ],
-          "rapid": [
-            1,
-            1
-          ]
-        }
-      },
-      "exempt_classic_reads_from_a_bot_view": {
-        "disabled": 0,
-        "enabled": 2
-      },
-      "frame_reads_from_a_bot_view": {
-        "disabled": {
-          "bots: GET /api/thread-activity": 1,
-          "bots: POST /api/threads/search": 2
-        },
-        "enabled": {
-          "bots: POST /api/threads/search": 1
-        }
-      },
-      "late_classic_calls": {
-        "disabled": {
-          "on_the_page_of_the_plugin": 0,
-          "on_pages_of_deerflow": 1
-        },
-        "enabled": {
-          "on_the_page_of_the_plugin": 2,
-          "on_pages_of_deerflow": 1
-        }
-      },
-      "disabled": {
-        "browser": "151.0.7922.34",
-        "finished": true,
-        "classic": {
-          "threads": [
-            "<chat A>"
-          ],
-          "runs": 13,
-          "contract": {
-            "create": {
-              "status": 200,
-              "type": "text/event-stream; charset=utf-8",
-              "request": [
-                "assistant_id",
-                "context",
-                "input",
-                "on_disconnect",
-                "stream_mode"
-              ]
-            },
-            "stream": {
-              "status": 200,
-              "partial": true,
-              "pointer": true
-            },
-            "inputs": {
-              "status": 200,
-              "target": true,
-              "mode": "queue",
-              "response": [
-                "context",
-                "created_at",
-                "id",
-                "message_id",
-                "mode",
-                "source",
-                "status",
-                "target_run_id",
-                "text"
-              ],
-              "followed": 200
-            },
-            "resume_stream": {
-              "status": 200,
-              "type": "text/event-stream; charset=utf-8"
-            },
-            "runs_after_inputs": 3,
-            "wait": {
-              "status": 200,
-              "reply": true,
-              "response": [
-                "artifacts",
-                "background_tasks",
-                "delegations",
-                "messages",
-                "skill_context",
-                "thread_data",
-                "tool_artifact_processed",
-                "tool_artifacts",
-                "uploaded_files",
-                "viewed_images"
-              ]
-            },
-            "command_resume": {
-              "without_pause": 409,
-              "pause": 200,
-              "reply_before": false,
-              "statuses_while_paused": [
-                "success",
-                "success",
-                "success",
-                "success",
-                "success"
-              ],
-              "status": 200,
-              "reply": true
-            },
-            "run_statuses": [
-              "success",
-              "success",
-              "success",
-              "success",
-              "success",
-              "success"
-            ]
-          }
-        },
-        "bots": {},
-        "phases": {
-          "return_without_bots": [
-            {
-              "crossings": 1,
-              "reply_shown": true,
-              "milliseconds": 116,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 115,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 118,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 119,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 213,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 108,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": "rapid",
-              "reply_shown": true,
-              "milliseconds": 10002,
-              "needed_a_reload": true
-            }
-          ],
-          "plain_milliseconds": 894,
-          "without_plugin": {
-            "entries": 0,
-            "route": 404,
-            "unavailable_page": true
-          }
-        },
-        "ids": {
-          "A": "<account A>"
-        },
-        "page_errors": [],
-        "violations": [],
-        "counts": {
-          "requests": 2284,
-          "api_requests": 1217,
-          "bot_calls": 0,
-          "bot_host_paths": {},
-          "bot_calls_by_view": {},
-          "other_api_calls_by_view": {
-            "/workspace/chats": 31,
-            "/workspace/scheduled-tasks": 22,
-            "bots": 8,
-            "classic": 1156
-          },
-          "api_requests_without_fetch": {},
-          "calls_while_the_address_was_ahead_of_the_screen": {},
-          "exempt_classic_reads": {},
-          "frame_reads": {
-            "bots: GET /api/thread-activity": 1,
-            "bots: POST /api/threads/search": 2
-          },
-          "late_classic_calls": {
-            "/workspace/chats: POST /api/langgraph/threads/<id>/history": 1
-          },
-          "observed_but_not_in_network": [],
-          "lost_with_replaced_document": [],
-          "in_network_but_not_observed": [],
-          "largest_pairing_gap": 26,
-          "aborted_before_send": 24,
-          "switch_order": {
-            "plain": [
-              "chats",
-              "tasks",
-              "classic",
-              "chats",
-              "tasks",
-              "classic",
-              "chats",
-              "tasks",
-              "classic",
-              "chats",
-              "tasks",
-              "classic",
-              "chats",
-              "tasks",
-              "classic",
-              "chats",
-              "tasks",
-              "classic"
-            ],
-            "rapid": []
-          },
-          "presses": {
-            "plain, back and forward": 14
-          },
-          "switches": 57,
-          "rapid_switches": 0,
-          "rapid_switch_median": null,
-          "rapid_switch_slowest": 0,
-          "cache_writes": 635,
-          "queries_without_data": 724,
-          "mutation_states": 0,
-          "cache_keys": 60,
-          "storage_writes": 203,
-          "storage_values_found": {
-            "cookie": 75,
-            "local": 31,
-            "session": 58
-          },
-          "screens": {
-            "/setup": 7,
-            "/workspace": 6,
-            "/workspace/chats": 97,
-            "/workspace/scheduled-tasks": 39,
-            "bots": 8,
-            "classic": 540
-          },
-          "places": {
-            "main": 422,
-            "outside": 137,
-            "title": 138
-          },
-          "documents": 14
-        },
-        "files_with_credentials": [],
-        "server_problems": [],
-        "server": {
-          "classic_runs": 13,
-          "bots": {}
-        }
-      },
-      "enabled": {
-        "browser": "151.0.7922.34",
-        "finished": true,
-        "negative_control": {
-          "faults": [
-            {
-              "rule": "bot-call-from-other-view",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "bot-call-from-other-view"
-              ]
-            },
-            {
-              "rule": "mixed-bot-identity",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "bot-call-from-other-view",
-                "mixed-bot-identity"
-              ]
-            },
-            {
-              "rule": "unattributed-bot-call",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "unattributed-bot-call"
-              ]
-            },
-            {
-              "rule": "classic-data-to-bot-host",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "bot-call-from-other-view",
-                "classic-data-to-bot-host",
-                "mixed-bot-identity"
-              ]
-            },
-            {
-              "rule": "desk-path",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "desk-path"
-              ]
-            },
-            {
-              "rule": "bot-data-to-classic",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "bot-data-to-classic",
-                "classic-call-from-bot-view"
-              ]
-            },
-            {
-              "rule": "bot-data-to-classic",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "bot-data-to-classic",
-                "classic-call-from-bot-view"
-              ]
-            },
-            {
-              "rule": "classic-thread-call-from-bot-view",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "classic-call-from-bot-view",
-                "classic-thread-call-from-bot-view"
-              ]
-            },
-            {
-              "rule": "classic-thread-call-from-bot-view",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "classic-call-from-bot-view",
-                "classic-thread-call-from-bot-view"
-              ]
-            },
-            {
-              "rule": "classic-call-from-bot-view",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "classic-call-from-bot-view"
-              ]
-            },
-            {
-              "rule": "classic-data-to-bot-host",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "classic-data-to-bot-host"
-              ]
-            },
-            {
-              "rule": "classic-thread-call-from-bot-view",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "classic-call-from-bot-view",
-                "classic-thread-call-from-bot-view"
-              ]
-            },
-            {
-              "rule": "classic-call-from-bot-view",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "classic-call-from-bot-view"
-              ]
-            },
-            {
-              "rule": "classic-call-from-bot-view",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "classic-call-from-bot-view"
-              ]
-            },
-            {
-              "rule": "classic-call-from-bot-view",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "classic-call-from-bot-view"
-              ]
-            },
-            {
-              "rule": "third-origin",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "third-origin"
-              ]
-            },
-            {
-              "rule": "cache-foreign-data",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "cache-foreign-data"
-              ]
-            },
-            {
-              "rule": "cache-key-mixed",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "cache-key-mixed"
-              ]
-            },
-            {
-              "rule": "cache-key-shared",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "cache-foreign-data",
-                "cache-key-shared"
-              ]
-            },
-            {
-              "rule": "cache-foreign-data",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "cache-foreign-data"
-              ]
-            },
-            {
-              "rule": "storage-bot-data",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "storage-bot-data"
-              ]
-            },
-            {
-              "rule": "storage-bot-data",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "storage-bot-data"
-              ]
-            },
-            {
-              "rule": "storage-bot-data",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "storage-bot-data"
-              ]
-            },
-            {
-              "rule": "foreign-text-on-screen",
-              "view": "Birch",
-              "caught": true,
-              "rules": [
-                "foreign-text-on-screen"
-              ]
-            },
-            {
-              "rule": "foreign-text-on-screen",
-              "view": "classic",
-              "caught": true,
-              "rules": [
-                "foreign-text-on-screen"
-              ]
-            },
-            {
-              "rule": "desk-call-from-classic-view",
-              "view": "classic",
-              "caught": true,
-              "rules": [
-                "desk-call-from-classic-view"
-              ]
-            },
-            {
-              "rule": "foreign-text-on-screen",
-              "view": "classic",
-              "caught": true,
-              "rules": [
-                "foreign-text-on-screen"
-              ]
-            },
-            {
-              "rule": "foreign-text-on-screen",
-              "view": "classic",
-              "caught": true,
-              "rules": [
-                "foreign-text-on-screen"
-              ]
-            },
-            {
-              "rule": "bot-data-to-classic",
-              "view": "classic",
-              "caught": true,
-              "rules": [
-                "bot-data-to-classic"
-              ]
-            },
-            {
-              "rule": "request-without-page-call",
-              "view": "classic",
-              "caught": true,
-              "rules": [
-                "request-without-page-call",
-                "unattributed-bot-call"
-              ]
-            },
-            {
-              "rule": "bot-call-from-another-page",
-              "view": "chats",
-              "caught": true,
-              "rules": [
-                "bot-call-from-another-page"
-              ]
-            },
-            {
-              "rule": "foreign-text-on-screen",
-              "view": "chats",
-              "caught": true,
-              "rules": [
-                "foreign-text-on-screen"
-              ]
-            },
-            {
-              "rule": "foreign-text-on-screen",
-              "view": "chats",
-              "caught": true,
-              "rules": [
-                "foreign-text-on-screen"
-              ]
-            },
-            {
-              "rule": "bot-data-to-classic",
-              "view": "bots",
-              "caught": true,
-              "rules": [
-                "bot-data-to-classic",
-                "classic-call-from-bot-view"
-              ]
-            },
-            {
-              "rule": "foreign-text-on-screen",
-              "view": "bots",
-              "caught": true,
-              "rules": [
-                "foreign-text-on-screen"
-              ]
-            }
-          ],
-          "missed": [],
-          "all_caught": true,
-          "classic_probe": "/api/threads/bot-<bot A>/state"
-        },
-        "broken_pages": {
-          "keeps asking after it was left": {
-            "served": true,
-            "violations": {
-              "desk-call-from-classic-view": 2
-            }
-          },
-          "a chat asks with the Bot opened first": {
-            "served": true,
-            "violations": {
-              "foreign-text-on-screen": 1,
-              "bot-call-from-other-view": 2
-            }
-          }
-        },
-        "classic": {
-          "threads": [
-            "<chat A>"
-          ],
-          "runs": 20,
-          "contract": {
-            "create": {
-              "status": 200,
-              "type": "text/event-stream; charset=utf-8",
-              "request": [
-                "assistant_id",
-                "context",
-                "input",
-                "on_disconnect",
-                "stream_mode"
-              ]
-            },
-            "stream": {
-              "status": 200,
-              "partial": true,
-              "pointer": true
-            },
-            "inputs": {
-              "status": 200,
-              "target": true,
-              "mode": "queue",
-              "response": [
-                "context",
-                "created_at",
-                "id",
-                "message_id",
-                "mode",
-                "source",
-                "status",
-                "target_run_id",
-                "text"
-              ],
-              "followed": 200
-            },
-            "resume_stream": {
-              "status": 200,
-              "type": "text/event-stream; charset=utf-8"
-            },
-            "runs_after_inputs": 3,
-            "wait": {
-              "status": 200,
-              "reply": true,
-              "response": [
-                "artifacts",
-                "background_tasks",
-                "delegations",
-                "messages",
-                "skill_context",
-                "thread_data",
-                "tool_artifact_processed",
-                "tool_artifacts",
-                "uploaded_files",
-                "viewed_images"
-              ]
-            },
-            "command_resume": {
-              "without_pause": 409,
-              "pause": 200,
-              "reply_before": false,
-              "statuses_while_paused": [
-                "success",
-                "success",
-                "success",
-                "success",
-                "success"
-              ],
-              "status": 200,
-              "reply": true
-            },
-            "run_statuses": [
-              "success",
-              "success",
-              "success",
-              "success",
-              "success",
-              "success"
-            ]
-          }
-        },
-        "bots": {
-          "Alder": {
-            "bot": "<bot A>",
-            "route": "<route A>",
-            "sent": [
-              "alder-first",
-              "hold-alder-rapid"
-            ],
-            "runs": [
-              "<run A>"
-            ]
-          },
-          "Birch": {
-            "bot": "<bot B>",
-            "route": "<route B>",
-            "sent": [
-              "birch-first",
-              "hold-birch-rapid"
-            ],
-            "runs": [
-              "<run B>"
-            ]
-          }
-        },
-        "phases": {
-          "return_without_bots": [
-            {
-              "crossings": 1,
-              "reply_shown": true,
-              "milliseconds": 110,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 203,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 115,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 105,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 209,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 118,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": "rapid",
-              "reply_shown": true,
-              "milliseconds": 10003,
-              "needed_a_reload": true
-            }
-          ],
-          "plain_milliseconds": 859,
-          "return_via_bot": [
-            {
-              "crossings": 1,
-              "reply_shown": true,
-              "milliseconds": 208,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 125,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 209,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 217,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 75,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 210,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": "rapid",
-              "reply_shown": true,
-              "milliseconds": 10002,
-              "needed_a_reload": true
-            }
-          ],
-          "held_before_switching": {
-            "classic": true,
-            "bots": true
-          },
-          "open_streams": {
-            "in_the_chat_of_a_bot": 1,
-            "in_classic": 0
-          },
-          "rapid_milliseconds": 1277,
-          "held_after_switching": {
-            "classic": true,
-            "bots": true
-          },
-          "joined_while_switching": {
-            "Alder": 7,
-            "Birch": 7,
-            "classic": 4
-          },
-          "first_shown": {
-            "Birch": 1,
-            "Alder": 1
-          },
-          "same_document": true,
-          "same_query_client": true,
-          "replies": {
-            "Alder": 1,
-            "Birch": 1,
-            "classic": 1
-          },
-          "stored": {
-            "classic": 1,
-            "Alder": 1,
-            "Birch": 1
-          }
-        },
-        "ids": {
-          "A": "<account A>"
-        },
-        "page_errors": [],
-        "violations": [],
-        "counts": {
-          "requests": 4443,
-          "api_requests": 2746,
-          "bot_calls": 111,
-          "bot_host_paths": {
-            "POST /bots": 37,
-            "POST /history": 53,
-            "POST /send": 4,
-            "POST /stream": 17
-          },
-          "bot_calls_by_view": {
-            "Alder": 44,
-            "Birch": 33,
-            "bots": 34
-          },
-          "other_api_calls_by_view": {
-            "/workspace/chats": 32,
-            "/workspace/scheduled-tasks": 24,
-            "bots": 3,
-            "classic": 2282
+            "bots": 1,
+            "classic": 2277
           },
           "api_requests_without_fetch": {
             "script /api/plugins/bots/assets/<hash>/static/api.mjs": 21,
@@ -4068,20 +4066,17 @@
           },
           "calls_while_the_address_was_ahead_of_the_screen": {},
           "exempt_classic_reads": {
-            "bots: POST /api/langgraph/threads/<id>/history": 2
+            "bots: POST /api/langgraph/threads/<id>/history": 1
           },
-          "frame_reads": {
-            "bots: POST /api/threads/search": 1
-          },
+          "frame_reads": {},
           "late_classic_calls": {
-            "/workspace/chats: POST /api/langgraph/threads/<id>/history": 1,
-            "page of the plugin: POST /api/langgraph/threads/<id>/history": 2
+            "page of the plugin: POST /api/langgraph/threads/<id>/history": 1
           },
           "observed_but_not_in_network": [],
           "lost_with_replaced_document": [],
           "in_network_but_not_observed": [],
-          "largest_pairing_gap": 24,
-          "aborted_before_send": 47,
+          "largest_pairing_gap": 25,
+          "aborted_before_send": 49,
           "switch_order": {
             "plain": [
               "chats",
@@ -4130,31 +4125,31 @@
           },
           "switches": 134,
           "rapid_switches": 18,
-          "rapid_switch_median": 34,
-          "rapid_switch_slowest": 178,
-          "cache_writes": 1089,
-          "queries_without_data": 1247,
+          "rapid_switch_median": 33,
+          "rapid_switch_slowest": 179,
+          "cache_writes": 1068,
+          "queries_without_data": 1235,
           "mutation_states": 0,
           "cache_keys": 67,
-          "storage_writes": 374,
+          "storage_writes": 370,
           "storage_values_found": {
             "cookie": 110,
             "local": 45,
-            "session": 87
+            "session": 85
           },
           "screens": {
-            "/setup": 7,
+            "/setup": 6,
             "/workspace": 8,
             "/workspace/chats": 97,
-            "/workspace/scheduled-tasks": 39,
-            "Alder": 149,
+            "/workspace/scheduled-tasks": 42,
+            "Alder": 151,
             "Birch": 67,
             "bots": 226,
-            "classic": 989
+            "classic": 979
           },
           "places": {
-            "main": 969,
-            "outside": 308,
+            "main": 965,
+            "outside": 306,
             "title": 305
           },
           "documents": 23
