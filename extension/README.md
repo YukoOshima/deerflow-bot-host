@@ -256,4 +256,6 @@ What would need a core change: a supported address parameter for a surface, a fu
 
 ## Not tested
 
-HTTPS, a second Gateway worker, Safari and Firefox, a desk on another machine, real models, a real catalog of models, skills and MCP tools, long replies, a screen reader, and an installation with `make extension-install`. `scripts/check_extension.py` of DeerFlow passed for the package.
+HTTPS, a second Gateway worker, Safari and Firefox, a desk on another machine, a real catalog of models, skills and MCP tools, replies longer than about 1,500 characters, a screen reader, and an installation with `make extension-install`. `scripts/check_extension.py` of DeerFlow passed for the package.
+
+One manual run on 2026-12-29 used a real model (DeepSeek V4.1 Flash) through the page, `host.py` and the `process` backend, in Chromium. It is not part of the evidence files. The Bot remembered facts, wrote and read a file, and still knew both after it slept and woke. A second Bot of the same account knew neither. Replies of about 1,500 characters streamed, and one continued after a reload in the middle. It showed one gap: the page prints Markdown as plain text, so headings, lists and tables show their marks, and a file that the Bot wrote cannot be opened from the page.
