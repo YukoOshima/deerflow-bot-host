@@ -57,7 +57,7 @@ function observe() {
         return copy.textContent + '\n' + fields(root);
       }).join('\n');
       const cache = client()?.getQueryCache().getAll().map(query => [query.queryKey, query.state.data]) ?? [];
-      return {text, cache: JSON.stringify(cache), storage: JSON.stringify([{...localStorage}, {...sessionStorage}])};
+      return {text, cache_found: Boolean(client()), cache: JSON.stringify(cache), storage: JSON.stringify([{...localStorage}, {...sessionStorage}])};
     },
   };
 }
@@ -185,8 +185,11 @@ async function hold(page, who, text) {
 const firstWord = (page, who) => until(async () => (await lastReply(page).textContent())?.trim() === NAMES[who] + ':', 'the first word');
 
 const clean = async (name, page, viewer, kinds = ['bot', 'id']) => {
-  const left = auditResidue(await page.evaluate(() => window.drill.residue()), viewer, scopes, kinds);
-  check(name, !left.length, left.length ? left : undefined);
+  const held = await page.evaluate(() => window.drill.residue());
+  const left = auditResidue(held, viewer, scopes, kinds);
+  // DeerFlow has a query cache in the workspace only.
+  const {pathname} = new URL(page.url());
+  check(name, !left.length && (held.cache_found || !pathname.startsWith('/workspace')), {query_cache_searched: held.cache_found, ...(left.length ? {left} : {})});
 };
 
 /** Strings with this text in the JavaScript heap of the page, after a garbage collection. */
@@ -294,11 +297,30 @@ try {
   const thawed = await settles(first.getByText(DOWN).waitFor({state: 'hidden', timeout: 30000}));
   check('a desk that hangs is announced, and the page recovers by itself', waited && thawed && await documentOf(first) === sameDocument);
   const typed = await box(first).inputValue();
+  await first.getByRole('button', {name: 'All Bots'}).click();
+  await card(first, 'A').click();
+  const kept_after_reopening = await box(first).inputValue();
   await first.getByRole('button', {name: 'Send', exact: true}).click();
   await shown(first, 'Alder: alder-once');
   await sleep(2500);
   const copies = await first.locator('.asked').getByText('alder-once', {exact: true}).count();
-  check('a message with an unknown outcome stays in the field, and sending it again stores it once', unsure && typed === 'alder-once' && copies === 1, {copies});
+  check('a message with an unknown outcome stays in the field, also after the chat was opened again, and sending it again stores it once',
+    unsure && typed === 'alder-once' && kept_after_reopening === 'alder-once' && copies === 1, {copies});
+  await box(first).fill('alder-enter');
+  await box(first).press('Enter');
+  bots.A.sent.push('alder-enter');
+  await shown(first, 'Alder: alder-enter');
+  check('the text field keeps the focus after sending with Enter', await box(first).evaluate(field => field.getRootNode().activeElement === field));
+  await box(first).fill('alder-typing');
+  for (const keys of ['Control+Slash', 'Control+Shift+KeyN']) await box(first).press(keys);
+  await sleep(500);
+  const undisturbed = await box(first).inputValue() === 'alder-typing' && !await first.getByRole('dialog').count() && await documentOf(first) === sameDocument;
+  await box(first).fill('');
+  await first.getByRole('button', {name: 'All Bots'}).press('Control+Slash');
+  const opened = await settles(first.getByRole('dialog').waitFor({timeout: 5000}));
+  await first.keyboard.press('Escape');
+  await first.getByRole('dialog').waitFor({state: 'hidden'});
+  check('the shortcuts of DeerFlow do not interrupt typing, and work beside the field', undisturbed && opened, {in_the_field: !undisturbed, beside_it: opened});
   check('classic requests stay fast in all of these states', [timings.classic_me_ms_beside_a_live_reply, timings.classic_me_ms_without_a_desk, timings.classic_me_ms_beside_a_frozen_desk].every(({max}) => max < 500));
 
   step = 'switch A to B';

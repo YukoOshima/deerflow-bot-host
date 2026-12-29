@@ -21,7 +21,7 @@ browser page --> Next.js proxy or nginx --> Gateway, /api/extensions/bots/<opera
 | 401 | The Gateway: the session ended | DeerFlow itself opens `/login` |
 | 403 `session` | The desk did not accept the session. It is not passed on as 401, which would send a signed-in user to `/login`. | Forgets everything and says so |
 | 403 `no_access` | The desk refused | Forgets everything and says so |
-| 409 `conflict` | The desk: unknown Bot, or the turn is over | Asks for the history again |
+| 409 `conflict`, 400 `invalid` | The desk or the route: unknown Bot, the turn is over, or a message that is not accepted | Asks for the history again. After sending, says that the message was not accepted |
 | 503 `unavailable` | No usable answer of the desk | Keeps the chat, says so, and tries again |
 
 ## Run
@@ -81,9 +81,9 @@ macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.jso
 | Open stream of a disabled account: ends after it was opened | 23.7 s | 23.0 s |
 
 - **Storage.** Each message has one reply. Each ran once, except the turn that the suspension interrupted on purpose. The Classic Gateway stored no Run.
-- **Every frame.** The table's "none" comes from checks at fixed moments. In addition, the drill records each change of the visible text, once per animation frame and also inside the shadow root. No frame showed A from 250 ms after its sign-out until it signed in again, or in its old tab from 1 second after the first refusal until it was back. That old tab never showed B.
+- **Every frame.** The table's "none" comes from checks at fixed moments. In addition, the drill records each change of the visible text, once per animation frame and also inside the shadow root. No frame showed A from 250 ms after its sign-out until it signed in again, or in its old tab from 1 second after the first refusal until it was back. That old tab never showed B. It was not hidden and shown again, which would let the host mount the page for B.
 - **A hanging desk leaves little margin.** The 8.8 seconds are the 6-second limit of the route plus the 3-second pause of the list. The limit in OWNER_BROWSER.md is 10 seconds.
-- **Unknown outcome.** A message sent while the desk hung kept its text in the field. Sending it again stored it once.
+- **Unknown outcome.** A message sent while the desk hung kept its text in the field, also after the chat was closed and opened again. Sending it again stored it once. A reload forgets the text and its ID, so the same words then count as a new message.
 - **B and the Bot of A.** B used the real IDs of A with its own session during a live turn. The desk answered 409. One pair, B's own Bot with the route of A, gets 200 with an empty list from the desk.
 - **Disabled or removed plugin.** The entry is gone, the address shows DeerFlow's "Extension page unavailable", and the route answers 404. This needs a restart of the Gateway. A tab that is already open was not tested.
 
@@ -99,11 +99,13 @@ macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.jso
 Confirmed in DeerFlow `0995c4653`:
 
 - **Frame and title.** The host draws a breadcrumb, a fixed title and a padded column of at most `max-w-6xl` inside its own scroll area (`frontend/src/components/workspace/plugin-page.tsx:37-43`). The page cannot name the open Bot there. The surface gets no height, so the text field follows the messages instead of staying at the bottom of a short chat.
-- **No address for one Bot.** A surface has one address (`frontend/src/core/extensions/pages.ts:5`), and `SurfaceContext` has no address parameters (`frontend/src/core/extensions/contracts.ts:16`). After a reload the user clicks the Bot again.
+- **No address for one Bot.** A surface has one address (`frontend/src/core/extensions/pages.ts:5`), and `SurfaceContext` has no address parameters (`frontend/src/core/extensions/contracts.ts:16`). After a reload the user clicks the Bot again. The page could keep the Bot in the hash of the address by itself; this was not tried.
 - **Own components.** The page is in a shadow root (`frontend/src/core/extensions/surfaces.ts:14`). It inherits the CSS variables, so colors fit, but it cannot use DeerFlow's components, Markdown view or translations. This trial shows replies as plain text.
 - **Sidebar.** The entry is in the group "Extensions" below the navigation (`frontend/src/components/workspace/plugin-navigation.tsx:28`), not beside Chats.
 - **No handover of a selected passage.** The only slot is `page` (`contracts.ts:11`). An action in a chat gets the thread and its messages (`contracts.ts:58`), not a selection, and it cannot open the page.
-- **No notice of an account change.** The page has to ask. This trial asks every 2 to 3 seconds.
+- **A late notice of an account change.** The host reads the user again when a tab becomes visible, at most once a minute (`frontend/src/core/auth/AuthProvider.tsx:215-243`), and then mounts the page for the new user. Until then the page has to ask. This trial asks every 2 to 3 seconds, and every half second for at most 10 seconds after a message was sent.
+- **Shortcuts.** DeerFlow ignores most of its shortcuts while the user types in a text field. It cannot see a field in a shadow root (`frontend/src/hooks/use-global-shortcuts.ts:38-46`), so Ctrl+Shift+N in the middle of a message would open a new chat. The page keeps these keys to itself. Each new field needs the same.
+- **Size of the files.** At most 4 MiB for each file, 16 MiB and 256 files for a package, and only listed file types (`backend/packages/harness/deerflow/extensions/browser_assets.py:15-36`).
 - **Plain HTTP only.** The host refuses WebSocket routes (`backend/packages/harness/deerflow/extensions/gateway.py:283`). Streams are enough here.
 
 Work that the complete Bots page would add inside the extension, not tested here:
@@ -113,7 +115,7 @@ Work that the complete Bots page would add inside the extension, not tested here
 - **Language change.** The host mounts the surface again when the language changes (`frontend/src/components/workspace/plugin-surfaces.tsx`, the effect of `Surface`). The open Bot and an unsent text are lost.
 - **Keyboard focus.** The list is drawn again when a Bot changes, and a focused Bot loses the focus. An unchanged list keeps it.
 
-What would need a core change: an address parameter for a surface, a full-height surface that sets its own title, a selection in the context of a chat action, and a place beside Chats. Nothing in the data path needs one.
+What would need a core change: a supported address parameter for a surface, a full-height surface that sets its own title, a selection in the context of a chat action, and a place beside Chats. Nothing in the data path needs one.
 
 ## Also seen
 

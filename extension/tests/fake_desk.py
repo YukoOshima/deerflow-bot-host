@@ -72,8 +72,8 @@ class FakeDesk:
             await asyncio.sleep(3600)
         if mode.isdigit():
             page = b'<html>private detail</html>'
-            extra = 'Location: http://127.0.0.1:1/elsewhere\r\n' if mode.startswith('3') else ''
-            return await send(f'HTTP/1.1 {mode} X\r\nContent-Type: text/html\r\n{extra}Content-Length: {len(page)}\r\n\r\n'.encode() + page)
+            extra = f'Location: {self.url}/elsewhere/bots\r\n' if mode.startswith('3') else ''
+            return await send(f'HTTP/1.1 {mode} X\r\nContent-Type: text/html\r\nConnection: close\r\n{extra}Content-Length: {len(page)}\r\n\r\n'.encode() + page)
         if operation != 'stream':
             answer = json.dumps([] if operation != 'send' else {'bot': mode, 'seq': 1}).encode()
             return await send(f'HTTP/1.1 {202 if operation == "send" else 200} OK\r\nContent-Type: application/json\r\nContent-Length: {len(answer)}\r\n\r\n'.encode() + answer)

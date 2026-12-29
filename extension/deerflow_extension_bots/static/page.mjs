@@ -3,6 +3,7 @@ const ROUTE = '/api/extensions/bots/';
 const LIST_EVERY = 3000;
 const HISTORY_EVERY = 2000;
 const STARTING_EVERY = 500;
+const STARTING_FOR = 10000;
 const STABLE = 15000;
 const RETRY_AT_MOST = 8000;
 
@@ -11,12 +12,12 @@ const TEXT = {
     empty: 'No messages yet.', partial: 'The start of this reply is no longer available here.', active: 'Active', stopped: 'Sleeping', blocked: 'Blocked', deleting: 'Deleting',
     changed: 'Your session ended or your account changed. Reload the page.', no_access: 'You have no access to Bots here. Ask the operator.',
     unavailable: 'Bot Host is not available. This page tries again by itself.', gone: 'This Bot is no longer available.',
-    failed: 'The message may not have arrived. Send it again: it will not be stored twice.', held: 'This Bot is paused because Bot Host cannot verify its owner.'},
+    failed: 'The message may not have arrived. Send it again: it will not be stored twice.', refused: 'Bot Host did not accept this message.', held: 'This Bot is paused because Bot Host cannot verify its owner.'},
   zh: {loading: '加载中…', none: '你还没有 Bot。', back: '全部 Bot', message: '给这个 Bot 发消息…', send: '发送', waiting: '正在等待回复…',
     empty: '还没有消息。', partial: '这条回复的开头已无法在此显示。', active: '运行中', stopped: '休眠', blocked: '已停用', deleting: '正在删除',
     changed: '你的会话已结束或账号已切换，请刷新页面。', no_access: '你无权访问这里的 Bot，请联系管理员。',
     unavailable: 'Bot Host 暂不可用，页面会自动重试。', gone: '这个 Bot 已不可用。',
-    failed: '消息可能没有送达。请再次发送，不会重复保存。', held: '这个 Bot 已暂停，因为 Bot Host 无法验证它的所有者。'},
+    failed: '消息可能没有送达。请再次发送，不会重复保存。', refused: 'Bot Host 没有接受这条消息。', held: '这个 Bot 已暂停，因为 Bot Host 无法验证它的所有者。'},
 };
 
 const STYLE = `
@@ -95,6 +96,7 @@ export function mount(root, context) {
   let bots = null;
   let drawn = null;
   let forgotten = 0;
+  const unsent = new Map(); // the message of each Bot whose sending has no known end; the same ID is never stored twice
   let listTimer;
 
   const post = async (operation, body, signal) => {
@@ -130,6 +132,7 @@ export function mount(root, context) {
     forgotten += 1;
     bots = null;
     drawn = null;
+    unsent.clear();
     view.replaceChildren();
     show(status, '');
   };
@@ -184,16 +187,17 @@ export function mount(root, context) {
     const abort = new AbortController();
     const signal = AbortSignal.any([context.signal, abort.signal]);
     const identity = {bot: bot.bot, route: bot.route};
+    const draft = JSON.stringify([bot.bot, bot.route]);
     const turns = new Map();
     const timeline = node('div', {ariaLive: 'polite'});
     const note = node('p', {className: 'note', role: 'status'}, text.loading);
     const problem = node('p', {role: 'alert', hidden: true});
-    const box = node('textarea', {placeholder: text.message, ariaLabel: text.message, maxLength: 1500, rows: 1});
+    const box = node('textarea', {placeholder: text.message, ariaLabel: text.message, maxLength: 1500, rows: 1, value: unsent.get(draft)?.text ?? ''});
     const button = node('button', {type: 'submit'}, text.send);
     const form = node('form', {}, box, button);
     let timer;
     let asked = 0;
-    let unsent = null;
+    let sentAt = -Infinity;
     show(status, '');
     view.replaceChildren(node('div', {className: 'head'}, node('button', {type: 'button', onclick: () => { closeChat(); drawList(); }}, text.back),
       node('h2', {}, bot.display_name || bot.bot)), timeline, note, problem, form);
@@ -202,6 +206,7 @@ export function mount(root, context) {
       show(note, latest.held ? text.held : turns.size ? '' : text.empty);
     };
     chat = {bot, abort, describe};
+    if (box.value) show(problem, text.failed);
 
     /** Join the Run of one turn. A lost connection joins the same Run again; it never sends the message. */
     async function follow(turn, runId) {
@@ -234,6 +239,7 @@ export function mount(root, context) {
         } catch (error) {
           if (signal.aborted) return;
           if (error instanceof Refused && ['changed', 'no_access'].includes(error.kind)) return fail(error);
+          if (error instanceof Refused && error.kind === 'gone') void pollHistory();
         }
         failures = Date.now() - joined > STABLE ? 0 : failures + 1;
         await new Promise(resolve => { retry = setTimeout(resolve, Math.min(500 * 2 ** failures, RETRY_AT_MOST)); });
@@ -271,7 +277,7 @@ export function mount(root, context) {
         draw(entries);
         show(notice, '');
         describe();
-        if (entries.some(turn => turn.reply === null && !turn.run_id)) wait = STARTING_EVERY;
+        if (Date.now() - sentAt < STARTING_FOR && entries.some(turn => turn.reply === null && !turn.run_id)) wait = STARTING_EVERY;
       } catch (error) {
         if (signal.aborted || mine !== asked) return;
         fail(error);
@@ -283,22 +289,27 @@ export function mount(root, context) {
       event.preventDefault();
       const words = box.value.trim();
       if (!words || button.disabled) return;
-      if (unsent?.text !== words) unsent = {id: crypto.randomUUID(), text: words};
-      button.disabled = box.disabled = true;
+      if (unsent.get(draft)?.text !== words) unsent.set(draft, {id: crypto.randomUUID(), text: words});
+      button.disabled = box.readOnly = true;
       show(problem, '');
       try {
-        await ask('send', {...identity, ...unsent}, signal);
-        unsent = null;
+        await ask('send', {...identity, ...unsent.get(draft)}, signal);
+        unsent.delete(draft);
         box.value = '';
+        sentAt = Date.now();
         void pollHistory();
       } catch (error) {
         if (signal.aborted) return;
         if (error instanceof Refused && ['changed', 'no_access'].includes(error.kind)) return fail(error);
-        show(problem, text.failed);
+        const refused = error instanceof Refused && error.kind === 'gone';
+        if (refused) unsent.delete(draft);
+        show(problem, refused ? text.refused : text.failed);
       }
-      button.disabled = box.disabled = false;
+      button.disabled = box.readOnly = false;
     };
     box.onkeydown = event => {
+      // DeerFlow ignores its shortcuts, except for the search, in a text field. It cannot see that this is one.
+      if (event.key.toLowerCase() !== 'k') event.stopPropagation();
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         form.requestSubmit();
