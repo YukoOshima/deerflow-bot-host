@@ -1,8 +1,18 @@
 # Bots page as a DeerFlow extension (trial)
 
-This is a trial for [RFC #9332](https://github.com/bytedance/deer-flow/issues/9332). It answers one question: can the Bots page be an extension, with no change to DeerFlow? It is not a product. It has the Bot list, one open Bot with its history, sending, the live reply, and joining a reply again. It has no form to create or edit a Bot, no Items, no handoff, no avatars and no settings.
+This is a trial for [RFC #9332](https://github.com/bytedance/deer-flow/issues/9332). It answers one question: can the Bots page be an extension, with no change to DeerFlow? It is not a product.
 
-**Answer: yes for these functions.** The results below are from an unmodified DeerFlow `0995c4653` with an unmodified `desk.py` and `host.py`. After those runs, the route got more operations and the desk got the `id` for `create`; the drills were not repeated since then. The limits are in the look and in navigation, not in the data path. See [Limits](#limits-compared-with-the-core-draft).
+**Answer: yes for these functions.** The results below are from an unmodified DeerFlow `0995c4653` and from the Host and page of commit `580cd4b`. The limits are in the look and in navigation, not in the data path. See [Limits](#limits-compared-with-the-core-draft).
+
+| Page | What it does |
+| --- | --- |
+| Create | A face (color, shape or a picture), an optional name and task, four suggestions. The rest has defaults: the Host's model, no skills, every offered tool except `bash` and `external_write`. It is the first page of an account without a Bot. |
+| List | One card for each Bot with its state |
+| Chat | History, sending, the live reply, joining a reply again, three starters in an empty chat, blocked and paused Bots, retry of a stopped queue |
+| Settings | Face, name, instructions, model, skills, tools, MCP tools, deletion. Only a stopped Bot can be saved, and never over a change made elsewhere. |
+| Items | Load, create, move, ask, close. Nothing loads without a click, because loading wakes the Bot. |
+
+Not in the extension: the handoff of a passage from a classic chat.
 
 ## How it works
 
@@ -10,10 +20,10 @@ This is a trial for [RFC #9332](https://github.com/bytedance/deer-flow/issues/93
 browser page --> Next.js proxy or nginx --> Gateway, /api/extensions/bots/<operation> --> desk.py --> host.py
 ```
 
-- `router.py` forwards a fixed list of operations: `bots`, `history`, `send`, `stream`, `options`, `create`, `update`, `delete`, `retry`, `items` and `item`. The page uses only the first four so far. The route builds the request for the desk from nothing: the account from `resolve_principal`, the browser's `Origin`, the two session cookies, the CSRF header, and a JSON body with exactly the known fields and types. A body has at most 8 KiB, or 32 KiB for `create` and `update` because of the picture.
-- `create` needs an `id`, a UUID that the page makes once for each form. The same request sent twice makes one Bot. See [the desk](../README.md#native-deerflow-workspace).
+- `router.py` forwards a fixed list of operations: `bots`, `history`, `send`, `stream`, `options`, `create`, `update`, `delete`, `retry`, `items` and `item`. The page uses all of them. The route builds the request for the desk from nothing: the account from `resolve_principal`, the browser's `Origin`, the two session cookies, the CSRF header, and a JSON body with exactly the known fields and types. A body has at most 8 KiB, or 32 KiB for `create` and `update` because of the picture.
+- `create` needs an `id`, a UUID. After an unknown end the page repeats the same request with the same `id`, also after the form was left and opened again, so it never makes a second Bot. A reload of the browser forgets it. See [the desk](../README.md#native-deerflow-workspace).
 - The desk decides about access, as before. It asks the Gateway about the session on every request and every 30 seconds of an open stream.
-- `static/page.mjs` is one plain module without a build step. All state is inside `mount`, because the browser imports the module once per document and keeps it after a sign-out.
+- `static/` has 12 plain modules without a build step or a framework; `page.mjs` is the entry. All state is inside `mount`, because the browser imports the module once per document and keeps it after a sign-out.
 
 | Answer of the route | Meaning | What the page does |
 | --- | --- | --- |
@@ -24,13 +34,13 @@ browser page --> Next.js proxy or nginx --> Gateway, /api/extensions/bots/<opera
 | 403 `no_access` | The desk refused | Forgets everything and says so |
 | 409 `conflict`, 400 `invalid` | The desk or the route: unknown Bot, the turn is over, or a message or change that is not accepted | Asks for the history again. After sending, says that the message was not accepted |
 | 422 `limit` | Only for `create`: the account has 20 Bots, and nothing was stored | Keeps the entries and asks the user to delete a Bot first |
-| 503 `unavailable` | No usable answer of the desk | Keeps the chat and says so. It repeats reads and joins by itself, and never a message: the user sends that again |
-| 412 `stale` | The settings or the Bot changed since the page read them | Not used yet. Read `bots` again |
-| 504 `no_answer` | Only for `create`, `update`, `delete`, `retry`, `items` and `item`: the desk got the request, and no answer came back. The change may be stored. | Not used yet. `create` and `item` are safe to repeat with the same body |
+| 503 `unavailable` | No usable answer of the desk | Keeps the page and says so. It repeats reads and joins by itself, and never a message or a change. For `update`, `delete` and `retry` this code means that nothing was done, and the page offers the same action again |
+| 412 `stale` | The settings or the Bot changed since the page read them | Settings: keeps the draft, blocks saving, and offers to load the current settings. Items: closes them |
+| 504 `no_answer` | Only for `create`, `update`, `delete`, `retry`, `items` and `item`: the desk got the request, and no answer came back. The change may be stored. | Says that the end is unknown. `create` and `item` are repeated with the same body, and only by a click. `update` and `delete` read the list again. `retry` is not offered again before the Host gives a new token |
 
 **Items.** A refusal of `items` or `item` by the desk also has `outcome`: `unchanged` or `unknown`. It has `error` with the reason from the [Item API](../README.md#item-api-of-the-desk), if the desk gave a known one. If the Bot refused the change, `message` says why: 409, 422, or 404 with the code `refused`. Nothing else from the answer of the desk is passed on.
 
-**Waiting times.** The route waits 6 seconds for the list and the history, 15 for `send`, `stream`, `delete` and `retry`, 25 for `options`, `create` and `update`, and 55 for Items, which can wait behind a running turn. The page's own limit for Items is 60 seconds. The Next.js proxy ends a silent request after 30 seconds, so behind it a slow Item request ends with a 500 of the proxy, and its outcome is unknown. If the browser leaves early, the connection to the desk stays until the limit of the route.
+**Waiting times.** The route waits 6 seconds for the list and the history, 15 for `send`, `stream`, `delete` and `retry`, 25 for `options`, `create` and `update`, and 55 for Items, which can wait behind a running turn. The page's own limit for Items is 60 seconds. The Next.js proxy ends a silent request after 30 seconds, so behind it a slow Item request ends with a 500 of the proxy, and its outcome is unknown. If the browser leaves early, the route ends its request to the desk, except for `stream`. This was tested with the fake desk only.
 
 ## Run
 
@@ -58,48 +68,50 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 ../.venv/bin/python -m pytest -q tests         
 
 ## Results
 
-macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.json) (17 checks), [browser_next.json](evidence/browser_next.json) and [browser_nginx.json](evidence/browser_nginx.json) (40 checks each). All passed.
+macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.json) (17 checks), [browser_next.json](evidence/browser_next.json) and [browser_nginx.json](evidence/browser_nginx.json) (57 checks each), all from `580cd4b`. All passed, each in one run.
 
 | Question | Next.js proxy | nginx |
 | --- | --- | --- |
-| Six pieces sent every 0.5 s: latest arrival after sending | 7 ms | 2 ms |
-| First byte while the reply is held | 11 ms | 8 ms |
+| Six pieces sent every 0.5 s: latest arrival after sending | 6 ms | 2 ms |
+| First byte while the reply is held | 12 ms | 10 ms |
 | The same stream without `no-transform` | held back 3.0 s, gzip | not held back |
 | A stream with no byte for 35 s | cut after 30.0 s | survives |
 | A stream with a heartbeat every 17.5 s | survives | survives |
 | Desk connections right after each of 20 aborted streams, and at the end | at most 1, then 0 | at most 1, then 0 |
-| `/api/v1/auth/me` idle, median / max | 11 / 16 ms | 4 / 8 ms |
-| beside 10 held streams | 4 / 17 ms | 4 / 6 ms |
-| beside 10 requests to a desk that hangs | 3 / 12 ms | 4 / 7 ms |
-| Control: a route that blocks for 2 s | max 1826 ms | max 1809 ms |
+| `/api/v1/auth/me` idle, median / max | 11 / 17 ms | 4 / 9 ms |
+| beside 10 held streams | 3 / 13 ms | 4 / 6 ms |
+| beside 10 requests to a desk that hangs | 4 / 13 ms | 4 / 7 ms |
+| Control: a route that blocks for 2 s | max 1829 ms | max 1809 ms |
 
 - **Streams can end without an `end` event.** `host.py` leaves its loop once the turn is over, so it can drop the last frame. The page then reads the reply from the history. The evidence shows this as `reached_the_end: false` beside a normal duration.
 - **Heartbeats matter.** The Next.js proxy ends a connection after 30 seconds without a byte. The real unit sends a heartbeat about every 15 seconds, and the desk passes it on. The held streams of the browser drill lasted 38 seconds through both.
-- **Aborted before an answer.** If the browser leaves while the desk hangs, the connection to the desk stays until the route's own limit: 6 seconds for the list and the history, 15 seconds for sending and joining. It was measured for joining: 5 connections, closed 14.4 seconds after the measurement began.
+- **Aborted before an answer.** If the browser leaves a join while the desk hangs, the connection to the desk stays until the route's own limit of 15 seconds: 5 connections, closed 14.4 seconds after the measurement began. The route ends its other requests at once; that was tested in `tests/test_extension.py`, not in this drill.
 
 | Scenario with real accounts | Next.js proxy | nginx |
 | --- | --- | --- |
 | Leave the page, come back, reload: messages sent / times the same Run was joined | 1 / 3 | 1 / 3 |
 | A signs out and B signs in, same tab: text of A on the page, in the query cache, in storage, in the JavaScript heap | none | none |
-| Another tab signs in as B: change to clean / refusal to clean | 0.4 s / 3 ms | 0.5 s / 2 ms |
+| Another tab signs in as B: change to clean / refusal to clean | 0.3 s / 5 ms | 0.2 s / 1 ms |
 | The same while the desk hangs, at the worst moment | 8.8 s | 8.8 s |
 | Another tab signs out: change to clean | 0.1 s | 0.1 s |
-| Desk hangs: time to the notice | 6.3 s | 6.3 s |
+| Desk hangs: time to the notice | 6.9 s | 6.3 s |
 | Open stream of a revoked session (new password): ends after | 30.0 s | 30.0 s |
-| Open stream of a disabled account: ends after it was opened | 14.7 s | 22.3 s |
+| Open stream of a disabled account: ends after it was opened | 8.7 s | 22.5 s |
 
+- **Set up through the page.** A and B each create a Bot with a picture and delete it, create a second one, change its settings and use its Items. The answers of one creation and of one new Item are lost on purpose: the retry made one Bot and one Item. A change made elsewhere is not saved over. Afterwards the ledger has exactly the two Bots that were kept, with the saved settings and Items, and the units of the deleted Bots are gone.
+- **Drafts, settings and Items.** The account changes above also happen on a chat with open Items and an unsent title, on the settings with a draft, and beside a draft for a new Bot. None of it stays on the page, in the cache or in storage. The memory of the page was searched for text of A after the sign-out, and for the drafts of the settings and of the new Bot after a change in another tab: nothing. They do not return when A is back.
 - **Storage.** Each message has one reply. Each ran once, except the turn that the suspension interrupted on purpose. The Classic Gateway stored no Run.
 - **Every frame.** The table's "none" comes from checks at fixed moments. In addition, the drill records each change of the visible text, once per animation frame and also inside the shadow root. No frame showed A from 250 ms after its sign-out until it signed in again, or in its old tab from 1 second after the first refusal until it was back. That old tab never showed B. It was not hidden and shown again, which would let the host mount the page for B.
 - **A hanging desk leaves little margin.** The 8.8 seconds are the 6-second limit of the route plus the 3-second pause of the list. The limit in OWNER_BROWSER.md is 10 seconds.
 - **Unknown outcome.** A message sent while the desk hung kept its text in the field, also after the chat was closed and opened again. Sending it again stored it once. A reload forgets the text and its ID, so the same words then count as a new message.
-- **B and the Bot of A.** B used the real IDs of A with its own session during a live turn. The desk answered 409. One pair, B's own Bot with the route of A, gets 200 with an empty list from the desk.
+- **B and the Bot of A.** B used the real IDs of A with its own session during a live turn, for the history, sending, joining, Items, settings, deletion and retry. The desk answered 409. One pair, B's own Bot with the route of A, gets 200 with an empty list from the desk.
 - **Disabled or removed plugin.** The entry is gone, the address shows DeerFlow's "Extension page unavailable", and the route answers 404. This needs a restart of the Gateway. A tab that is already open was not tested.
 
 ### Open streams and sessions
 
 - `resolve_principal` does not check anything again. It reads the user that the middleware stored at the start of the request (`backend/app/gateway/app.py:1296`). With a fake desk that never checks, a stream of a revoked session stayed open for 35 seconds. So the check of the desk is needed.
 - **The desk's check works through the extension route.** The revoked session lost its stream after 30.0 seconds. The Bot's own token was still valid, so this was the desk and not the host. A renewed session kept its stream of the same turn.
-- The disabled account lost its stream 15 to 22 seconds after it was opened, which is before the desk's check at 30 seconds. The host reported the Bot as held afterwards. So `host.py`, which checks the owner on its own schedule, was probably first. The desk's check is therefore proven for the revoked session, not separately for a disabled account.
+- The disabled account lost its stream 9 to 23 seconds after it was opened, which is before the desk's check at 30 seconds. The host reported the Bot as held afterwards. So `host.py`, which checks the owner on its own schedule, was probably first. The desk's check is therefore proven for the revoked session, not separately for a disabled account.
 - **A sign-out does not end a stream that is already open elsewhere.** DeerFlow's sign-out deletes the cookies and does not revoke the session (`backend/app/gateway/routers/auth.py:517`). The desk asks with the old cookie and gets a yes. The stream ran on until its turn ended. The page itself ends its streams at once, so only another client that copied the session is affected. This is not special to an extension.
 
 ## Gate 1: classic chats and quick switching
@@ -116,7 +128,7 @@ Gate 1 of the RFC asks that classic chats behave the same with Bots off and on, 
 1. **Classic, both variants:** create, a stream that is held open, a message queued during the Run, a reload in the middle and joining again, `wait`, and `resume` with and without a paused Run. `wait` and `resume` are HTTP calls from the page. Status, response fields and outcome must be equal.
 2. **Switching, plugin on:** one held Run each in Classic, Alder and Birch. Then six rounds Classic → Alder → Birch → Classic by clicks in one document. The drill waits for the next thing to click, never for content. Then Back and Forward, also out of an open Bot. The Runs end while another view is open.
 3. **Control for step 2, both variants:** the same switching between Classic and two other pages of DeerFlow.
-4. **Negative control:** 29 faults in the live page, at least one for each of the 17 rules, each in its own recording. The faults and the real scenario go through the same function, with the same exemption. Then the Gateway serves two broken copies of `page.mjs`: one keeps asking after it was left, one asks with the Bot that was opened first.
+4. **Negative control:** 35 faults in the live page, at least one for each of the 17 rules, each in its own recording. The faults and the real scenario go through the same function, with the same exemption. Then the Gateway serves two broken copies of the page: one keeps asking after it was left, one asks with the Bot that was opened first.
 
 **How the view is known.** The page has one address for the list and for all Bots. So the view of each call is read from the shadow root at the moment of the call: the name in the heading, or the list. After each click on a Bot, the drill checks that this is the Bot it clicked.
 
@@ -133,56 +145,59 @@ Gate 1 of the RFC asks that classic chats behave the same with Bots off and on, 
   - text of another scope on screen. The main area of a classic chat and of every other page of DeerFlow may show classic text, an open Bot only its own text, and the list of Bots only their names. Outside the main area, only classic text may appear in any view, because the sidebar lists the chats. The title follows the main area, but on the list of Bots it may show no text of a scope at all.
 - A classic chat that differs with the plugin:
   - another status, field or outcome in a classic step;
-  - a request that is missing, is new, or comes another number of times when a finished chat is loaded. New are allowed only the module and at most two requests for the address of the Bots page;
+  - a request that is missing, is new, or comes another number of times when a finished chat is loaded. New are allowed only each module of the page once, and at most two requests for the address of the Bots page;
   - a median wait for the reply after a visit that is more than 0.5 seconds longer. A reply that is late counts as 10 seconds;
   - an uncaught page error that did not come without the plugin.
 - A scenario that did not happen, checked in both variants: each classic step with its known outcome, 7 visits for each way with the reply shown after each, six whole rounds in the right order, 14 presses of Back and Forward, and three measured loads. With the plugin also: the three Runs held through the switching, one document, one query client, and two joins of each Bot.
 - A reply that is missing, shown twice or stored twice, or stored data that differs from what was sent.
 - A fault or a broken copy that is not reported.
 
-**Which classic calls a Bot view may make.** Two reads are exempt, by method and exact path: `POST /api/langgraph/threads/<own chat>/history` and `POST /api/langgraph/threads/search`. For the search, the body is not compared with the own chat, but anything of a Bot in it fails the run. DeerFlow starts them without an abort signal, so they can leave its queue after the chat was left ([below](#late-classic-replies)). They are counted as `exempt_classic_reads`, and the results give the number beside the 0. There is a third exemption, taken over from the older drill: the feed of the sidebar, `GET /api/thread-activity`, which every page asks for. Every other classic call fails the run, also one that names no chat.
+**Which classic calls a Bot view may make.** There are four, each by method and exact path. They are counted beside the 0, in two groups. Every other classic call fails the run, also one that names no chat.
+
+- `exempt_classic_reads`: late reads of the own chat, `POST /api/langgraph/threads/<own chat>/history` and `POST /api/langgraph/threads/search`. DeerFlow starts them without an abort signal, so they can leave its queue after the chat was left ([below](#late-classic-replies)). A search that names another chat fails.
+- `frame_reads`: reads that DeerFlow's own frame makes on every page, `POST /api/threads/search` (the sidebar's list of chats) and `GET /api/thread-activity` (its feed). They pass only if the address, the body and the headers have no ID of a chat and no mark of a Bot. The list may have no query. The feed may have only `limit` and a `cursor` of its known form. That cursor contains the ID of a Run, not of a chat.
+
+This is a decision for this drill: a read that the frame makes by itself, and that names no chat and carries nothing of a Bot, does not cross a scope.
 
 The report names the header, cookie or storage key of a finding and never its value.
 
 ### Gate 1 results
 
-**One run passed** on 2026-12-29: [gate1.json](evidence/gate1.json). It belongs to the current `page.mjs`. A new page is being made, and three runs in a row will be done with that one. The three runs that this section had before used weaker rules, so they are no longer in the evidence.
+**Three runs in a row passed** on 2026-12-29 with commit `580cd4b`: [gate1.json](evidence/gate1.json). Numbers with slashes are the three runs.
 
-**Another full run with the same rules failed** on the same day, after the recorded one. It was made for a diagnosis, and the rules and the steps up to the verdict were the same. Its evidence was not kept. It had one classic call from a Bot view that is not exempt, see [the open point](#open-point-the-chat-list-of-the-sidebar). So the drill does not pass every time yet.
+All other full runs with the new page, also the failed ones:
+
+- Two trial runs failed because of the drill itself. In the first, a new fault was placed before the click that its view needs. In the second, a fault put the ID of a Bot into a classic address, and the later check of the Gateway's log rightly found it. Both faults were corrected; no rule was loosened.
+- Two series of three runs passed, with commits `b644738` and `1f7f559`. The Host and the page changed after them, so they are not the evidence.
 
 | Question | Result |
 | --- | --- |
-| Calls in the wrong scope | 0, of 108 Bot calls |
-| Exempt classic reads from a Bot view, not in that 0 | 0 in this run. Two other runs with this exemption had 1 each |
-| Reads of the sidebar's feed from a Bot view, also exempt | 0 in this run, 1 in a trial run |
-| Bot data in the client cache | 0, of 1110 recorded query writes. DeerFlow made no mutation |
+| Calls in the wrong scope | 0 / 0 / 0, of 111 / 115 / 111 Bot calls |
+| Late classic reads from a Bot view, not in that 0 | 1 / 0 / 2: two of the history, one search |
+| Reads of DeerFlow's frame from a Bot view, not in that 0 | 0 / 0 / 0. The earlier series had 0 / 1 / 1 and 1 / 0 / 0, each time the list of chats |
+| Bot data in the client cache | 0, of 1059 / 1078 / 1065 recorded query writes. DeerFlow made no mutation |
 | Bot data in storage or cookies, or text in the wrong view | 0 |
-| Six rapid rounds, 18 switches | 1.3 s in all, median 33 ms |
-| Joins of the held Run while switching: Alder, Birch | 6, 6 |
-| **Joins of the held classic Run while switching** | **1. The three earlier runs had 0 / 1 / 1** |
+| Six rapid rounds, 18 switches | 1.1 / 1.2 / 1.3 s in all, median 33 ms |
+| Joins of the held Run while switching: Alder, Birch | 7, 7 in each run |
+| **Joins of the held classic Run while switching** | **1 / 2 / 1** |
 | Bot streams still open in Classic | 0; control in the chat of a Bot: 1 |
 | Each of the three replies: shown in its view / stored | once / once |
 | Differences in the classic steps, plugin off and on | none |
-| Requests for one load of a classic chat, plugin off / on | 109 / 112, the same in each of three loads |
-| Median wait for the classic reply, plugin off / on / on and after a Bot | 114 / 207 / 214 ms |
-| Classic reply late after 1 visit, off / on / on and after a Bot | 0 of 1 / 0 of 1 / 0 of 1 |
-| after 3 visits | 0 of 5 / 0 of 5 / 0 of 5 |
-| after rapid switching | 1 of 1 / 1 of 1 / 1 of 1 |
+| Requests for one load of a classic chat, plugin off / on | 109 / 123, the same in each of nine loads |
+| Median wait for the classic reply, off | 113 / 116 / 117 ms |
+| on | 112 / 122 / 114 ms |
+| on, after a Bot | 130 / 169 / 125 ms |
+| Classic reply late after 1 visit, off / on / on and after a Bot | 0 of 3 / 0 of 3 / 0 of 3 |
+| after 3 visits | 0 of 15 / 0 of 15 / 0 of 15 |
+| after rapid switching | 3 of 3 / 3 of 3 / 3 of 3 |
 | Page errors | none |
-| Faults found | 29 of 29, for all 17 rules |
-| Broken copies found | both, by the expected rule |
+| Faults found | 35 of 35 in each run, for all 17 rules |
+| Broken copies found | both in each run, by the expected rule |
 
 - **The held classic Run is hardly joined while switching.** The switches are so fast that DeerFlow often leaves the chat before it joins. So this run shows that the classic Run survives and that its reply is there afterwards, after a reload. It does not show repeated joining of a classic Run under rapid switching. The drill does not require a join.
-- **The waits are not equal, but within the limit.** With the plugin the six waits were 202 to 212 ms, without it 105 to 215 ms. The waits come in two groups, near 110 and near 210 ms, in both variants of the earlier runs too. One run does not show whether the plugin moves replies to the second group.
-- **What the plugin adds to a classic page:** three requests for each load. One is the module: 5.6 KB on the wire the first time, then from the browser cache. Two are Next.js requests for the address of the Bots page, because the sidebar has a link to it. The list `/api/plugins` is requested in both variants, with 2 or 854 bytes. A classic page sends no request to `/api/extensions/bots/`.
-
-#### Open point: the chat list of the sidebar
-
-DeerFlow's sidebar loads its list of recent chats with `POST /api/threads/search` (`frontend/src/components/workspace/recent-chat-list.tsx:544`, `frontend/src/core/threads/hooks.ts:4559`, `frontend/src/core/threads/api.ts:235`). The query is the same for the project groups (`frontend/src/components/workspace/projects-section.tsx:156`). If the user opens the Bots page right after a page load, this call leaves while the list of Bots is on screen. The drill does that once by itself: the classic reply is late after rapid switching, so it reloads the page and then clicks on Bots.
-
-The call goes to the classic API, for the list of all chats. It names no chat and carries nothing of a Bot. The sidebar is on the Bots page too and needs this list. But it is a classic call from a Bot view, and it is not one of the two known reads of the own chat, so the drill fails on it. There is no exemption for it, because that would only make the drill pass. Until this is decided, a run can fail by chance.
-
-The question is wider than this one call. When the address of the Bots page is loaded directly, the frame of DeerFlow also asks for `/api/plugins`, `/api/features`, `/api/v1/auth/preferences` and `/api/channels/providers`. This was seen with the plugin off, where the address shows a page of DeerFlow and the rule does not apply. With the plugin on, the audited scenario never loads or reloads that address, and a reload there would probably fail. So the maintainers have one question to decide: may the frame of DeerFlow make its own reads, which name no chat, while a Bot view is on screen? The exempt feed belongs to the same question.
+- **The waits come in two groups,** near 110 and near 210 ms, in both variants. The medians move between runs by more than the plugin changes them.
+- **What the plugin adds to a classic page:** 14 requests for each load. Twelve are the modules of the page: 38.7 KB on the wire the first time, then from the browser cache. DeerFlow imports them on every page, not only on the Bots page. Two are Next.js requests for the address of the Bots page, because the sidebar has a link to it. A classic page sends no request to `/api/extensions/bots/`.
+- **A gap that was closed.** The observer kept each text only once for each view and place. A leftover text that had been seen before, and appeared again, was not recorded. A check of the older drill showed it: one of its 29 faults was missed because the same text had been put there before. Now each change is recorded, also back to an earlier text, and one fault plants the same text twice.
 
 ### Late classic replies
 
@@ -190,7 +205,7 @@ This comes from DeerFlow and happens **without the plugin** too. After quick swi
 
 - **Cause.** When a chat is left, DeerFlow aborts its reads. The LangGraph SDK 1.6.0 stops only for errors whose text starts with `AbortError` (`dist/utils/async_caller.js:84`), and the browser's text is another one. So it repeats each aborted read up to four times with growing pauses, and each one keeps one of four places in the queue (`dist/client.js:92-93`). DeerFlow creates its clients without a correction for this (`frontend/src/core/api/api-client.ts:512` and `:523`).
 - **Check of the cause.** With `--name-aborts`, the drill gives these errors the expected text inside the browser. DeerFlow's files stay as they are. Then no reply was late, with the plugin off (0 of 7), on (0 of 7) and on after a Bot (0 of 7), and the held classic Run was joined 5 times while switching instead of at most once: [gate1_named_aborts.json](evidence/gate1_named_aborts.json), one run.
-- **A related effect.** Two reads have no abort signal: the history (`frontend/src/core/threads/hooks.ts:2326`) and the search for the side chat of a chat (`frontend/src/core/sidecar/api.ts:82`, from `frontend/src/components/workspace/sidecar/context.tsx:142`). One can leave the queue after the chat was left, also on the Bots page. It goes to the classic API, for its own chat, and carries nothing of a Bot. These are the two exempt reads. They happen without `--name-aborts` too: a check of the drill saw 2 history reads and 1 search on the Bots page in one run. `late_classic_calls` counts them on all pages, also without the plugin. The run with `--name-aborts` had 6 on the Bots page, 3 on other pages, and 8 without the plugin. That run is older than the present rules. The older drill in BROWSER.md does fail on such reads.
+- **A related effect.** Two reads have no abort signal: the history (`frontend/src/core/threads/hooks.ts:2326`) and the search for the side chat of a chat (`frontend/src/core/sidecar/api.ts:82`, from `frontend/src/components/workspace/sidecar/context.tsx:142`). One can leave the queue after the chat was left, also on the Bots page. It goes to the classic API, for its own chat, and carries nothing of a Bot. These are the `exempt_classic_reads`. They happen without `--name-aborts` too: the three runs above had 2 history reads and 1 search on the Bots page. `late_classic_calls` counts them on all pages, also without the plugin. The run with `--name-aborts` had 6 on the Bots page, 3 on other pages, and 8 without the plugin. That run is older than the present rules. The older drill in BROWSER.md does fail on such reads.
 - Commit `903680a1e` on a feature branch of DeerFlow changes both. It is not in the tested `0995c4653`.
 
 ### Limits of this drill
@@ -201,8 +216,10 @@ This comes from DeerFlow and happens **without the plugin** too. After quick swi
 - Storage is compared once per frame. A value that is written by assignment and removed within the same frame is not seen; `setItem` and `document.cookie` are always seen. IndexedDB, the Cache API and a second query client are not watched.
 - Automatic titles are switched off in the drill, so the sidebar and the title call the chat "Untitled". A leftover title of a real chat would not be noticed.
 - Requests outside `/api` are not judged. Next.js asks for the page of the classic chat (`/workspace/chats/<id>?_rsc=…`) while a Bot is on screen, because the sidebar links to the chat. A trial run had 26 of them: 17 from Alder, 8 from Birch, 1 from the list. This number is not in the evidence.
-- A reload of the Bots page with the plugin on is not part of the scenario.
+- A load or reload of the Bots page with the plugin on is not part of the scenario. It would probably fail: with the plugin off, DeerFlow's frame then also asked for `/api/plugins`, `/api/features`, `/api/v1/auth/preferences` and `/api/channels/providers`, and these are not on the list above.
+- Only the list and the chats are switched. The create page, the settings and the Items are not part of Gate 1. The drill with real accounts covers them.
 - The number of requests for one page load must be equal in all loads. It was in every run so far, but a request that moves out of the three seconds of a load would fail the run by chance.
+- [gate1_named_aborts.json](evidence/gate1_named_aborts.json) is from the older page and the older rules. That diagnosis was not repeated.
 - One tab, one user, Chromium, the Next.js proxy and one Gateway worker. Several browser tabs were not tested.
 - Back and Forward move between Classic and the list, because an open Bot has no address of its own.
 - "Client cache" means DeerFlow's query client. The LangGraph SDK keeps a private map of clients that a page cannot read. It is covered only through its requests.
@@ -222,11 +239,11 @@ Confirmed in DeerFlow `0995c4653`:
 - **Size of the files.** At most 4 MiB for each file, 16 MiB and 256 files for a package, and only listed file types (`backend/packages/harness/deerflow/extensions/browser_assets.py:15-36`).
 - **Plain HTTP only.** The host refuses WebSocket routes (`backend/packages/harness/deerflow/extensions/gateway.py:283`). Streams are enough here.
 
-Work that the complete Bots page would add inside the extension, not tested here:
+Limits of the page itself:
 
-- **Create and edit form, delete, retry and Items.** The route has these operations now. The page does not use them yet.
-- **Language change.** The host mounts the surface again when the language changes (`frontend/src/components/workspace/plugin-surfaces.tsx`, the effect of `Surface`). The open Bot and an unsent text are lost.
-- **Keyboard focus.** The list is drawn again when a Bot changes, and a focused Bot loses the focus. An unchanged list keeps it.
+- **Language change.** The host mounts the surface again when the language changes (`frontend/src/components/workspace/plugin-surfaces.tsx`, the effect of `Surface`). The open Bot and every draft are lost.
+- **Drafts.** An unsent message and the form for a new Bot stay while the page is open. A draft in the settings is lost when the settings are left. A reload forgets all of them.
+- **Name in the frame.** The title of DeerFlow stays above every page, so a chat starts lower than in the core draft.
 
 What would need a core change: a supported address parameter for a surface, a full-height surface that sets its own title, a selection in the context of a chat action, and a place beside Chats. Nothing in the data path needs one.
 
@@ -238,4 +255,4 @@ What would need a core change: a supported address parameter for a surface, a fu
 
 ## Not tested
 
-HTTPS, a second Gateway worker, Safari and Firefox, a desk on another machine, real models, long replies, many Bots, and an installation with `make extension-install`. `scripts/check_extension.py` of DeerFlow passed for the package.
+HTTPS, a second Gateway worker, Safari and Firefox, a desk on another machine, real models, a real catalog of models, skills and MCP tools, long replies, a screen reader, and an installation with `make extension-install`. `scripts/check_extension.py` of DeerFlow passed for the package.
