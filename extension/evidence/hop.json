@@ -1,0 +1,592 @@
+{
+  "passed": true,
+  "tested": {
+    "deerflow": {
+      "commit": "0995c4653856e86e2269808e435c3b3e7038f87e",
+      "files": 4388,
+      "sha256": "5e4d12b31c43f52147f89bbc934dcaa531515d9e20766a016b27e94e3a18990c",
+      "uncommitted": {}
+    },
+    "host": {
+      "commit": "178383ec3773e5506fa40cf31b760f9a9eb6de1d",
+      "files": 64,
+      "sha256": "6cdfcebe2103e78aa38b6c22472e62dd982de8ebf3956aadcdf688fa3eac7da8",
+      "uncommitted": {}
+    },
+    "unit_runtime": {
+      "commit": "86e0427604daef8e6b55294729a285aa522bf201",
+      "files": 2807,
+      "sha256": "d237389ad0a03e58e0c00c0a0744c34ffb22f1d865e38b0af5988b50aebe496d"
+    }
+  },
+  "changed_since_build": {
+    "deerflow": [],
+    "host": []
+  },
+  "deerflow_checkout_is_unmodified": true,
+  "package": {
+    "deerflow_extension_bots/__init__.py": "c945e463e19186b025fb137c6efc9eee2421dc0e1984ff38119aad9fcd599246",
+    "deerflow_extension_bots/deerflow-extension.json": "071bf80b4cfa97c372a96df95e72308881825ea0e463958aba6cb94385c669bb",
+    "deerflow_extension_bots/router.py": "4da096dd60cc156a0a77c90812e31974fa8b380354e070956db328224fecce56",
+    "deerflow_extension_bots/static/page.mjs": "d7339e59007e41dcfe1092983ed461a5e173ad4562495003f7c219747209a751",
+    "deerflow_extension_bots/ui_manifest.json": "2073937c2b1a26973d1999ad18b2f10c0485e481c3bf535eff1480f071296bc7"
+  },
+  "drill": {
+    "drill.py": "676eacc705a7d5375a3d91af5f631b6c903874acc4c67d29f4e218a47c913583",
+    "hop.mjs": "583977936f888eae2360360afafa6e5c36b06679962d6d40bf4e2c30b87e76c6",
+    "browser.mjs": "8c8e7f6cb71de596d1c71a8b415581c3ce2ec911bdcb32dd717d5a32430bd15a",
+    "drill_control.py": "6fca1a39c7f540c38e020c500fe09fd4a2e19bda5bb2b2076ebf35bc0c8d0d40",
+    "tests/fake_desk.py": "aff97646e46f5efac3af3ec2ee81887bd623ab09563a7ab7ff762eea07e7169d"
+  },
+  "platform": "Darwin arm64",
+  "nginx": "nginx:1.31.2-alpine",
+  "browser": "151.0.7922.34",
+  "checks": {
+    "next: six pieces arrive one by one": {
+      "passed": true,
+      "detail": {
+        "bytes": 621,
+        "status": 200,
+        "encoding": null,
+        "answered": 44,
+        "first": 56,
+        "ended": true,
+        "lasted": 3052,
+        "parts": 6,
+        "latest_part_ms": 19,
+        "arrivals_ms": [
+          56,
+          541,
+          1043,
+          1543,
+          2046,
+          2547
+        ]
+      }
+    },
+    "next: the first byte is there while the reply is held": {
+      "passed": true,
+      "detail": {
+        "first_byte_ms": 13,
+        "ended_after_ms": 1081
+      }
+    },
+    "next: twenty aborted streams leave no desk connection": {
+      "passed": true,
+      "detail": {
+        "count": 20,
+        "open_right_after_each": {
+          "count": 20,
+          "median": 1,
+          "max": 1
+        },
+        "done": true,
+        "left": 0,
+        "milliseconds": 23
+      }
+    },
+    "next: a stream that nobody aborts stays open": {
+      "passed": true
+    },
+    "next: requests aborted before the desk answers are closed at the latest by the route's limit": {
+      "passed": true,
+      "detail": {
+        "count": 5,
+        "done": true,
+        "left": 0,
+        "milliseconds": 14365
+      }
+    },
+    "next: classic requests stay fast beside held streams and a hanging desk": {
+      "passed": true,
+      "detail": {
+        "idle": {
+          "count": 20,
+          "median": 11,
+          "max": 17
+        },
+        "held_streams": {
+          "open": 10,
+          "count": 20,
+          "median": 10,
+          "max": 18
+        },
+        "hanging_desk": {
+          "open": 10,
+          "count": 20,
+          "median": 4,
+          "max": 14,
+          "answered": [
+            503
+          ]
+        },
+        "blocking_control": {
+          "count": 3,
+          "median": 11,
+          "max": 1807
+        }
+      }
+    },
+    "next: the measurement notices a route that blocks": {
+      "passed": true,
+      "detail": {
+        "count": 3,
+        "median": 11,
+        "max": 1807
+      }
+    },
+    "nginx: six pieces arrive one by one": {
+      "passed": true,
+      "detail": {
+        "bytes": 620,
+        "status": 200,
+        "encoding": null,
+        "answered": 17,
+        "first": 17,
+        "ended": true,
+        "lasted": 3030,
+        "parts": 6,
+        "latest_part_ms": 2,
+        "arrivals_ms": [
+          17,
+          519,
+          1020,
+          1523,
+          2025,
+          2527
+        ]
+      }
+    },
+    "nginx: the first byte is there while the reply is held": {
+      "passed": true,
+      "detail": {
+        "first_byte_ms": 9,
+        "ended_after_ms": 1075
+      }
+    },
+    "nginx: twenty aborted streams leave no desk connection": {
+      "passed": true,
+      "detail": {
+        "count": 20,
+        "open_right_after_each": {
+          "count": 20,
+          "median": 1,
+          "max": 1
+        },
+        "done": true,
+        "left": 0,
+        "milliseconds": 22
+      }
+    },
+    "nginx: a stream that nobody aborts stays open": {
+      "passed": true
+    },
+    "nginx: requests aborted before the desk answers are closed at the latest by the route's limit": {
+      "passed": true,
+      "detail": {
+        "count": 5,
+        "done": true,
+        "left": 0,
+        "milliseconds": 14361
+      }
+    },
+    "nginx: classic requests stay fast beside held streams and a hanging desk": {
+      "passed": true,
+      "detail": {
+        "idle": {
+          "count": 20,
+          "median": 5,
+          "max": 8
+        },
+        "held_streams": {
+          "open": 10,
+          "count": 20,
+          "median": 5,
+          "max": 6
+        },
+        "hanging_desk": {
+          "open": 10,
+          "count": 20,
+          "median": 4,
+          "max": 8,
+          "answered": [
+            503
+          ]
+        },
+        "blocking_control": {
+          "count": 3,
+          "median": 6,
+          "max": 1812
+        }
+      }
+    },
+    "nginx: the measurement notices a route that blocks": {
+      "passed": true,
+      "detail": {
+        "count": 3,
+        "median": 6,
+        "max": 1812
+      }
+    },
+    "control: the Next.js proxy holds back a stream without no-transform": {
+      "passed": true,
+      "detail": {
+        "bytes": 617,
+        "status": 200,
+        "encoding": "gzip",
+        "answered": 14,
+        "first": 3022,
+        "ended": true,
+        "lasted": 3022,
+        "parts": 6,
+        "latest_part_ms": 3012,
+        "arrivals_ms": [
+          3022,
+          3022,
+          3022,
+          3022,
+          3022,
+          3022
+        ]
+      }
+    },
+    "a stream with heartbeats survives 35 s without text, through both": {
+      "passed": true,
+      "detail": {
+        "next_without_heartbeat": {
+          "parts": [],
+          "bytes": 43,
+          "status": 200,
+          "encoding": null,
+          "answered": 19,
+          "first": 19,
+          "error": "TypeError",
+          "lasted": 30020
+        },
+        "nginx_without_heartbeat": {
+          "parts": [
+            {
+              "content": "late",
+              "late": 1.862060546875,
+              "at": 35017
+            }
+          ],
+          "bytes": 155,
+          "status": 200,
+          "encoding": null,
+          "answered": 16,
+          "first": 16,
+          "ended": true,
+          "lasted": 35017
+        },
+        "next_with_heartbeat_every_17_5_s": {
+          "parts": [
+            {
+              "content": "late",
+              "late": 6.09716796875,
+              "at": 35018
+            }
+          ],
+          "bytes": 182,
+          "status": 200,
+          "encoding": null,
+          "answered": 19,
+          "first": 19,
+          "ended": true,
+          "lasted": 35018
+        },
+        "nginx_with_heartbeat_every_17_5_s": {
+          "parts": [
+            {
+              "content": "late",
+              "late": 1.805908203125,
+              "at": 35017
+            }
+          ],
+          "bytes": 181,
+          "status": 200,
+          "encoding": null,
+          "answered": 16,
+          "first": 16,
+          "ended": true,
+          "lasted": 35017
+        }
+      }
+    },
+    "the Gateway alone does not end an open stream of a revoked session": {
+      "passed": true,
+      "detail": {
+        "parts": [
+          {
+            "content": "late",
+            "late": 5.184814453125,
+            "at": 35018
+          }
+        ],
+        "bytes": 182,
+        "status": 200,
+        "encoding": null,
+        "answered": 19,
+        "first": 20,
+        "ended": true,
+        "lasted": 35018
+      }
+    }
+  },
+  "measured": {
+    "next": {
+      "paced": {
+        "bytes": 621,
+        "status": 200,
+        "encoding": null,
+        "answered": 44,
+        "first": 56,
+        "ended": true,
+        "lasted": 3052,
+        "parts": 6,
+        "latest_part_ms": 19,
+        "arrivals_ms": [
+          56,
+          541,
+          1043,
+          1543,
+          2046,
+          2547
+        ]
+      },
+      "held": {
+        "first_byte_ms": 13,
+        "ended_after_ms": 1081
+      },
+      "without_no_transform": {
+        "bytes": 617,
+        "status": 200,
+        "encoding": "gzip",
+        "answered": 14,
+        "first": 3022,
+        "ended": true,
+        "lasted": 3022,
+        "parts": 6,
+        "latest_part_ms": 3012,
+        "arrivals_ms": [
+          3022,
+          3022,
+          3022,
+          3022,
+          3022,
+          3022
+        ]
+      },
+      "aborted_streams": {
+        "count": 20,
+        "open_right_after_each": {
+          "count": 20,
+          "median": 1,
+          "max": 1
+        },
+        "done": true,
+        "left": 0,
+        "milliseconds": 23
+      },
+      "aborted_before_an_answer": {
+        "count": 5,
+        "done": true,
+        "left": 0,
+        "milliseconds": 14365
+      },
+      "classic_me_ms": {
+        "idle": {
+          "count": 20,
+          "median": 11,
+          "max": 17
+        },
+        "held_streams": {
+          "open": 10,
+          "count": 20,
+          "median": 10,
+          "max": 18
+        },
+        "hanging_desk": {
+          "open": 10,
+          "count": 20,
+          "median": 4,
+          "max": 14,
+          "answered": [
+            503
+          ]
+        },
+        "blocking_control": {
+          "count": 3,
+          "median": 11,
+          "max": 1807
+        }
+      }
+    },
+    "nginx": {
+      "paced": {
+        "bytes": 620,
+        "status": 200,
+        "encoding": null,
+        "answered": 17,
+        "first": 17,
+        "ended": true,
+        "lasted": 3030,
+        "parts": 6,
+        "latest_part_ms": 2,
+        "arrivals_ms": [
+          17,
+          519,
+          1020,
+          1523,
+          2025,
+          2527
+        ]
+      },
+      "held": {
+        "first_byte_ms": 9,
+        "ended_after_ms": 1075
+      },
+      "without_no_transform": {
+        "bytes": 617,
+        "status": 200,
+        "encoding": null,
+        "answered": 10,
+        "first": 11,
+        "ended": true,
+        "lasted": 3023,
+        "parts": 6,
+        "latest_part_ms": 2,
+        "arrivals_ms": [
+          11,
+          513,
+          1015,
+          1518,
+          2019,
+          2521
+        ]
+      },
+      "aborted_streams": {
+        "count": 20,
+        "open_right_after_each": {
+          "count": 20,
+          "median": 1,
+          "max": 1
+        },
+        "done": true,
+        "left": 0,
+        "milliseconds": 22
+      },
+      "aborted_before_an_answer": {
+        "count": 5,
+        "done": true,
+        "left": 0,
+        "milliseconds": 14361
+      },
+      "classic_me_ms": {
+        "idle": {
+          "count": 20,
+          "median": 5,
+          "max": 8
+        },
+        "held_streams": {
+          "open": 10,
+          "count": 20,
+          "median": 5,
+          "max": 6
+        },
+        "hanging_desk": {
+          "open": 10,
+          "count": 20,
+          "median": 4,
+          "max": 8,
+          "answered": [
+            503
+          ]
+        },
+        "blocking_control": {
+          "count": 3,
+          "median": 6,
+          "max": 1812
+        }
+      }
+    },
+    "idle": {
+      "next_without_heartbeat": {
+        "parts": [],
+        "bytes": 43,
+        "status": 200,
+        "encoding": null,
+        "answered": 19,
+        "first": 19,
+        "error": "TypeError",
+        "lasted": 30020
+      },
+      "nginx_without_heartbeat": {
+        "parts": [
+          {
+            "content": "late",
+            "late": 1.862060546875,
+            "at": 35017
+          }
+        ],
+        "bytes": 155,
+        "status": 200,
+        "encoding": null,
+        "answered": 16,
+        "first": 16,
+        "ended": true,
+        "lasted": 35017
+      },
+      "next_with_heartbeat_every_17_5_s": {
+        "parts": [
+          {
+            "content": "late",
+            "late": 6.09716796875,
+            "at": 35018
+          }
+        ],
+        "bytes": 182,
+        "status": 200,
+        "encoding": null,
+        "answered": 19,
+        "first": 19,
+        "ended": true,
+        "lasted": 35018
+      },
+      "nginx_with_heartbeat_every_17_5_s": {
+        "parts": [
+          {
+            "content": "late",
+            "late": 1.805908203125,
+            "at": 35017
+          }
+        ],
+        "bytes": 181,
+        "status": 200,
+        "encoding": null,
+        "answered": 16,
+        "first": 16,
+        "ended": true,
+        "lasted": 35017
+      }
+    },
+    "revoked_session": {
+      "parts": [
+        {
+          "content": "late",
+          "late": 5.184814453125,
+          "at": 35018
+        }
+      ],
+      "bytes": 182,
+      "status": 200,
+      "encoding": null,
+      "answered": 19,
+      "first": 20,
+      "ended": true,
+      "lasted": 35018
+    }
+  },
+  "failed_checks": [],
+  "files_with_credentials": []
+}
