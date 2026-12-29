@@ -88,6 +88,8 @@ async def refused(operation, upstream):
     status = upstream.status_code
     if operation == 'item' and status in (404, 422):
         known = status, 'refused'
+    elif operation == 'create' and status == 422:
+        known = status, 'limit'
     else:
         known = REFUSALS.get(status) or ((504, 'no_answer') if operation in LOST and status != 503 else (503, 'unavailable'))
     if operation not in ITEMS:

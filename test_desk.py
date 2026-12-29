@@ -19,6 +19,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
+import control
 import desk
 import host
 import owner
@@ -566,6 +567,7 @@ class QuietPump(host.Pump):
 @contextlib.contextmanager
 def fleet(root, monkeypatch, accounts, size):
     """A host with `size` Bots for each account, whose workers stay quiet."""
+    monkeypatch.setattr(control, 'MAX_BOTS', size)  # these tests need more Bots than an account may have
     for name in ('BOT_MODEL_API_KEY', 'BOT_MODEL_BASE_URL', 'BOT_MODEL', 'BOT_DEERFLOW_ROOT'):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(host.model_proxy, '_shared', None)
@@ -856,6 +858,16 @@ def test_a_worker_without_a_thread_is_tried_again_and_stops_nobody(panel, monkey
 def test_only_a_refusal_frees_the_client_id_of_a_creation(panel, monkeypatch, error, status):
     monkeypatch.setattr(panel.service.store, 'create', Mock(side_effect=error))
     assert panel.alice.post('/create', json=BODY).status_code == status
+
+
+def test_parallel_creations_stop_at_the_limit_of_the_account(panel, monkeypatch):
+    monkeypatch.setattr(control, 'MAX_BOTS', 4)  # Alice has two Bots already
+    bodies = [{**BODY, 'id': CLIENT.replace('3', str(digit), 1)} for digit in range(6)]
+    with ThreadPoolExecutor(6) as pool:
+        answers = list(pool.map(lambda body: panel.alice.post('/create', json=body), bodies))
+    assert sorted(answer.status_code for answer in answers) == [200, 200, 422, 422, 422, 422]
+    assert len(panel.alice.post('/bots', json={}).json()) == 4
+    assert panel.bob.post('/create', json=BODY).status_code == 200
 
 
 def test_a_host_that_stops_says_that_it_did_nothing(panel):
