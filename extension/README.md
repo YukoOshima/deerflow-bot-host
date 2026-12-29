@@ -109,7 +109,7 @@ Confirmed in DeerFlow `0995c4653`:
 Work that the complete Bots page would add inside the extension, not tested here:
 
 - **Create and edit form.** The desk takes up to 32 KiB for these two operations, because of the picture. The route's 8 KiB limit must become a limit per operation.
-- **Items.** The desk answers 412 for a stale selection and 504 for an unknown outcome. The route turns both into 503 today, so the page could not tell them apart.
+- **Items.** The desk answers 412 for a stale selection and 504 for an unknown outcome. The route does not offer these operations yet, and it would turn both answers into 503, so the page could not tell them apart.
 - **Language change.** The host mounts the surface again when the language changes (`frontend/src/components/workspace/plugin-surfaces.tsx`, the effect of `Surface`). The open Bot and an unsent text are lost.
 - **Keyboard focus.** The list is drawn again when a Bot changes, and a focused Bot loses the focus. An unchanged list keeps it.
 

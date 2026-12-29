@@ -93,7 +93,7 @@ export function mount(root, context) {
   root.append(node('style', {textContent: STYLE}), notice, status, view);
   let chat = null;
   let bots = null;
-  let drawn;
+  let drawn = null;
   let forgotten = 0;
   let listTimer;
 
@@ -129,6 +129,7 @@ export function mount(root, context) {
     closeChat();
     forgotten += 1;
     bots = null;
+    drawn = null;
     view.replaceChildren();
     show(status, '');
   };
@@ -191,7 +192,6 @@ export function mount(root, context) {
     const button = node('button', {type: 'submit'}, text.send);
     const form = node('form', {}, box, button);
     let timer;
-    let retry;
     let asked = 0;
     let unsent = null;
     show(status, '');
@@ -206,6 +206,8 @@ export function mount(root, context) {
     /** Join the Run of one turn. A lost connection joins the same Run again; it never sends the message. */
     async function follow(turn, runId) {
       let failures = 0;
+      let retry;
+      signal.addEventListener('abort', () => clearTimeout(retry), {once: true});
       while (!signal.aborted && turn.run === runId) {
         const joined = Date.now();
         let reply = '';
@@ -302,10 +304,7 @@ export function mount(root, context) {
         form.requestSubmit();
       }
     };
-    signal.addEventListener('abort', () => {
-      clearTimeout(timer);
-      clearTimeout(retry);
-    }, {once: true});
+    signal.addEventListener('abort', () => clearTimeout(timer), {once: true});
     void pollHistory();
   }
 
