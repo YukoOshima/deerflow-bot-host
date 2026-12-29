@@ -257,3 +257,19 @@ test('a blocked Bot is not joined, and is joined again when it runs', async () =
   await page.reply('history', [OPEN]);
   assert.equal(page.calls('stream'), 1);
 });
+
+test('a retry that the Host could not take is offered again with the same token, and a proxy that fails is not', async () => {
+  const stopped = {...ALDER, phase: 'blocked', editable_blocked: true, retry_token: 't1'};
+  await page.openBot(ALDER);
+  await page.poll([stopped, BIRCH]);
+  await page.press('Retry queue');
+  await page.press('Confirm retry');
+  await page.reply('retry', {code: 'unavailable'}, 503);
+  assert.match(page.text(), /Bot Host is not available\./);
+  await page.press('Retry queue');
+  assert.equal(page.calls('retry'), 1, 'the warning comes again first');
+  await page.press('Confirm retry');
+  assert.equal((await page.reply('retry', undefined, 503)).body.retry_token, 't1');
+  assert.match(page.text(), /Could not confirm the retry/);
+  assert.equal(page.hasButton('Retry queue'), false);
+});

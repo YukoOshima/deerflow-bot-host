@@ -233,3 +233,33 @@ test('a Bot that another page deletes closes its settings', async () => {
   assert.match(page.text(), /no longer available/);
   assert.equal(page.hasButton('Save changes'), false);
 });
+
+test('a save or a deletion that the Host could not take says so, keeps the draft and can be repeated', async () => {
+  await page.openSettings();
+  page.field('Instructions').enter('my draft');
+  await save();
+  const first = await page.reply('update', {code: 'unavailable'}, 503);
+  assert.match(page.text(), /Bot Host is not available\./);
+  assert.doesNotMatch(page.text(), /Could not confirm changes/);
+  await save();
+  const second = await page.reply('update', undefined, 503);
+  assert.deepEqual(second.body, first.body);
+  assert.match(page.text(), /Could not confirm changes/, 'a proxy knows nothing about the change');
+  await page.press('Delete Bot');
+  await page.press('Permanently delete');
+  await page.reply('delete', {code: 'unavailable'}, 503);
+  assert.match(page.text(), /Bot Host is not available\./);
+  assert.doesNotMatch(page.text(), /Deletion not confirmed/);
+  await page.press('Permanently delete');
+  assert.equal(page.calls('delete'), 2);
+  assert.equal(page.field('Instructions').value, 'my draft');
+});
+
+test('a save whose answer was lost shows the stored version as a change, so the old draft cannot overwrite it', async () => {
+  await page.openSettings();
+  await save();
+  await page.reply('update', {code: 'no_answer'}, 504);
+  await page.reply('bots', [{...ALDER, config_version: 'v2'}, BIRCH]);
+  assert.match(page.text(), /changed after you opened them/);
+  assert.equal(await save(), false);
+});

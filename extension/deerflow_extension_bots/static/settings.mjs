@@ -1,5 +1,5 @@
 /** The settings of one Bot, and its deletion. */
-import {optionsOf, Refused, registeredOf} from './api.mjs';
+import {didNothing, optionsOf, Refused, registeredOf} from './api.mjs';
 import {avatarPicker} from './avatar.mjs';
 import {catalogPicker, choices, modelPicker, SKILLS, unavailable} from './catalog.mjs';
 import {button, focused, focusOn, icon, node, show} from './dom.mjs';
@@ -31,7 +31,7 @@ function removal({text, session, signal, ask, lost, go, refresh}, bot) {
       } catch (error) {
         if (signal.aborted || lost(error)) return;
         removing = cancel.disabled = sure.disabled = false;
-        show(problem, text.deleteFailed);
+        show(problem, didNothing(error) ? text.offline : text.deleteFailed);
         focusOn(cancel);
       }
       void refresh();
@@ -52,7 +52,7 @@ function profile(app, bot, latest, options) {
   let saving = false;
   let reloading = false;
   let rejected = false;
-  let failed = false;
+  let failed = '';
   let warned = false;
   let pickers = [];
   const read = () => policy;
@@ -131,7 +131,7 @@ function profile(app, bot, latest, options) {
     tooMany.hidden = !many;
     show(blocked, isBlocked ? now.editable_blocked ? text.blockedEditable : text.blocked : '');
     awake.hidden = isBlocked || !locked;
-    show(problem, failed && !rejected ? text.saveFailed : !bot.config_version && !changed ? text.versionMissing : '');
+    show(problem, failed && !rejected ? failed : !bot.config_version && !changed ? text.versionMissing : '');
     conflict.hidden = !changed;
     reload.disabled = reloading;
     fields.disabled = saving;
@@ -144,7 +144,7 @@ function profile(app, bot, latest, options) {
     const held = !!focused(save);
     const wanted = {display_name: name.value.trim(), instructions: instructions.value.trim(), policy};
     saving = true;
-    failed = false;
+    failed = '';
     update();
     try {
       await ask('update', {bot: bot.bot, route: bot.route, config_version: bot.config_version, ...wanted}, signal, registeredOf);
@@ -154,7 +154,7 @@ function profile(app, bot, latest, options) {
     } catch (error) {
       if (signal.aborted || lost(error)) return;
       rejected = error instanceof Refused && error.kind === 'stale';
-      failed = !rejected;
+      failed = didNothing(error) ? text.offline : text.saveFailed;
     }
     saving = false;
     update();
