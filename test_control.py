@@ -907,7 +907,8 @@ def test_policy_validation_and_legacy_profile_migration(tmp_path):
         jpeg = b'\xff\xd8' + bytes(12284) + b'\xff\xd9'
         avatar = prefix + base64.b64encode(jpeg).decode()
         policy = {'avatar': avatar, 'model': 'default', 'skills': ['summarize'], 'tools': ['read_file']}
-        for invalid in ({'avatar': 'https://example.com'}, {'avatar': 'data:image/svg+xml;base64,/9j/2Q=='},
+        for invalid in ({'avatar': 'circle:black'}, {'avatar': 'star:blue'}, {'avatar': 'circle:blue\n'}, {'avatar': 'circle:blue:x'}, {'avatar': ['circle:blue']},
+                        {'avatar': 'https://example.com'}, {'avatar': 'data:image/svg+xml;base64,/9j/2Q=='},
                         {'avatar': prefix + '/9j!//9k='}, {'avatar': prefix + 'YWJj'},
                         {'avatar': prefix + base64.b64encode(jpeg[:-2] + b'x\xff\xd9').decode()},
                         {'model': 'other'}, {'skills': ['plan', 'plan']}, {'skills': ['other']},
@@ -917,6 +918,9 @@ def test_policy_validation_and_legacy_profile_migration(tmp_path):
             with pytest.raises(ValueError):
                 store.update('heron', 'room', 'New', 'New note', {**policy, **invalid})
             assert store.catalog()[0] == old
+        for figure in ('circle:blue', 'pill:gray'):
+            store.update('heron', 'room', 'New', 'New note', {**policy, 'avatar': figure})
+            assert store.catalog()[0]['policy']['avatar'] == figure
         store.update('heron', 'room', 'New', 'New note', policy)
         assert store.catalog()[0]['policy'] == policy
         store.update('heron', 'room', 'New', 'New note', {**policy, 'tools': []})

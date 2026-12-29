@@ -55,8 +55,12 @@ def add_volume_identity(db):
 def valid_avatar(avatar):
     if avatar in ('bot', 'fox', 'cat', 'panda', 'owl', 'rocket', 'star', 'leaf'):
         return True
+    if not isinstance(avatar, str):
+        return False
+    if re.fullmatch('(circle|square|hexagon|drop|cloud|pill):(red|orange|yellow|green|teal|blue|purple|pink|gray)', avatar):
+        return True
     prefix = 'data:image/jpeg;base64,'
-    if not isinstance(avatar, str) or not avatar.startswith(prefix):
+    if not avatar.startswith(prefix):
         return False
     encoded = avatar[len(prefix):]
     if len(encoded) > 16 * 1024:
