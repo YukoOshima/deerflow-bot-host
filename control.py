@@ -29,7 +29,7 @@ OWNER = 'owner'
 EXTERNAL_THREAD = re.compile('ext-[0-9a-f]{32}')
 EXTERNAL_FAILURE = 'Sorry, I could not answer this message.'
 # Every start of an earlier release prepares an INSERT into `personas` before it changes anything. It lacks this SQL function,
-# so it ends there, and the function name is its error message. Checkouts from before 5d2ed5e do not and are not stopped.
+# so it ends there, and the function name is its error message. Checkouts from before 6106765 do not and are not stopped.
 # A later format that this Host must not open needs a new name.
 NEWER_HOST = 'ledger_needs_a_newer_bot_host'
 # Every route that reaches a live Bot, with its audience: `owner`, or the thread of one external conversation.
