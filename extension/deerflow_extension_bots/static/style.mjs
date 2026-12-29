@@ -50,6 +50,8 @@ export const STYLE = `
   span.avatar { display: grid; place-items: center; line-height: 1; }
 
   .bots { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 12px; margin-top: 24px; }
+  .bots + .owner { margin-top: 16px; }
+  .between > button { flex: none; }
   .bot, .suggestion { width: 100%; justify-content: flex-start; gap: 12px; padding: 16px; border-radius: 14px; text-align: left; font-weight: 400; }
   .bot { background: var(--card, transparent); }
   .suggestion { padding: 12px; }
@@ -75,6 +77,7 @@ export const STYLE = `
   .shapes .own { background: var(--accent, #8882); }
 
   .create { display: grid; gap: 40px; width: 100%; max-width: 672px; margin: 0 auto; }
+  .create > .stack { gap: 20px; }
   .create .form { display: grid; gap: 20px; width: 100%; max-width: 384px; margin: 0 auto; justify-items: center; text-align: center; }
   .create .form > input { min-height: 44px; font-size: 16px; text-align: center; }
   .create textarea { min-height: 96px; max-height: 192px; }
@@ -105,7 +108,7 @@ export const STYLE = `
   .chat { display: flex; flex-direction: column; width: 100%; max-width: 768px; margin: 0 auto; }
   /* The host gives the page no height: 56 px for its bar, 88 px for its title and 32 px below. */
   @media (min-height: 480px) { .chat { min-height: calc(100dvh - 176px); } }
-  .chat .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: -12px; padding-bottom: 12px; border-bottom: 1px solid var(--border, #8885); }
+  .chat .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border, #8885); }
   .chat h2 { flex: 1; min-width: 0; font-size: 18px; overflow-wrap: anywhere; }
   .chat [aria-expanded=true] { background: var(--accent, #8882); }
   .panel { flex-basis: 100%; max-height: 45dvh; overflow-y: auto; padding: 12px; border: 1px solid var(--border, #8885); border-radius: 14px; }

@@ -76,6 +76,7 @@ test('closing asks first, and the question belongs to the revision that was show
   await inRow('Item a', 'Mark done…');
   assert.match(row('Item a').seen, /cannot be opened again/);
   assert.equal(page.calls('item'), 0);
+  assert.ok(row('Item a').scrolled, 'the question is not left below the edge of the panel');
   await inRow('Item a', 'Keep open');
   await inRow('Item a', 'Mark done…');
   await page.press('Reload Items');
