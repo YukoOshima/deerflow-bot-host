@@ -199,7 +199,7 @@ def build_router(desk_url):
         try:
             body = await read_body(request, operation)
         except TimeoutError:
-            return refusal(503, 'unavailable')
+            return unanswered(operation, sent=False)
         if body is None:
             return refusal(400, 'invalid')
         return await forward(desk, principal.user_id, operation, body, headers)
