@@ -233,3 +233,82 @@ test('a blocked Bot cannot be asked', async () => {
   await settle();
   assert.equal(page.calls('item'), 0);
 });
+
+const reopen = async (bots = [ALDER, BIRCH]) => {
+  await page.press('All Bots');
+  await page.poll(bots);
+  page.bots()[0].press();
+  await page.reply('history', []);
+};
+for (const [name, before] of [['has no answer yet', async () => undefined], ['has no sure result', () => page.reply('item', undefined, 500)]]) {
+  test(`a change that ${name} is offered again with its key after the chat was left`, async () => {
+    await load();
+    page.field('New Item').enter('Write');
+    await page.press('Create Item');
+    const {body} = page.sent.findLast(({operation}) => operation === 'item');
+    await before();
+    await reopen();
+    assert.match(page.text(), /Create Item: Write/);
+    assert.match(page.text(), /may already be saved/);
+    assert.equal(page.calls('item'), 1, 'only a click sends it again');
+    assert.equal(page.calls('items'), 1);
+    await page.press('Retry this change');
+    assert.deepEqual((await page.reply('item', {item: item('n', 'planned', {title: 'Write'})})).body, body);
+    await page.reply('items', {items: [item('n', 'planned', {title: 'Write'})]});
+    assert.ok(row('Write'));
+    await reopen();
+    assert.doesNotMatch(page.text(), /may already be saved/);
+  });
+}
+
+test('a change that was left names its Item, and can be given up', async () => {
+  await load(item('a'));
+  await inRow('Item a', 'Start or resume');
+  await reopen();
+  assert.match(page.text(), /Item a → /);
+  await page.press('Stop retrying');
+  assert.equal(page.focused(), page.button(LOAD));
+  await reopen();
+  assert.doesNotMatch(page.text(), /may already be saved/);
+});
+
+test('a change that was left is not sent to another version of the Bot', async () => {
+  await load();
+  page.field('New Item').enter('Write');
+  await page.press('Create Item');
+  await reopen([{...ALDER, config_version: 'v2'}, BIRCH]);
+  assert.equal(page.hasButton('Retry this change'), false);
+  assert.match(page.text(), /not confirmed may already be saved/);
+  await reopen([{...ALDER, config_version: 'v2'}, BIRCH]);
+  assert.doesNotMatch(page.text(), /may already be saved/);
+});
+
+test('the button of the Items tells whether they are open', async () => {
+  assert.equal(page.button('Items').ariaExpanded, 'false');
+  await page.press('Items');
+  assert.equal(page.button('Items').ariaExpanded, 'true');
+});
+
+test('an older answer to a repeated change does not replace a newer Item', async () => {
+  await load(item('a'));
+  await inRow('Item a', 'Start or resume');
+  await page.reply('item', undefined, 500);
+  await page.press('Reload Items');
+  await page.reply('items', {items: [item('a', 'done', {revision: 3})]});
+  await page.press('Retry this change');
+  await page.reply('item', {item: item('a', 'in_progress', {revision: 2})});
+  assert.equal(row('Item a').all(element => element.className === 'badge')[0].textContent, 'Done');
+});
+
+test('a change is not offered again if the authorization of the Bot ended after the chat was left', async () => {
+  await load();
+  page.field('New Item').enter('Write');
+  await page.press('Create Item');
+  await page.press('All Bots');
+  await page.poll([{...ALDER, held: true}, BIRCH]);
+  await page.poll([ALDER, BIRCH]);
+  page.bots()[0].press();
+  await page.reply('history', []);
+  assert.equal(page.hasButton('Retry this change'), false);
+  assert.match(page.text(), /not confirmed may already be saved/);
+});

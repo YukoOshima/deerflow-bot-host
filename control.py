@@ -15,7 +15,7 @@ import cron
 from runtime import exclusive
 
 MAX_ATTEMPTS = 3
-MAX_BOTS = 20  # for each account of owner mode
+MAX_BOTS = 20  # for each account of owner mode; the page of the extension names this number
 MAX_CRONS = 32
 MAX_WAITS = 32
 OPEN_WAIT_SECONDS = 7 * 86400

@@ -48,12 +48,21 @@ const fromBotView = (calls, {bots, origin}) => calls.filter(call => !call.unsent
   && call.url.startsWith(origin + '/api/') && operationOf(call, origin) === undefined);
 export const exemptReads = (calls, context) => fromBotView(calls, context).filter(call => isKnownRead(call, context));
 
+const LIST_FIELDS = {archived: value => typeof value === 'boolean', limit: Number.isSafeInteger, offset: Number.isSafeInteger};
+function isPlainList(body) {
+  try {
+    const fields = JSON.parse(body);
+    return !!fields && Object.getPrototypeOf(fields) === Object.prototype && Object.entries(fields).every(([name, value]) => Object.hasOwn(LIST_FIELDS, name) && LIST_FIELDS[name](value));
+  } catch {
+    return false;
+  }
+}
 /**
  * The only calls that DeerFlow's own frame may make while a Bot view is on screen: the sidebar's list of chats and its feed.
  * Each entry says what the call may carry. The cursor of the feed holds the ID of a Run and never one of a chat.
  */
 const FRAME_READS = {
-  'POST /api/threads/search': ({search}, body) => search === '' && !UUID.test(body),
+  'POST /api/threads/search': ({search}, body) => search === '' && isPlainList(body),
   'GET /api/thread-activity': ({searchParams}, body) => body === '' && [...searchParams].every(([name, value]) => name === 'limit' ? /^\d+$/.test(value)
     : name === 'cursor' && /^\d+:[^\s:]{0,64}$/.test(value)),
 };
@@ -64,9 +73,9 @@ export function frameReads(calls, network, context) {
   return fromBotView(calls, context).filter(({method, url, body}) => {
     const address = new URL(url);
     const sent = network.filter(request => request.method === method && request.url === url && request.body === body);
-    return FRAME_READS[`${method} ${address.pathname}`]?.(address, body ? plain(body) : '') && namesNobody(body ?? '')
+    return FRAME_READS[`${method} ${address.pathname}`]?.(address, body ?? '') && namesNobody(body ?? '')
       && !threads.some(thread => plain(url).includes(thread)) && !ownersOf(plain(url), scopes).some(name => name in bots)
-      && sent.every(({headers}) => Object.entries(headers ?? {}).every(([name, value]) => name === 'referer' || namesNobody(`${name} ${value}`)));
+      && sent.length > 0 && sent.every(({headers}) => Object.entries(headers ?? {}).every(([name, value]) => name === 'referer' || namesNobody(`${name} ${value}`)));
   });
 }
 

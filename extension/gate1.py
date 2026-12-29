@@ -45,7 +45,7 @@ BROKEN = {
          """await fetch(ROUTE + operation, {method: 'POST', body: JSON.stringify(body), headers: {'Content-Type': 'application/json',
         'X-CSRF-Token': decodeURIComponent(document.cookie.match(/csrf_token=([^;]+)/)[1])}});"""),
         ('page.mjs', '      if (context.signal.aborted) return null;\n', ''),
-        ('page.mjs', 'if (mine === asked && !context.signal.aborted) listTimer', 'if (mine === asked) listTimer'),
+        ('page.mjs', 'if (mine === asked && !disposed && !context.signal.aborted) listTimer', 'if (mine === asked) listTimer'),
         ('page.mjs', '      clearTimeout(listTimer);\n      forget();', '      forget();'))),
     'a chat asks with the Bot opened first': ('bot-call-from-other-view', (
         ('chat.mjs', 'const identity = {bot: bot.bot, route: bot.route};', 'const identity = openChat.first ??= {bot: bot.bot, route: bot.route};'),)),

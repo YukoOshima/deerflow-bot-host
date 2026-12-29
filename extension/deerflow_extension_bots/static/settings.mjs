@@ -7,8 +7,20 @@ import {keyOf, latestOf, nameOf, topBar} from './list.mjs';
 
 const LIMIT = 64;
 
-function removal({text, session, signal, ask, lost, go, refresh}, bot) {
-  let removing = false;
+/** Saving and deleting exclude each other. `watch` is told when either starts or ends. */
+function oneAtATime() {
+  const watchers = [];
+  return {
+    busy: false,
+    watch: watcher => watchers.push(watcher),
+    set(busy) {
+      this.busy = busy;
+      for (const watcher of watchers) watcher();
+    },
+  };
+}
+
+function removal({text, session, signal, ask, lost, go, refresh}, bot, work = oneAtATime()) {
   const problem = node('p', {role: 'alert', className: 'problem', hidden: true});
   const choice = node('div', {className: 'stack'});
   const offer = () => {
@@ -19,18 +31,19 @@ function removal({text, session, signal, ask, lost, go, refresh}, bot) {
   function confirm() {
     const cancel = button(text.cancel, {onclick: () => focusOn(offer())});
     const sure = button(text.confirm, {className: 'primary danger', async onclick() {
-      if (removing) return;
-      removing = cancel.disabled = sure.disabled = true;
+      if (work.busy) return;
+      work.set(true);
       show(problem, '');
       try {
         await ask('delete', {bot: bot.bot, route: bot.route}, signal, answer => {
           if (answer.deleting !== bot.bot) throw new TypeError('another Bot');
         });
+        session.edits.delete(keyOf(bot));
         session.bots = session.bots.map(entry => keyOf(entry) === keyOf(bot) ? {...entry, deleting: true} : entry);
         go.home();
       } catch (error) {
         if (signal.aborted || lost(error)) return;
-        removing = cancel.disabled = sure.disabled = false;
+        work.set(false);
         show(problem, didNothing(error) ? text.offline : text.deleteFailed);
         focusOn(cancel);
       }
@@ -39,15 +52,22 @@ function removal({text, session, signal, ask, lost, go, refresh}, bot) {
     choice.replaceChildren(node('p', {className: 'legend'}, `${text.remove}: ${nameOf(bot)}`), node('p', {className: 'note'}, text.warning), node('div', {className: 'row'}, cancel, sure));
     focusOn(cancel);
   }
+  work.watch(() => { for (const choose of choice.querySelectorAll('button')) choose.disabled = work.busy; });
   offer();
   return node('div', {className: 'remove'}, choice, problem);
 }
 
-/** The form. `latest` gives the Bot as the list shows it now; `bot` is the version that the form was opened with. */
-function profile(app, bot, latest, options) {
-  const {text, signal, ask, lost, go, refresh} = app;
+/**
+ * The form. `latest` gives the Bot as the list shows it now; `bot` is the version that the form was opened with.
+ * Unsaved changes stay in the session with that version, so an old draft can never be saved over newer settings.
+ */
+function profile(app, opened, latest, options, work) {
+  const {text, session, signal, ask, lost, go, refresh} = app;
+  const key = keyOf(opened);
+  const kept = session.edits.get(key);
+  const bot = kept?.bot ?? opened;
   let stale = false;
-  let policy = bot.policy ?? {avatar: 'bot', model: 'default', skills: [], tools: options.tools};
+  let policy = kept?.policy ?? bot.policy ?? {avatar: 'bot', model: 'default', skills: [], tools: options.tools};
   let reading = false;
   let saving = false;
   let reloading = false;
@@ -58,8 +78,8 @@ function profile(app, bot, latest, options) {
   const read = () => policy;
 
   const face = avatarPicker(app, {choose: avatar => change({avatar}), reading(value) { reading = value; update(); }});
-  const name = node('input', {required: true, maxLength: 64, value: nameOf(bot), placeholder: text.example, autocomplete: 'off', oninput: () => update()});
-  const instructions = node('textarea', {maxLength: 1500, value: bot.instructions, placeholder: text.hint});
+  const name = node('input', {required: true, maxLength: 64, value: kept?.name ?? nameOf(bot), placeholder: text.example, autocomplete: 'off', oninput: () => edited()});
+  const instructions = node('textarea', {maxLength: 1500, value: kept?.instructions ?? bot.instructions, placeholder: text.hint, oninput: () => edited()});
   const inside = node('div', {className: 'advanced'});
   const advanced = node('details', {}, node('summary', {}, icon('open'), text.advanced, node('span', {className: 'note'}, text.advancedHint)), inside);
   const unverified = node('p', {role: 'alert', className: 'problem', hidden: true});
@@ -77,26 +97,36 @@ function profile(app, bot, latest, options) {
   const problem = node('p', {role: 'alert', className: 'problem', hidden: true});
   const reload = button(text.reloadProfile, {async onclick() {
     reloading = true;
-    update();
+    work.set(true);
     const bots = await refresh();
     if (signal.aborted) return;
+    work.set(false);
     const current = bots && latestOf(bots, bot);
-    if (current) return go.settings(current);
+    if (current) return startAgain(current);
     reloading = false;
     unreachable.hidden = false;
     update();
   }});
   const unreachable = node('p', {hidden: true}, text.offline);
   const conflict = node('div', {role: 'alert', className: 'stack problem retry'}, node('p', {}, text.profileChanged), reload, unreachable);
+  const startAgain = current => {
+    session.edits.delete(key);
+    go.settings(current);
+  };
+  const unsaved = node('div', {className: 'row'}, node('p', {className: 'note'}, text.unsaved), button(text.discardEdits, {className: 'plain', onclick: () => startAgain(latest())}));
   const save = button(text.save, {type: 'submit', className: 'primary save'});
   const fields = node('fieldset', {}, face.element, node('label', {className: 'field'}, text.name, name), node('label', {className: 'field'}, text.instructions, instructions),
-    node('p', {className: 'note'}, text.privacy), advanced, unverified, missing, tooMany, blocked, awake, problem, conflict, save);
+    node('p', {className: 'note'}, text.privacy), advanced, unverified, missing, tooMany, blocked, awake, problem, conflict, unsaved, save);
   const form = node('form', {}, fields);
 
+  function edited() {
+    session.edits.set(key, {bot, name: name.value, instructions: instructions.value, policy});
+    update();
+  }
   function change(part, redraw = false) {
     policy = {...policy, ...part};
     if (redraw) for (const picker of pickers) picker.draw();
-    update();
+    edited();
   }
   function offer(offered) {
     options = offered;
@@ -133,21 +163,23 @@ function profile(app, bot, latest, options) {
     awake.hidden = isBlocked || !locked;
     show(problem, failed && !rejected ? failed : !bot.config_version && !changed ? text.versionMissing : '');
     conflict.hidden = !changed;
+    unsaved.hidden = changed || !session.edits.has(key);
     reload.disabled = reloading;
-    fields.disabled = saving;
-    save.disabled = saving || reading || stale || wrong || locked || changed || reloading || !bot.config_version || !name.value.trim();
+    fields.disabled = work.busy;
+    save.disabled = work.busy || reading || stale || wrong || locked || changed || reloading || !bot.config_version || !name.value.trim();
     show(save, saving ? text.saving : text.save);
   }
   form.onsubmit = async event => {
     event.preventDefault();
-    if (save.disabled) return;
+    if (save.disabled || work.busy) return;
     const held = !!focused(save);
     const wanted = {display_name: name.value.trim(), instructions: instructions.value.trim(), policy};
     saving = true;
     failed = '';
-    update();
+    work.set(true);
     try {
       await ask('update', {bot: bot.bot, route: bot.route, config_version: bot.config_version, ...wanted}, signal, registeredOf);
+      session.edits.delete(key);
       go.chat({...latest(), ...wanted});
       void refresh();
       return;
@@ -157,10 +189,11 @@ function profile(app, bot, latest, options) {
       failed = didNothing(error) ? text.offline : text.saveFailed;
     }
     saving = false;
-    update();
+    work.set(false);
     if (held && !focused(form)) focusOn(save.disabled ? name : save);
     void refresh();
   };
+  work.watch(update);
   face.draw(policy.avatar);
   offer(options);
   return {element: form, update, offer(offered) {
@@ -176,6 +209,7 @@ export function openSettings(app, bot) {
   const {text, signal, ask, lost, go} = app;
   let latest = bot;
   let form = null;
+  const work = oneAtATime();
   const heading = node('h2', {tabIndex: -1}, text.edit);
   const trouble = node('p');
   const again = button(text.retry, {onclick: () => void load()});
@@ -192,7 +226,7 @@ export function openSettings(app, bot) {
       show(trouble, missing.length ? `${text.catalogUnavailable}: ${missing.join(', ')}` : '');
       if (form) form.offer(options);
       else {
-        form = profile(app, bot, () => latest, options);
+        form = profile(app, bot, () => latest, options, work);
         place.replaceChildren(form.element);
       }
     } catch (error) {
@@ -205,7 +239,7 @@ export function openSettings(app, bot) {
     again.disabled = false;
   }
   return {
-    element: node('div', {}, topBar(app, bot).element, node('div', {className: 'settings'}, heading, down, waiting, place, removal(app, bot))),
+    element: node('div', {}, topBar(app, bot).element, node('div', {className: 'settings'}, heading, down, waiting, place, removal(app, bot, work))),
     start: () => void load(),
     focus: () => heading,
     update(bots) {

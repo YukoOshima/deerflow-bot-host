@@ -833,6 +833,27 @@ def test_a_stored_creation_is_never_denied_when_its_worker_cannot_start(panel, m
     assert len([row for row in service.store.catalog() if row['bot'].startswith('bot-')]) == 1
 
 
+def test_a_stored_bot_is_listed_before_it_has_a_worker(panel, monkeypatch):
+    def refuse():
+        raise RuntimeError("can't start new thread")
+
+    make = panel.service.worker
+
+    def worker(bot, unit):
+        made = make(bot, unit)
+        made.start = refuse
+        return made
+
+    monkeypatch.setattr(panel.service, 'worker', worker)
+    created = panel.alice.post('/create', json=BODY).json()
+    row, = [row for row in panel.alice.post('/bots', json={}).json() if row['bot'] == created['bot']]
+    assert (row['route'], row['phase'], row['deleting'], row['display_name']) == (created['route'], 'starting', False, 'Reader')
+    assert created['bot'] not in {row['bot'] for row in panel.bob.post('/bots', json={}).json()}
+    panel.service.store.begin_delete(created['bot'])
+    row, = [row for row in panel.alice.post('/bots', json={}).json() if row['bot'] == created['bot']]
+    assert (row['phase'], row['deleting']) == ('deleting', True)
+
+
 def test_a_worker_without_a_thread_is_tried_again_and_stops_nobody(panel, monkeypatch):
     service, make, refused = panel.service, panel.service.worker, []
 

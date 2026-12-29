@@ -87,11 +87,13 @@ export function catalogPicker(text, {title, hint, link, address, find, items, ke
       change({[key]: toggled(chosen(), id, false)}, true);
       focusOn(doubtful.querySelector('button') ?? (search.hidden ? null : search));
     }})));
-    list.replaceChildren(...[...groups].flatMap(([server, entries]) => [...server ? [node('p', {className: 'server'}, server)] : [],
-      ...entries.map(entry => checkbox(entry, chosen(), (id, on) => {
+    list.replaceChildren(...[...groups].flatMap(([server, entries]) => {
+      const boxes = entries.map(entry => checkbox(entry, chosen(), (id, on) => {
         change({[key]: toggled(chosen(), id, on)});
         count();
-      }))]));
+      }));
+      return server ? [node('div', {role: 'group', ariaLabel: server}, node('p', {className: 'server'}, server), ...boxes)] : boxes;
+    }));
     list.hidden = !matches.length;
     show(none, matches.length ? '' : items.length ? text.noResults : down ? text.notAvailable : text.notOffered);
   }

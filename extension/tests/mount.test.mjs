@@ -62,9 +62,10 @@ test('a Bot that is being deleted cannot be opened, and one whose cleanup stoppe
   await page.poll([{...ALDER, deleting: true, phase: 'deleting'}, BIRCH]);
   assert.equal(page.bots()[0].press(), false);
   await page.poll([{...ALDER, deleting: true, phase: 'blocked'}, BIRCH]);
+  assert.match(page.bots()[0].seen, /Deletion incomplete/);
   page.bots()[0].press();
   assert.equal(page.calls('history'), 0);
-  assert.match(page.text(), /Cleanup is incomplete/);
+  assert.match(page.text(), /The deletion did not finish\. Try it again/);
   await page.press('Delete Bot');
   await page.press('Permanently delete');
   assert.deepEqual(page.next('delete').body, {bot: 'alder', route: 'r1'});
@@ -237,3 +238,46 @@ for (const operation of ['create', 'send', 'update', 'delete', 'item', 'items'])
     assert.equal(page.alerts().length, 0);
   });
 }
+
+test('dispose alone ends the page, also while the list is asked for', async () => {
+  page.controller.dispose();
+  await settle();
+  await page.pass(60000);
+  assert.equal(page.calls('bots'), 1);
+});
+
+test('a good list does not hide that the chat cannot be read, and the other way round', async () => {
+  await page.openBot(ALDER);
+  await page.pass(2000);
+  await page.reply('history', {code: 'unavailable'}, 503);
+  await page.poll([ALDER, BIRCH]);
+  assert.match(page.text(), /not available/);
+  await page.pass(2000);
+  await page.reply('history', []);
+  assert.equal(page.alerts().length, 0);
+  await page.poll({code: 'unavailable'}, 503);
+  await page.pass(2000);
+  await page.reply('history', []);
+  assert.match(page.text(), /not available/);
+  await page.poll([ALDER, BIRCH]);
+  assert.equal(page.alerts().length, 0);
+});
+
+test('a chat that could not be read leaves no notice on the next page', async () => {
+  await page.openBot(ALDER);
+  await page.pass(2000);
+  await page.reply('history', {code: 'unavailable'}, 503);
+  await page.press('All Bots');
+  assert.equal(page.alerts().length, 0);
+});
+
+test('a notice about a Bot of an earlier account does not hide the loss of the account, nor stay for the next one', async () => {
+  await page.openBot(ALDER);
+  await page.poll([BIRCH]);
+  assert.match(page.text(), /no longer available/);
+  await page.poll({code: 'no_access'}, 403);
+  assert.match(page.text(), /no access to Bots/);
+  assert.doesNotMatch(page.text(), /no longer available/);
+  await page.poll([BIRCH]);
+  assert.equal(page.alerts().length, 0);
+});

@@ -263,3 +263,86 @@ test('a save whose answer was lost shows the stored version as a change, so the 
   assert.match(page.text(), /changed after you opened them/);
   assert.equal(await save(), false);
 });
+
+const reopen = async (bot = ALDER) => {
+  await page.press('All Bots');
+  await page.poll([bot, BIRCH]);
+  page.bots()[0].press();
+  await page.reply('history', []);
+  await page.press('Bot settings');
+  await page.reply('options', OPTIONS);
+};
+
+test('a draft comes back after the settings were left, and is gone after it was saved or discarded', async () => {
+  await page.openSettings();
+  assert.equal(page.hasButton('Discard changes'), false);
+  page.field('Instructions').enter('my draft');
+  await page.press('Teal');
+  await reopen();
+  assert.equal(page.field('Instructions').value, 'my draft');
+  assert.match(page.text(), /unsaved changes/);
+  await page.press('Discard changes');
+  await page.reply('options', OPTIONS);
+  assert.equal(page.field('Instructions').value, 'private rules');
+  page.field('Instructions').enter('second');
+  await save();
+  await page.reply('update', {bot: 'alder', route: 'r1'});
+  await reopen({...ALDER, instructions: 'second', config_version: 'v2'});
+  assert.equal(page.hasButton('Discard changes'), false);
+  assert.equal(page.field('Instructions').value, 'second');
+  assert.doesNotMatch(page.text(), /changed after you opened them/);
+});
+
+test('a draft of an older version comes back and cannot be saved over the newer settings', async () => {
+  await page.openSettings();
+  page.field('Instructions').enter('my draft');
+  await reopen({...ALDER, instructions: 'their rules', config_version: 'v2'});
+  assert.equal(page.field('Instructions').value, 'my draft');
+  assert.match(page.text(), /changed after you opened them/);
+  assert.equal(await save(), false);
+  assert.equal(page.calls('update'), 0);
+});
+
+test('a draft of an account that is gone does not come back', async () => {
+  await page.openSettings();
+  page.field('Instructions').enter('my draft');
+  await page.poll({code: 'session'}, 403);
+  await page.poll([ALDER, BIRCH]);
+  page.bots()[0].press();
+  await page.reply('history', []);
+  await page.press('Bot settings');
+  await page.reply('options', OPTIONS);
+  assert.equal(page.field('Instructions').value, 'private rules');
+});
+
+test('a Bot is not deleted while its settings are saved, and not saved while it is deleted', async () => {
+  await page.openSettings();
+  await page.press('Delete Bot');
+  const remove = page.button('Permanently delete');
+  await save();
+  assert.equal(remove.press(), false);
+  void remove.onclick();
+  await settle();
+  assert.equal(page.calls('delete'), 0);
+  await page.reply('update', {code: 'unavailable'}, 503);
+  await page.press('Permanently delete');
+  assert.equal(await save(), false);
+  await page.root.all(element => element.tagName === 'FORM' && element.checkVisibility())[0].requestSubmit();
+  assert.equal(page.calls('update'), 1);
+  assert.equal(page.calls('delete'), 1);
+});
+
+test('a save that failed gives the focus back', async () => {
+  await page.openSettings();
+  await save();
+  await page.reply('update', undefined, 500);
+  assert.equal(page.focused(), page.button('Save changes'));
+});
+
+test('the tools of a server are one named group', async () => {
+  await page.openSettings();
+  await page.all('summary')[0].parentNode && Object.assign(page.all('details')[0], {open: true});
+  const [group] = page.root.all(element => element.role === 'group');
+  assert.equal(group.ariaLabel, 'Server');
+  assert.equal(group.all(element => element.tagName === 'INPUT').length, 1);
+});
