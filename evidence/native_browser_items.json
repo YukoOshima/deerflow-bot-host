@@ -9,7 +9,7 @@
     "classic_returns_from_bots_as_from_chats": false
   },
   "frontend_revision": "aa03b842e6a4dd3c3ed2cfd0f6097cebc25d1dec",
-  "host_revision": "d4e1363f7f96f7f5d8a58065c9527b1455b34093",
+  "host_revision": "87fc5e477bd6bae3fdcb6b7959f4309dcf1e18ca",
   "unit_revision": "86e0427604daef8e6b55294729a285aa522bf201",
   "drill": {
     "native_browser.py": "1a7d33104b386a822f5c44001bdac424e03fa8e3c963b898b75225f3cb1ae0ac",

@@ -58,11 +58,11 @@ Each check of absence follows a check that the same data was visible before, or 
 
 ## Finding in this repository
 
-- **Pause reason during an outage (fixed after the run on `42b57ca`).** That build reported "the Gateway does not require authentication" even when the Gateway was offline. The host now reports a failed check for outages and still pauses the Bot. See [Owner mode](OWNER.md) for the possible reasons.
+- **Pause reason during an outage (fixed after the run on `e672dbc`).** That build reported "the Gateway does not require authentication" even when the Gateway was offline. The host now reports a failed check for outages and still pauses the Bot. See [Owner mode](OWNER.md) for the possible reasons.
 
 ## Signed-in browser result
 
-All 39 checks passed with DeerFlow `aa03b842e` and Bot Host `d4e1363`. The [recorded run](evidence/owner_browser.json) found no drift during the build or run. The only uncommitted file in its snapshots was `native_browser.py`, which belongs to the drill. The findings below are from the earlier run with DeerFlow `afb20b462` and Bot Host `f3c0c12`.
+All 39 checks passed with DeerFlow `aa03b842e` and Bot Host `87fc5e4`. The [recorded run](evidence/owner_browser.json) found no drift during the build or run. The only uncommitted file in its snapshots was `native_browser.py`, which belongs to the drill. The findings below are from the earlier run with DeerFlow `afb20b462` and Bot Host `b4c7a25`.
 
 - With the suspended account's session still present, the login page explained the suspension and B signed in without clearing cookies. The earlier HTTP 500 on DeerFlow `e1a2f5d92` came from rendering a client context's provider directly in a server layout. The layout now renders a named client component.
 - Signing out from Settings no longer carried an open dialog into the next account. Both `settings_dialog_reopened` and `page_errors` were empty.
