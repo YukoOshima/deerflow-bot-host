@@ -22,7 +22,7 @@ browser page --> Next.js proxy or nginx --> Gateway, /api/extensions/bots/<opera
 | 403 `session` | The desk did not accept the session. It is not passed on as 401, which would send a signed-in user to `/login`. | Forgets everything and says so |
 | 403 `no_access` | The desk refused | Forgets everything and says so |
 | 409 `conflict`, 400 `invalid` | The desk or the route: unknown Bot, the turn is over, or a message that is not accepted | Asks for the history again. After sending, says that the message was not accepted |
-| 503 `unavailable` | No usable answer of the desk | Keeps the chat, says so, and tries again |
+| 503 `unavailable` | No usable answer of the desk | Keeps the chat and says so. It repeats reads and joins by itself, and never a message: the user sends that again |
 
 ## Run
 
@@ -50,20 +50,20 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 ../.venv/bin/python -m pytest -q tests         
 
 ## Results
 
-macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.json) (17 checks), [browser_next.json](evidence/browser_next.json) and [browser_nginx.json](evidence/browser_nginx.json) (37 checks each). All passed.
+macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.json) (17 checks), [browser_next.json](evidence/browser_next.json) and [browser_nginx.json](evidence/browser_nginx.json) (40 checks each). All passed.
 
 | Question | Next.js proxy | nginx |
 | --- | --- | --- |
-| Six pieces sent every 0.5 s: latest arrival after sending | 8 ms | 2 ms |
-| First byte while the reply is held | 7 ms | 11 ms |
+| Six pieces sent every 0.5 s: latest arrival after sending | 7 ms | 2 ms |
+| First byte while the reply is held | 11 ms | 8 ms |
 | The same stream without `no-transform` | held back 3.0 s, gzip | not held back |
 | A stream with no byte for 35 s | cut after 30.0 s | survives |
 | A stream with a heartbeat every 17.5 s | survives | survives |
 | Desk connections right after each of 20 aborted streams, and at the end | at most 1, then 0 | at most 1, then 0 |
-| `/api/v1/auth/me` idle, median / max | 12 / 34 ms | 6 / 18 ms |
-| beside 10 held streams | 5 / 14 ms | 6 / 11 ms |
-| beside 10 requests to a desk that hangs | 10 / 14 ms | 7 / 11 ms |
-| Control: a route that blocks for 2 s | max 1806 ms | max 1815 ms |
+| `/api/v1/auth/me` idle, median / max | 11 / 16 ms | 4 / 8 ms |
+| beside 10 held streams | 4 / 17 ms | 4 / 6 ms |
+| beside 10 requests to a desk that hangs | 3 / 12 ms | 4 / 7 ms |
+| Control: a route that blocks for 2 s | max 1826 ms | max 1809 ms |
 
 - **Streams can end without an `end` event.** `host.py` leaves its loop once the turn is over, so it can drop the last frame. The page then reads the reply from the history. The evidence shows this as `reached_the_end: false` beside a normal duration.
 - **Heartbeats matter.** The Next.js proxy ends a connection after 30 seconds without a byte. The real unit sends a heartbeat about every 15 seconds, and the desk passes it on. The held streams of the browser drill lasted 38 seconds through both.
@@ -73,12 +73,12 @@ macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.jso
 | --- | --- | --- |
 | Leave the page, come back, reload: messages sent / times the same Run was joined | 1 / 3 | 1 / 3 |
 | A signs out and B signs in, same tab: text of A on the page, in the query cache, in storage, in the JavaScript heap | none | none |
-| Another tab signs in as B: change to clean / refusal to clean | 1.5 s / under 1 ms | 1.5 s / 4 ms |
+| Another tab signs in as B: change to clean / refusal to clean | 0.4 s / 3 ms | 0.5 s / 2 ms |
 | The same while the desk hangs, at the worst moment | 8.8 s | 8.8 s |
 | Another tab signs out: change to clean | 0.1 s | 0.1 s |
-| Desk hangs: time to the notice | 7.3 s | 7.3 s |
+| Desk hangs: time to the notice | 6.3 s | 6.3 s |
 | Open stream of a revoked session (new password): ends after | 30.0 s | 30.0 s |
-| Open stream of a disabled account: ends after it was opened | 23.7 s | 23.0 s |
+| Open stream of a disabled account: ends after it was opened | 14.7 s | 22.3 s |
 
 - **Storage.** Each message has one reply. Each ran once, except the turn that the suspension interrupted on purpose. The Classic Gateway stored no Run.
 - **Every frame.** The table's "none" comes from checks at fixed moments. In addition, the drill records each change of the visible text, once per animation frame and also inside the shadow root. No frame showed A from 250 ms after its sign-out until it signed in again, or in its old tab from 1 second after the first refusal until it was back. That old tab never showed B. It was not hidden and shown again, which would let the host mount the page for B.
@@ -91,7 +91,7 @@ macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.jso
 
 - `resolve_principal` does not check anything again. It reads the user that the middleware stored at the start of the request (`backend/app/gateway/app.py:1296`). With a fake desk that never checks, a stream of a revoked session stayed open for 35 seconds. So the check of the desk is needed.
 - **The desk's check works through the extension route.** The revoked session lost its stream after 30.0 seconds. The Bot's own token was still valid, so this was the desk and not the host. A renewed session kept its stream of the same turn.
-- The disabled account lost its stream 23 to 24 seconds after it was opened, which is before the desk's check at 30 seconds. The host reported the Bot as held afterwards. So `host.py`, which checks the owner on its own schedule, was probably first. The desk's check is therefore proven for the revoked session, not separately for a disabled account.
+- The disabled account lost its stream 15 to 22 seconds after it was opened, which is before the desk's check at 30 seconds. The host reported the Bot as held afterwards. So `host.py`, which checks the owner on its own schedule, was probably first. The desk's check is therefore proven for the revoked session, not separately for a disabled account.
 - **A sign-out does not end a stream that is already open elsewhere.** DeerFlow's sign-out deletes the cookies and does not revoke the session (`backend/app/gateway/routers/auth.py:517`). The desk asks with the old cookie and gets a yes. The stream ran on until its turn ended. The page itself ends its streams at once, so only another client that copied the session is affected. This is not special to an extension.
 
 ## Limits compared with the core draft
@@ -103,7 +103,7 @@ Confirmed in DeerFlow `0995c4653`:
 - **Own components.** The page is in a shadow root (`frontend/src/core/extensions/surfaces.ts:14`). It inherits the CSS variables, so colors fit, but it cannot use DeerFlow's components, Markdown view or translations. This trial shows replies as plain text.
 - **Sidebar.** The entry is in the group "Extensions" below the navigation (`frontend/src/components/workspace/plugin-navigation.tsx:28`), not beside Chats.
 - **No handover of a selected passage.** The only slot is `page` (`contracts.ts:11`). An action in a chat gets the thread and its messages (`contracts.ts:58`), not a selection, and it cannot open the page.
-- **A late notice of an account change.** The host reads the user again when a tab becomes visible, at most once a minute (`frontend/src/core/auth/AuthProvider.tsx:215-243`), and then mounts the page for the new user. Until then the page has to ask. This trial asks every 2 to 3 seconds, and every half second for at most 10 seconds after a message was sent.
+- **A late notice of an account change.** The host reads the user again when a tab becomes visible, at most once a minute (`frontend/src/core/auth/AuthProvider.tsx:215-243`), and then mounts the page for the new user. Until then the page has to ask. This trial asks every 2 to 3 seconds, and every half second for at most 10 seconds after a message was accepted, while its Run has not started.
 - **Shortcuts.** DeerFlow ignores most of its shortcuts while the user types in a text field. It cannot see a field in a shadow root (`frontend/src/hooks/use-global-shortcuts.ts:38-46`), so Ctrl+Shift+N in the middle of a message would open a new chat. The page keeps these keys to itself. Each new field needs the same.
 - **Size of the files.** At most 4 MiB for each file, 16 MiB and 256 files for a package, and only listed file types (`backend/packages/harness/deerflow/extensions/browser_assets.py:15-36`).
 - **Plain HTTP only.** The host refuses WebSocket routes (`backend/packages/harness/deerflow/extensions/gateway.py:283`). Streams are enough here.
