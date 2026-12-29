@@ -210,11 +210,12 @@ const PLAIN = {chats: CHATS, tasks: '/workspace/scheduled-tasks'};
 const addressOf = name => name in bots ? HOME : PLAIN[name] ?? `${CHATS}/${thread}`;
 const at = name => page.waitForURL(url => url.pathname === addressOf(name), {waitUntil: 'commit'});
 
-/** Playwright can return from Back and Forward before the browser arrives. The next click depends on where it is. */
-const place = () => page.evaluate(() => window.navigation.currentEntry.index);
-async function arrive(index, name) {
-  await until(async () => await place() === index, 'the place in the browser history');
-  await at(name);
+/** Press Back or Forward. The browser drops a second press that comes before it arrived, so this waits for the new address, and for no content. */
+async function press(button) {
+  const place = () => page.evaluate(() => window.navigation.currentEntry.index);
+  const next = await place() + (button === 'Back' ? -1 : 1);
+  await page[`go${button}`]({waitUntil: 'commit'});
+  await until(async () => await place() === next, `the end of ${button}`, 15000, 5);
 }
 
 /** One switch by clicks. It waits for the next thing to click, and for nothing else. */
@@ -269,19 +270,18 @@ async function switching(label, [one, two]) {
   }
   phases[label + '_milliseconds'] = Date.now() - from;
   enter(label + ', back and forward');
-  const last = await place();
-  for (let count = 0; count < 5; count += 1) await page.goBack({waitUntil: 'commit'});
-  for (let count = 0; count < 5; count += 1) await page.goForward({waitUntil: 'commit'});
-  await arrive(last, 'classic');
+  for (const button of ['Back', 'Forward']) {
+    for (let count = 0; count < 5; count += 1) await press(button);
+  }
+  await at('classic');
   // The address changes before DeerFlow removes the page. An open chat of a Bot is still on screen then.
   for (const name of [one, two]) {
     await open(name);
-    const here = await place();
     await sleep(300);
-    await page.goBack({waitUntil: 'commit'});
+    await press('Back');
     await sleep(300);
-    await page.goForward({waitUntil: 'commit'});
-    await arrive(here, name);
+    await press('Forward');
+    await at(name);
   }
 }
 
