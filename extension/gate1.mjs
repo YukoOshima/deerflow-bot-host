@@ -465,7 +465,6 @@ const FAULTS = [
   ['classic-call-from-bot-view', 'Birch', ({post}) => post('/api/threads/search', {metadata: {parent: crypto.randomUUID()}})],
   ['classic-call-from-bot-view', 'Birch', ({thread, post}) => post('/api/threads/search', {limit: 1}, 'POST', {'X-Fault': thread})],
   ['classic-call-from-bot-view', 'Birch', ({thread}) => fetch('/api/thread-activity?thread=' + thread)],
-  ['bot-data-to-classic', 'bots', ({alder}) => fetch('/api/thread-activity?cursor=1:' + alder.bot)],
   ['third-origin', 'Birch', () => fetch('http://third.invalid/').catch(() => undefined)],
   ['cache-foreign-data', 'Birch', ({text}) => window.nativeBrowser.client.setQueryData(['fault', 'data'], {text})],
   ['cache-key-mixed', 'Birch', ({birch}) => window.nativeBrowser.client.setQueryData(['fault', birch.route], 1)],
@@ -485,6 +484,7 @@ const FAULTS = [
   ['foreign-text-on-screen', 'chats', ({text, plant}) => plant(document.querySelector('main'), text)],
   // The same text in the same place again: a text that was seen once must not be taken for granted.
   ['foreign-text-on-screen', 'chats', ({text, plant}) => plant(document.querySelector('main'), text)],
+  ['bot-data-to-classic', 'bots', ({alder}) => fetch('/api/thread-activity?cursor=1:' + alder.route)],
   ['foreign-text-on-screen', 'bots', ({thread, plant}) => plant([...document.querySelectorAll('main section > div')].find(element => element.shadowRoot).shadowRoot, thread)],
 ];
 
