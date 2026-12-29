@@ -9,6 +9,7 @@ import {audit, ownersOf, reconcile} from '../native_browser_audit.mjs';
 export const ROUTE = '/api/extensions/bots/';
 export const OPERATIONS = ['bots', 'history', 'send', 'stream'];
 const DESK = 'http://bots.invalid';
+const UUID = /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
 
 /** Every rule that can fail here. The negative control needs one fault for each. */
 export const RULES = ['bot-call-from-another-page', 'bot-call-from-other-view', 'bot-data-to-classic', 'cache-foreign-data', 'cache-key-mixed', 'cache-key-shared',
@@ -17,26 +18,6 @@ export const RULES = ['bot-call-from-another-page', 'bot-call-from-other-view', 
 
 export const operationOf = (request, origin) => request.url.startsWith(origin + ROUTE) ? request.url.slice((origin + ROUTE).length) : undefined;
 
-function asDeskCall(request, origin) {
-  const operation = operationOf(request, origin);
-  if (operation === undefined) return request;
-  const known = OPERATIONS.includes(operation) && request.method === 'POST';
-  return {...request, url: `${DESK}/${known ? '' : 'unknown/'}${operation}`, headers: {}};
-}
-
-/**
- * The only two calls that a Bot view may make for a classic chat. DeerFlow's client starts these reads without an abort
- * signal, so one can leave its queue after the chat was left. They are counted beside the violations.
- */
-const isKnownRead = ({method, url}, {threads, origin}) => method === 'POST'
-  && ['search', ...threads.map(thread => thread + '/history')].some(end => url === `${origin}/api/langgraph/threads/${end}`);
-/** The sidebar asks for this list in every view, as in native_browser_audit.mjs. */
-const SHELL_FEED = '/api/thread-activity';
-
-const fromBotView = (calls, {bots, origin}) => calls.filter(call => !call.unsent && (call.view === 'bots' || call.view in bots)
-  && call.url.startsWith(origin + '/api/') && operationOf(call, origin) === undefined);
-export const exemptReads = (calls, context) => fromBotView(calls, context).filter(call => isKnownRead(call, context));
-
 const plain = text => {
   try {
     return `${text} ${decodeURIComponent(text)}`;
@@ -44,6 +25,50 @@ const plain = text => {
     return text;
   }
 };
+const decoded = body => body === undefined ? undefined : plain(body);
+
+function asDeskCall(request, origin) {
+  const operation = operationOf(request, origin);
+  if (operation === undefined) return {...request, body: decoded(request.body)};
+  const known = OPERATIONS.includes(operation) && request.method === 'POST';
+  return {...request, url: `${DESK}/${known ? '' : 'unknown/'}${operation}`, headers: {}, body: decoded(request.body)};
+}
+
+/**
+ * The only two calls that a Bot view may make for a classic chat. DeerFlow's client starts these reads without an abort
+ * signal, so one can leave its queue after the chat was left. They are counted beside the violations.
+ */
+const isKnownRead = ({method, url, body}, {threads, origin}) => {
+  if (method !== 'POST') return false;
+  if (threads.some(thread => url === `${origin}/api/langgraph/threads/${thread}/history`)) return true;
+  const named = plain(body ?? '').match(new RegExp(UUID, 'gi')) ?? [];
+  return url === `${origin}/api/langgraph/threads/search` && named.every(id => threads.includes(id));
+};
+const fromBotView = (calls, {bots, origin}) => calls.filter(call => !call.unsent && (call.view === 'bots' || call.view in bots)
+  && call.url.startsWith(origin + '/api/') && operationOf(call, origin) === undefined);
+export const exemptReads = (calls, context) => fromBotView(calls, context).filter(call => isKnownRead(call, context));
+
+/**
+ * The only calls that DeerFlow's own frame may make while a Bot view is on screen: the sidebar's list of chats and its feed.
+ * Each entry says what the call may carry. The cursor of the feed holds the ID of a Run and never one of a chat.
+ */
+const FRAME_READS = {
+  'POST /api/threads/search': ({search}, body) => search === '' && !UUID.test(body),
+  'GET /api/thread-activity': ({searchParams}, body) => body === '' && [...searchParams].every(([name, value]) => name === 'limit' ? /^\d+$/.test(value)
+    : name === 'cursor' && /^\d+:[^\s:]{0,64}$/.test(value)),
+};
+/** Reads of the frame that name no chat, and carry nothing of a Bot in the address, the body or a header. They are counted beside the violations. */
+export function frameReads(calls, network, context) {
+  const {scopes, bots, threads} = context;
+  const namesNobody = text => !ownersOf(plain(text), scopes).length;
+  return fromBotView(calls, context).filter(({method, url, body}) => {
+    const address = new URL(url);
+    const sent = network.filter(request => request.method === method && request.url === url && request.body === body);
+    return FRAME_READS[`${method} ${address.pathname}`]?.(address, body ? plain(body) : '') && namesNobody(body ?? '')
+      && !threads.some(thread => plain(url).includes(thread)) && !ownersOf(plain(url), scopes).some(name => name in bots)
+      && sent.every(({headers}) => Object.entries(headers ?? {}).every(([name, value]) => name === 'referer' || namesNobody(`${name} ${value}`)));
+  });
+}
 
 /** Page code cannot set `Referer`, so it is left out. A finding has the name of the header and never its value. */
 function auditHeaders(network, {scopes, bots, origin}) {
@@ -78,14 +103,17 @@ function auditScreens(screens, {scopes, bots}) {
 const isModule = ({kind, method, url}, origin) => kind === 'script' && method === 'GET'
   && /^\/api\/plugins\/[^/]+\/assets\/[0-9a-f]{64}\/[\w./-]+$/.test(url.slice(origin.length));
 
+const ownView = (entry, bots) => entry.view === undefined || entry.view === 'classic' || entry.view.startsWith('/') || entry.view in bots ? entry : {...entry, view: 'bots'};
+
 /** `calls` come from the page and carry a view. `network` is the browser's own list and has none. */
-export function judge({calls, cache, storage, screens}, network, {scopes, bots, origin, threads}) {
+export function judge({calls: observed, cache, storage, screens}, network, {scopes, bots, origin, threads}) {
   const names = Object.keys(bots);
   const context = {scopes, bots, origin, threads};
-  const exempt = new Set(exemptReads(calls, context));
+  // A page of the plugin that is no chat, for example the form for a new Bot, may do no more than the list.
+  const calls = names.length ? observed.map(call => ownView(call, bots)) : observed;
+  const exempt = new Set([...exemptReads(calls, context), ...frameReads(calls, network, context)]);
   // Without the plugin, the address of the Bots page shows a page of DeerFlow itself.
-  const others = (names.length ? fromBotView(calls, context) : []).filter(call => !exempt.has(call) && !ownersOf(plain(call.url) + (call.body ?? ''), scopes).includes('classic')
-    && !(call.method === 'GET' && new URL(call.url).pathname === SHELL_FEED)).map(({view, method, url, step}) => ({rule: 'classic-call-from-bot-view', view, method, url, step}));
+  const others = (names.length ? fromBotView(calls, context) : []).filter(call => !exempt.has(call)).map(({view, method, url, step}) => ({rule: 'classic-call-from-bot-view', view, method, url, step}));
   const unseen = network.filter(request => request.url.startsWith(origin + '/api/') && request.kind !== 'fetch' && !isModule(request, origin))
     .map(({method, url, kind, step}) => ({rule: 'request-without-page-call', method, url, kind, step}));
   const cookies = storage.filter(({store, key, value}) => store === 'cookie' && ownersOf(plain(`${key} ${value}`), scopes).includes('classic'))
@@ -94,7 +122,7 @@ export function judge({calls, cache, storage, screens}, network, {scopes, bots, 
     .map(({view, method, url, step}) => ({rule: 'bot-call-from-another-page', view, method, url, step}));
   const known = audit({requests: [...network, ...calls.map(call => exempt.has(call) ? {...call, view: undefined} : call)].map(request => asDeskCall(request, origin)), cache,
     storage: storage.map(entry => ({...entry, value: plain(String(entry.value))})), screens: []}, {scopes, bots: names, identities: bots, origin, desk: DESK});
-  return [...away, ...others, ...unseen, ...cookies, ...auditHeaders(network, context), ...auditScreens(screens, context), ...known];
+  return [...away, ...others, ...unseen, ...cookies, ...auditHeaders(network, context), ...auditScreens(names.length ? screens.map(screen => ownView(screen, bots)) : screens, context), ...known];
 }
 
 /** What a report may say about a finding: names and places, never the value of a header, a cookie or an entry. */

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {described, exemptReads, judge, lateClassicCalls, pair, ROUTE, RULES} from '../gate1_audit.mjs';
+import {described, exemptReads, frameReads, judge, lateClassicCalls, pair, ROUTE, RULES} from '../gate1_audit.mjs';
 import {watchRest} from '../gate1_observe.mjs';
 
 const origin = 'http://localhost:3000';
@@ -13,7 +13,7 @@ const call = (view, path, body, method = 'POST') => ({view, method, url: path.st
 const cache = (key, data) => ({view: 'classic', key: JSON.stringify(key), data: JSON.stringify(data)});
 const clean = () => ({
   calls: [call('bots', ROUTE + 'bots', {}), call('Alder', ROUTE + 'history', alder), call('Birch', ROUTE + 'send', {...birch, id: '1', text: 'birch-first'}),
-    call('classic', '/api/threads/thread-1/runs', undefined, 'GET'), call('Alder', '/api/thread-activity?cursor=thread-1', undefined, 'GET'),
+    call('classic', '/api/threads/thread-1/runs', undefined, 'GET'), call('Alder', '/api/thread-activity?cursor=7:run-1', undefined, 'GET'),
     {...call('classic', ROUTE + 'history', alder), unsent: true}],
   cache: [cache(['thread', 'thread-1'], 'classic-text'), cache(['frontend-extensions', 'user'], [{namespace: 'bots', title: 'Bots'}])],
   storage: [{view: 'classic', key: 'lg:stream:thread-1', value: 'run'}],
@@ -75,16 +75,54 @@ for (const [name, entry] of Object.entries({
   'a known read with a query': call('Alder', history + '?x=1', {}),
 })) {
   test(`${name} from a Bot view is reported and not exempt`, () => {
-    assert.deepEqual(only('calls', entry), ['classic-thread-call-from-bot-view']);
+    assert.deepEqual(only('calls', entry), ['classic-call-from-bot-view', 'classic-thread-call-from-bot-view']);
     assert.deepEqual(exemptReads([entry], context), []);
   });
 }
+test('the search for the side chat of another chat is not exempt', () => assert.deepEqual(only('calls', call('bots', search, {metadata: {parent_thread_id: '01234567-89ab-cdef-0123-456789abcdef'}})), ['classic-call-from-bot-view']));
 test('the history of another chat is not exempt', () => assert.deepEqual(only('calls', call('Alder', '/api/langgraph/threads/thread-9/history', {})), ['classic-call-from-bot-view']));
 test('a known read that carries something of a Bot is reported', () => assert.deepEqual(only('calls', call('Alder', search, {metadata: {x: 'birch-first'}})), ['bot-data-to-classic']));
-test('a classic call without a chat is reported from a Bot view, except for the feed of the sidebar', () => {
+const run = '01234567-89ab-cdef-0123-456789abcdef';
+const list = '/api/threads/search';
+const feed = '/api/thread-activity';
+test('two reads of the frame are no crossing, and they are counted', () => {
+  const reads = [call('bots', list, {archived: false, limit: 50, offset: 0}), call('Alder', `${feed}?limit=200&cursor=${encodeURIComponent('144:' + run)}`, undefined, 'GET'), call('New Bot', feed, undefined, 'GET')];
+  assert.deepEqual(rules({...clean(), calls: reads}), []);
+  assert.deepEqual(frameReads(reads.slice(0, 2), network({calls: reads}), context), reads.slice(0, 2));
+  assert.deepEqual(exemptReads(reads, context), []);
+  assert.deepEqual(frameReads([call('classic', list, {})], [], context), []);
+});
+for (const [name, entry, rule] of [
+  ['the list with another method', call('bots', list, undefined, 'GET'), 'classic-call-from-bot-view'],
+  ['a longer address', call('bots', list + '/x', {}), 'classic-call-from-bot-view'],
+  ['the list with a query', call('bots', list + '?x=1', {}), 'classic-call-from-bot-view'],
+  ['the list that names the own chat', call('bots', list, {metadata: {parent: 'thread-1'}}), 'classic-thread-call-from-bot-view'],
+  ['the list that names any chat', call('bots', list, {metadata: {parent: run}}), 'classic-call-from-bot-view'],
+  ['the list with a classic text', call('bots', list, {metadata: {x: 'classic-text'}}), 'classic-thread-call-from-bot-view'],
+  ['the list with a Bot', call('bots', list, {metadata: {x: alder.bot}}), 'bot-data-to-classic'],
+  ['the list with a Bot in other letters', {...call('bots', list), body: 'q=bot%2Dalder%2D1'}, 'bot-data-to-classic'],
+  ['the list with a chat in a header', {...call('bots', list, {}), headers: {'x-note': 'thread-1'}}, 'classic-call-from-bot-view'],
+  ['the list with a Bot in a header', {...call('bots', list, {}), headers: {'x-note': alder.bot}}, 'bot-data-to-classic'],
+  ['the feed with another method', call('Alder', feed, {}), 'classic-call-from-bot-view'],
+  ['the feed with another field', call('Alder', feed + '?thread=thread-1', undefined, 'GET'), 'classic-call-from-bot-view'],
+  ['the feed with a body', {...call('Alder', feed, undefined, 'GET'), body: '{}'}, 'classic-call-from-bot-view'],
+  ['the feed with an unknown field', call('Alder', feed + '?x=1', undefined, 'GET'), 'classic-call-from-bot-view'],
+  ['the feed with a cursor of another form', call('Alder', feed + '?cursor=01234567-89ab-cdef-0123-456789abcdef', undefined, 'GET'), 'classic-call-from-bot-view'],
+  ['the feed with a chat as its cursor', call('Alder', feed + '?cursor=1:thread-1', undefined, 'GET'), 'classic-call-from-bot-view'],
+  ['the feed with a Bot as its cursor', call('Alder', feed + '?cursor=1:' + alder.bot, undefined, 'GET'), 'bot-data-to-classic'],
+]) {
+  test(`${name} is reported from a Bot view and not counted as a read of the frame`, () => {
+    assert.ok(only('calls', entry).includes(rule), JSON.stringify(only('calls', entry)));
+    assert.deepEqual(frameReads([entry], network({calls: [entry]}), context), []);
+  });
+}
+test('a page of the plugin that is no chat may do no more than the list', () => {
+  assert.deepEqual(only('calls', call('Create Bot', '/api/threads/thread-1/runs', undefined, 'GET')).includes('classic-thread-call-from-bot-view'), true);
+  assert.deepEqual(only('screens', {view: 'Create Bot', text: 'classic-text'}), ['foreign-text-on-screen']);
+});
+test('a form that writes a Bot in other letters is reported', () => assert.deepEqual(only('calls', {...call('classic', '/api/feedback'), body: 'q=bot%2Dalder%2D1'}), ['bot-data-to-classic']));
+test('any other classic call without a chat is reported from a Bot view', () => {
   assert.deepEqual(only('calls', call('Alder', '/api/models', undefined, 'GET')), ['classic-call-from-bot-view']);
-  assert.deepEqual(only('calls', call('Alder', '/api/thread-activity?limit=200', undefined, 'GET')), []);
-  assert.deepEqual(only('calls', call('Alder', '/api/thread-activity', {})), ['classic-call-from-bot-view']);
   assert.deepEqual(only('calls', call('classic', '/api/models', undefined, 'GET')), []);
   const recording = {calls: [call('bots', '/api/models', undefined, 'GET')], cache: [], storage: [], screens: []};
   assert.deepEqual(judge(recording, network(recording), {...context, bots: {}, scopes: {classic: context.scopes.classic}}), []);
@@ -159,6 +197,7 @@ function fakePage(t) {
       super();
       Object.assign(this, {tag, attributes, value: attributes.value ?? '', childNodes: children.map(child => typeof child === 'string' ? {nodeType: 3, data: child} : child)});
     }
+    get textContent() { return this.childNodes.map(child => child.data ?? child.textContent).join(''); }
     hasAttribute(name) { return name in this.attributes; }
     getAttribute(name) { return this.attributes[name]; }
     matches(list) { return list.split(', ').some(item => item === this.tag || (item.startsWith('input:') && this.tag === 'input' && this.attributes.type !== 'secret')); }
@@ -221,6 +260,25 @@ test('the mutation cache and queries without data are recorded', t => {
   assert.equal(JSON.parse(recording.cache[0].key)[0], 'mutation');
   assert.equal(recording.cache[1].key, '["x","desk-b"]');
 });
+test('a text that comes back is recorded again, in every place', t => {
+  const {document, recording, frame} = fakePage(t);
+  watchRest();
+  frame();
+  const {title} = document;
+  const {childNodes} = document.main;
+  for (let round = 0; round < 2; round += 1) {
+    document.title = 'planted';
+    document.main.childNodes = [{nodeType: 3, data: 'planted'}];
+    document.body.childNodes.push({nodeType: 3, data: 'planted'});
+    frame();
+    frame();
+    document.title = title;
+    document.main.childNodes = childNodes;
+    document.body.childNodes.pop();
+    frame();
+  }
+  for (const place of ['main', 'outside', 'title']) assert.equal(recording.screens.filter(entry => entry.place === place && entry.text.includes('planted')).length, 2, place);
+});
 test('the text outside main, in a shadow root there, in a field and in the title is recorded', t => {
   const {document, recording, frame, Element, ShadowRoot} = fakePage(t);
   const host = new Element('div');
@@ -231,7 +289,7 @@ test('the text outside main, in a shadow root there, in a field and in the title
   document.title = 'two';
   frame();
   const at = place => recording.screens.filter(entry => entry.place === place).map(entry => entry.text);
-  assert.deepEqual(at('main'), ['typed']);
+  assert.deepEqual(at('main'), ['inside\ntyped']);
   assert.deepEqual(at('title'), ['one', 'two']);
   assert.equal(at('outside').length, 1);
   for (const part of ['hint', 'sidebar', 'shadow']) assert.ok(at('outside')[0].includes(part), part);

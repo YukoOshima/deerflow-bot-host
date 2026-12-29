@@ -26,7 +26,7 @@ export function watchBots(home) {
     list.push = entry => Array.prototype.push.call(list, {...entry, view: view()});
   }
   window.nativeBrowserCall = entry => window.gateCall({...entry, view: view(), address: window.location.pathname, since_switch: sinceSwitch()});
-  const seen = new Set();
+  let last;
   const watch = () => {
     sinceSwitch();
     const root = surface();
@@ -35,10 +35,12 @@ export function watchBots(home) {
         const copy = child.cloneNode(true);
         copy.querySelectorAll('style').forEach(style => style.remove());
         return copy.textContent;
-      }).concat([...root.querySelectorAll('textarea')].map(field => field.value)).join('\n');
+      }).concat([...root.querySelectorAll('textarea, input')].map(field => field.value)).join('\n');
       const key = JSON.stringify([view(), text]);
-      if (!seen.has(key)) recording.screens.push({text, shadow: true});
-      seen.add(key);
+      if (key !== last) recording.screens.push({text, shadow: true});
+      last = key;
+    } else {
+      last = undefined;
     }
     window.requestAnimationFrame(watch);
   };
@@ -116,13 +118,20 @@ export function watchRest() {
     const field = node instanceof Element && node.matches('textarea, input:not([type=password])') ? `\n${node.value}\n` : '';
     return names.join('') + field + (node.shadowRoot ? textOf(node.shadowRoot, skipped) : '') + [...node.childNodes].map(child => textOf(child, skipped)).join('');
   };
+  // Each change is recorded, also back to a text that was there before.
+  const shown = {};
+  const screen = (place, text) => {
+    const key = JSON.stringify([view(), text]);
+    if (shown[place] !== key) recording.screens.push({place, text});
+    shown[place] = key;
+  };
   const watch = () => {
     compareStores();
     watchClient();
     const main = document.querySelector('main');
-    if (main) once('screens', {place: 'main', text: fieldsOf(main)});
-    if (document.body) once('screens', {place: 'outside', text: textOf(document.body, main)});
-    once('screens', {place: 'title', text: document.title});
+    if (main) screen('main', `${main.textContent}\n${fieldsOf(main)}`);
+    if (document.body) screen('outside', textOf(document.body, main));
+    screen('title', document.title);
     window.requestAnimationFrame(watch);
   };
   window.requestAnimationFrame(watch);

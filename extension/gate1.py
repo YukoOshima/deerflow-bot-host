@@ -34,7 +34,7 @@ STEPS = {
 }
 WAITED = 10000  # gate1.mjs reloads after this many milliseconds
 SLOWER_BY = 500  # milliseconds; replies in time came after 60 to 220
-ADDED = ('GET /api/plugins/bots/assets/', 'GET /workspace/extensions/bots/home')
+ADDED = {f'GET /api/plugins/bots/assets/<hash>/{file}': 1 for file in json.loads((drill.PACKAGE / 'ui_manifest.json').read_text())['files']} | {'GET /workspace/extensions/bots/home': 2}
 PLUGIN_VIEW = 'page of the plugin'
 # One mistake for each copy of the page, and the rule that must report it: (file, old text, new text). DeerFlow's requestBackend
 # refuses to work for a page that was left, so the first copy also asks with its own fetch.
@@ -219,8 +219,8 @@ def request_difference(reports):
 
 
 def unknown_requests(difference):
-    """Requests of a classic page that only the plugin adds: its module, and at most two for the link in the sidebar."""
-    return [path for path, counts in difference['only_with_plugin'].items() if not path.startswith(ADDED) or max(counts) > 2]
+    """Requests of a classic page that only the plugin adds: each of its modules once, and at most two for the link in the sidebar."""
+    return [path for path, counts in difference['only_with_plugin'].items() if max(counts) > ADDED.get(path, 0)]
 
 
 def verdict_of(reports):
@@ -286,12 +286,13 @@ def one(source, options):
               'classic_return_times': return_times(reports), 'slower_with_the_plugin': slower_returns(reports), 'errors_only_with_the_plugin': errors_only_with_plugin(reports),
               'late_classic_replies': late_replies([reports]),
               'exempt_classic_reads_from_a_bot_view': {name: sum(report['counts']['exempt_classic_reads'].values()) for name, report in reports.items()},
+              'frame_reads_from_a_bot_view': {name: report['counts']['frame_reads'] for name, report in reports.items()},
               'late_classic_calls': {name: late_calls(report) for name, report in reports.items()}, **reports}
     for report in reports.values():
         report.pop('page_cost', None)
         report.pop('first_plugin_loads', None)
     print(json.dumps({key: result[key] for key in ('passed', 'verdict', 'absent', 'undetected', 'classic_difference', 'classic_return_times', 'slower_with_the_plugin', 'errors_only_with_the_plugin',
-                                               'exempt_classic_reads_from_a_bot_view', 'late_classic_replies', 'late_classic_calls')} | {
+                                               'exempt_classic_reads_from_a_bot_view', 'frame_reads_from_a_bot_view', 'late_classic_replies', 'late_classic_calls')} | {
         name: {key: report[key] for key in ('error', 'server_problems') if report.get(key)} | {'violations': report['violations'][:5]} for name, report in reports.items()}, indent=2), flush=True)
     return result
 
