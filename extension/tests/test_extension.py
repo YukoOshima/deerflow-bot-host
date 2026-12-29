@@ -143,6 +143,34 @@ def test_only_a_profile_with_its_picture_may_be_large(gateway, desk, operation):
     assert len(desk.requests) == 1
 
 
+@pytest.mark.parametrize(('operation', 'limit', 'field'), [('create', 32768, 'instructions'), ('update', 32768, 'instructions'), ('item', 8192, 'title')])
+def test_a_body_does_not_grow_on_its_way_to_the_desk(gateway, desk, operation, limit, field):
+    def compact(text):
+        return json.dumps({**CHANGES[operation], field: text}, separators=(',', ':')).encode()
+
+    body = compact('x' * (limit - len(compact(''))))
+    assert len(body) == limit
+    assert gateway.post('/api/extensions/bots/' + operation, content=body, headers=HEADERS).status_code == 200
+    request, = desk.requests
+    assert int({name.lower(): value for name, value in request['headers']}['content-length']) <= limit
+
+
+@pytest.mark.parametrize(('operation', 'body'), [('items', SELECTION), ('item', MOVE), ('create', CHANGES['create']), ('history', CHAT)])
+def test_a_browser_that_leaves_takes_its_request_along(gateway, desk, caplog, operation, body):
+    desk.held.add(operation)
+    data = json.dumps(body).encode()
+    lines = [f'POST /api/extensions/bots/{operation} HTTP/1.1', 'Host: gateway', *(f'{name}: {value}' for name, value in HEADERS.items()), f'Content-Length: {len(data)}', '', '']
+    with socket.create_connection((gateway.base_url.host, gateway.base_url.port), timeout=10) as leaving:
+        leaving.sendall('\r\n'.join(lines).encode() + data[:5])
+        time.sleep(.1)
+        leaving.sendall(data[5:])
+        until(lambda: desk.open == 1 and desk.requests)
+    until(lambda: not desk.open, timeout=3)
+    assert [request['body'] for request in desk.requests] == [body]
+    assert gateway.get('/me').status_code == 200
+    assert not [record for record in caplog.records if record.exc_info]
+
+
 def test_a_policy_that_json_cannot_carry_is_refused(gateway, desk):
     for value in ('NaN', '1e999', '"\\ud83d"'):
         body = json.dumps(CHANGES['create']).replace('"default"', value)
@@ -207,10 +235,13 @@ def test_a_refused_item_keeps_its_reason_and_outcome_and_nothing_else(gateway, d
 @pytest.mark.parametrize('body', [[], None, 'private', {'error': 'private', 'outcome': 'unchanged'}, {'error': 'refused', 'outcome': 'private'}, {'error': ['refused']},
                                   {'error': 'refused', 'outcome': 'unchanged', 'message': 'x' * 9000}])
 def test_an_item_refusal_in_an_unknown_form_only_tells_what_its_status_proves(gateway, desk, body):
-    for operation, answered, outcome in (('item', 409, 'unchanged'), ('item', 503, 'unknown'), ('items', 503, 'unchanged')):
+    for operation, answered, code, outcome in (
+            ('item', 400, 'invalid', 'unchanged'), ('item', 403, 'no_access', 'unknown'), ('item', 404, 'refused', 'unchanged'),
+            ('item', 409, 'conflict', 'unknown'), ('item', 412, 'stale', 'unknown'), ('item', 422, 'refused', 'unchanged'),
+            ('item', 503, 'unavailable', 'unknown'), ('items', 409, 'conflict', 'unchanged'), ('items', 503, 'unavailable', 'unchanged')):
         desk.prepared[operation] = answered, body
         answer = post(gateway, operation, MOVE if operation == 'item' else SELECTION)
-        assert (answer.status_code, answer.json()) == (answered, {'code': 'conflict' if answered == 409 else 'unavailable', 'outcome': outcome})
+        assert (answer.status_code, answer.json()) == (answered, {'code': code, 'outcome': outcome})
 
 
 def test_the_reason_of_an_item_refusal_is_always_text_that_can_be_sent(gateway, desk):

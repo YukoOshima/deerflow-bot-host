@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 import traceback
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import Future, wait
 from copy import deepcopy
 from pathlib import Path
@@ -42,6 +42,7 @@ BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRun
 HELD_RETRY = 5
 REVOKE_GRACE = 3
 BOOT_ERRORS = (OSError, ValueError, RuntimeError, KeyError, httpx.HTTPError, subprocess.SubprocessError)
+COMMAND_ERRORS = (OSError, RuntimeError, ValueError, TypeError, sqlite3.Error, subprocess.SubprocessError)
 REVISION = re.compile('[0-9]{1,18}')
 MAX_VISITS = 8
 VISIT_WAIT = 180
@@ -53,6 +54,10 @@ REPEAT = 'The outcome is unknown: repeat the same command with the same key'
 
 class Unsent(RuntimeError):
     """An Item request that no unit received."""
+
+
+class Unavailable(RuntimeError):
+    """The host could not take this command and did nothing."""
 
 
 class SessionEnded(PermissionError):
@@ -68,6 +73,20 @@ class UnknownBot(ValueError):
 
 ITEM_FAILURES = ((SessionEnded, 'session'), (PermissionError, 'owner'), (UnknownBot, 'unknown_bot'), (StaleProfile, 'stale_selection'),
                  (ValueError, 'invalid'))
+
+
+def command_failure(error, desk):
+    """The answer to a command that failed. A desk also learns whether the command can have changed something.
+
+    Neither mark means that the host refused it: a ValueError, or a constraint of the ledger, which rolls back.
+    """
+    if isinstance(error, (PermissionError, owner.Unverified)):
+        kind = {'denied': True}
+    elif not desk or isinstance(error, (ValueError, TypeError, sqlite3.IntegrityError)):
+        kind = {}
+    else:
+        kind = {'unavailable': True} if isinstance(error, Unavailable) else {'unknown': True}
+    return {'error': str(error), **kind}
 
 
 def item_failure(error, sent):
@@ -686,8 +705,19 @@ class Host:
                     del self.pumps[bot]
         for bot, registration_id in known.items():
             if bot not in self.pumps and (worker := self.build(registration_id)):
+                try:
+                    worker.start()
+                except RuntimeError as error:  # no thread left: the next tick tries again, and the other Bots go on
+                    print(f'{bot}: worker not started: {error}', flush=True)
+                    continue
                 self.pumps[bot] = worker
-                worker.start()
+
+    def tick_after_commit(self):
+        """Start the worker of a stored registration. A failure must not deny what is stored; the server loop ticks again."""
+        try:
+            self.tick()
+        except (*COMMAND_ERRORS, KeyError) as error:
+            print(f'worker start failed after a registration: {type(error).__name__}', flush=True)
 
     def close(self):
         deadline = time.monotonic() + self.shutdown_grace
@@ -749,6 +779,7 @@ class Host:
         normal path reports the refusal. Everything that can change in between is checked again when the command ends.
         """
         prefix, account = [], None
+        creation = None
         if isinstance(command, list) and len(command) == 3 and command[0] == 'desk':
             _, account, desk_command = command
             prefix = command[:2]
@@ -758,7 +789,8 @@ class Host:
                 case ['options'] | ['register', str(), str(), *_]:
                     pass
                 case ['create', str() as client_id, str() as name, str() as instructions, policy]:
-                    if self.store.created(client_id, name, instructions, policy, account=account):
+                    creation = client_id, name, instructions, policy
+                    if self.store.created(*creation, account=account):
                         return None
                 case ['update', str() as bot, str(), _, _, _, str()] if self.store.account(bot) == account:
                     pass
@@ -783,8 +815,18 @@ class Host:
         if not self.check_selection(policy):
             return None
 
+        def failed(error):
+            """A repeat of a creation can fail here while the first request is already done. Then this is no refusal."""
+            if creation and self.store.created(*creation, account=account):
+                return self.dispatch([*prefix, command])
+            raise error
+
         def resolve():
-            self.catalog.resolve(policy)
+            try:
+                self.catalog.resolve(policy)
+            except COMMAND_ERRORS as error:
+                failure = error if isinstance(error, (PermissionError, ValueError)) else Unavailable(str(error))
+                return lambda: failed(failure)
             resolved = Resolved(policy)
             resolved.registration_id = registration_id
             confirmed = [*command[:position], resolved, *command[position + 1:]]
@@ -825,7 +867,7 @@ class Host:
         if len(profile) == 3:
             self.check_policy(profile[2])
         self.store.register(bot, route, *profile, account=account)
-        self.tick()
+        self.tick_after_commit()
         return {'bot': bot, 'route': route}
 
     def create(self, account, client_id, name, instructions, *policy):
@@ -835,7 +877,7 @@ class Host:
         if policy and not self.store.created(client_id, name, instructions, *policy, account=account):
             self.check_policy(*policy)
         created = self.store.create(client_id, name, instructions, *policy, account=account)
-        self.tick()
+        self.tick_after_commit()
         return created
 
     def observed(self, row, pump):
@@ -1134,7 +1176,7 @@ class Handler(socketserver.StreamRequestHandler):
 
         with self.server.commands:
             if self.server.closing:
-                raise ValueError('host stopping')
+                raise Unavailable('host stopping')
             worker, client, headers, cookies = self.server.host.as_desk(account, ['stream', bot, route, seq, run_id])
         self.wfile.write(b'{"stream":true}\n')
         try:
@@ -1187,28 +1229,42 @@ class Handler(socketserver.StreamRequestHandler):
         if isinstance(command, list) and command[:1] and command[0] in ('enroll-owner', 'im-binding', 'im-registrations', 'im-send', 'im-receipt', 'webhook-send', 'worker-receipt'):
             with self.server.commands:
                 if self.server.closing:
-                    raise ValueError('host stopping')
+                    raise Unavailable('host stopping')
             return host.ingress(command)
         if isinstance(command, list) and command[:1] and command[0] in ('items', 'item'):
             with self.server.commands:
                 if self.server.closing:
-                    raise ValueError('host stopping')
+                    raise Unavailable('host stopping')
                 request = host.item_request(command)
             return host.answer_items(*request)
         with self.server.commands:
             if self.server.closing:
-                raise ValueError('host stopping')
+                raise Unavailable('host stopping')
             catalog_work = host.prepare(command)
             if not catalog_work:
                 return host.dispatch(command)
-        finish = catalog_work()
+            creation = (command[1], command[2][1]) if command[0] == 'desk' and command[2][0] == 'create' else None
+            self.server.creating[creation] += 1
+        try:
+            finish = catalog_work()
+        except BaseException:
+            with self.server.commands:
+                self.server.end_creation(creation)
+            raise
         with self.server.commands:
+            self.server.end_creation(creation)
             if self.server.closing:
-                raise ValueError('host stopping')
-            return finish()
+                raise Unavailable('host stopping')
+            try:
+                return finish()
+            except (ValueError, Unavailable, sqlite3.IntegrityError) as error:
+                if creation and creation in self.server.creating:  # the same creation is on its way and can still store the Bot
+                    raise RuntimeError('the same creation is still running') from error
+                raise
 
     def handle(self):
         self.request.settimeout(3)
+        command = None
         try:
             command = json.loads(self.rfile.readline(65536))
             match command:
@@ -1223,19 +1279,26 @@ class Handler(socketserver.StreamRequestHandler):
                     result = self.desk_items(account, item_command)
                 case _:
                     result = self.run(command)
-        except (OSError, RuntimeError, ValueError, TypeError, sqlite3.Error, subprocess.SubprocessError, owner.Unverified) as error:
-            result = {'error': str(error), **({'denied': True} if isinstance(error, (PermissionError, owner.Unverified)) else {})}
+        except (*COMMAND_ERRORS, owner.Unverified) as error:
+            result = command_failure(error, isinstance(command, list) and command[:1] == ['desk'])
         self.wfile.write(json.dumps(result).encode() + b'\n')
 
 
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
+    request_queue_size = 128
 
     def __init__(self, *args, **kwargs):
         self.commands = threading.Lock()
         self.closing = False
         self.subscribers = threading.BoundedSemaphore(16)
+        self.creating = Counter()  # creations that wait for the catalog, by account and client ID; needs the command lock
         super().__init__(*args, **kwargs)
+
+    def end_creation(self, creation):
+        self.creating[creation] -= 1
+        if not self.creating[creation]:
+            del self.creating[creation]
 
     def server_close(self):
         with self.commands:

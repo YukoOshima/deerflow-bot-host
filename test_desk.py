@@ -5,13 +5,13 @@ import contextlib
 import json
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -43,7 +43,7 @@ def api(monkeypatch):
         return request(path, command[2])
 
     monkeypatch.setattr(desk, 'request_host', unwrap)
-    with ThreadingHTTPServer(('127.0.0.1', 0), desk.Desk) as server:
+    with desk.Server(('127.0.0.1', 0), desk.Desk) as server:
         server.control = 'control.sock'
         server.gateway = None
         server.address = f'127.0.0.1:{server.server_port}'
@@ -312,7 +312,7 @@ def owned(monkeypatch):
         monkeypatch.setenv(name, value)
     monkeypatch.delenv('BOT_DEERFLOW_ROOT', raising=False)
     monkeypatch.setattr(host.model_proxy, '_shared', None)
-    with (tempfile.TemporaryDirectory(dir='/tmp') as state, ThreadingHTTPServer(('127.0.0.1', 0), desk.Desk) as server):
+    with (tempfile.TemporaryDirectory(dir='/tmp') as state, desk.Server(('127.0.0.1', 0), desk.Desk) as server):
         root = Path(state)
         server.control, server.workspace_origin = str(root / 'control.sock'), 'https://deerflow.example'
         server.gateway, server.address = owner.Gateway(classic.url), f'127.0.0.1:{server.server_port}'
@@ -422,7 +422,7 @@ def editor(request, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(host.model_proxy, '_shared', None)
     classic = FakeClassic() if request.param == 'owner' else None
-    with (tempfile.TemporaryDirectory(dir='/tmp') as state, ThreadingHTTPServer(('127.0.0.1', 0), desk.Desk) as server):
+    with (tempfile.TemporaryDirectory(dir='/tmp') as state, desk.Server(('127.0.0.1', 0), desk.Desk) as server):
         root = Path(state)
         server.control, server.address = str(root / 'control.sock'), f'127.0.0.1:{server.server_port}'
         server.workspace_origin = 'https://deerflow.example' if classic else WORKSPACE
@@ -672,7 +672,7 @@ def panel(monkeypatch):
                 self.database = None
                 (self.root / 'items.db').unlink()
 
-    with (tempfile.TemporaryDirectory(dir='/tmp') as state, ThreadingHTTPServer(('127.0.0.1', 0), desk.Desk) as server,
+    with (tempfile.TemporaryDirectory(dir='/tmp') as state, desk.Server(('127.0.0.1', 0), desk.Desk) as server,
           ThreadPoolExecutor() as pool):
         root = Path(state)
         server.control, server.workspace_origin = str(root / 'control.sock'), 'https://deerflow.example'
@@ -805,6 +805,149 @@ def test_a_repeat_needs_no_catalog_and_the_catalog_never_blocks_the_other_comman
     first = panel.alice.post('/create', json=body)
     assert first.status_code == 200 and panel.alice.post('/create', json=body).json() == first.json() and asked == ['deerflow:custom']
     assert panel.alice.post('/create', json={**body, 'id': CLIENT.replace('3', '4')}).status_code == 409 and len(asked) == 2
+
+
+BODY = {'id': CLIENT, 'display_name': 'Reader', 'instructions': '', 'policy': {'avatar': 'bot', 'model': 'default', 'skills': [], 'tools': []}}
+
+
+@pytest.mark.parametrize('error', [OSError('disk'), RuntimeError('thread'), ValueError('profile of another Bot'), sqlite3.OperationalError('locked')])
+def test_a_stored_creation_is_never_denied_when_its_worker_cannot_start(panel, monkeypatch, error):
+    service, build, failed = panel.service, panel.service.build, []
+
+    def fail_once(registration_id):
+        if not failed:
+            failed.append(registration_id)
+            raise error
+        return build(registration_id)
+
+    monkeypatch.setattr(service, 'build', fail_once)
+    with panel.commands.commands:  # the server loop waits, so the command meets the failure
+        answer = panel.later(panel.alice, {}, **BODY, path='/create')
+        monkeypatch.setattr(panel.commands, 'service_actions', lambda: None)
+    status, created = answer.result(20)
+    assert status == 200 and failed
+    assert panel.alice.post('/create', json=BODY).json() == created
+    until(lambda: created['bot'] in service.pumps, timeout=5)
+    assert len([row for row in service.store.catalog() if row['bot'].startswith('bot-')]) == 1
+
+
+def test_a_worker_without_a_thread_is_tried_again_and_stops_nobody(panel, monkeypatch):
+    service, make, refused = panel.service, panel.service.worker, []
+
+    def worker(bot, unit):
+        made = make(bot, unit)
+        if bot.startswith('bot-') and len(refused) < 3:
+            def start():
+                refused.append(bot)
+                raise RuntimeError("can't start new thread")
+            made.start = start
+        return made
+
+    monkeypatch.setattr(service, 'worker', worker)
+    created = panel.alice.post('/create', json=BODY).json()
+    until(lambda: created['bot'] in service.pumps, timeout=5)
+    assert len(refused) == 3 and service.pumps[created['bot']].is_alive()
+    assert {row['bot'] for row in panel.alice.post('/bots', json={}).json()} == {'heron', 'crane', created['bot']}
+
+
+@pytest.mark.parametrize(('error', 'status'), [
+    (sqlite3.OperationalError('disk I/O error'), 504), (OSError('disk'), 504), (RuntimeError('unexpected'), 504),
+    (PermissionError('not enrolled'), 403), (ValueError('refused'), 409), (sqlite3.IntegrityError('constraint'), 409)])
+def test_only_a_refusal_frees_the_client_id_of_a_creation(panel, monkeypatch, error, status):
+    monkeypatch.setattr(panel.service.store, 'create', Mock(side_effect=error))
+    assert panel.alice.post('/create', json=BODY).status_code == status
+
+
+def test_a_host_that_stops_says_that_it_did_nothing(panel):
+    with panel.commands.commands:
+        panel.commands.closing = True
+    assert panel.alice.post('/create', json=BODY).status_code == 503
+    assert panel.alice.post('/delete', json={'bot': 'heron', 'route': 'heron-room'}).status_code == 503
+    assert not panel.service.store.deleting('heron')
+
+
+@pytest.fixture
+def catalog(panel, monkeypatch):
+    """Each request to the catalog waits until the test gives it an error or None."""
+    asked, lock = [], threading.Lock()
+
+    def resolve(policy):
+        call = SimpleNamespace(release=threading.Event(), error=None)
+        with lock:
+            asked.append(call)
+        assert call.release.wait(20)
+        if call.error:
+            raise call.error
+
+    monkeypatch.setattr(panel.service, 'catalog', SimpleNamespace(resolve=resolve, mcp=SimpleNamespace(revoke=lambda root: None), close=lambda: None))
+    body = {**BODY, 'policy': {**BODY['policy'], 'model': 'deerflow:custom'}}
+    with ThreadPoolExecutor(2) as pool:
+        def create():
+            count = len(asked)
+            answer = pool.submit(panel.alice.post, '/create', json=body)
+            until(lambda: len(asked) > count, timeout=10)
+
+            def finish(error=None):
+                asked[count].error = error
+                asked[count].release.set()
+                return answer.result(20)
+            return finish
+        try:
+            yield create
+        finally:
+            for call in asked:
+                call.release.set()
+
+
+UNKNOWN_MODEL = ValueError('unknown DeerFlow model')
+
+
+def test_a_repeat_that_the_catalog_fails_returns_what_the_first_request_stored(panel, catalog):
+    first, second = catalog(), catalog()
+    created = first()
+    assert created.status_code == 200
+    repeated = second(UNKNOWN_MODEL)
+    assert (repeated.status_code, repeated.json()) == (200, created.json()) and not panel.commands.creating
+
+
+def test_no_failure_is_a_refusal_while_the_same_creation_still_runs(panel, catalog, monkeypatch):
+    create, constraint = panel.service.store.create, [sqlite3.IntegrityError('constraint')]
+
+    def fail_once(*arguments, **fields):
+        if constraint:
+            raise constraint.pop()
+        return create(*arguments, **fields)
+
+    monkeypatch.setattr(panel.service.store, 'create', fail_once)
+    first, second = catalog(), catalog()
+    assert second().status_code == 504  # the ledger refused it after the catalog had confirmed it
+    third = catalog()
+    assert third(UNKNOWN_MODEL).status_code == 504
+    assert first().status_code == 200 and not panel.commands.creating
+
+
+@pytest.mark.parametrize(('error', 'status'), [(OSError('no answer'), 503), (PermissionError('not allowed'), 403), (KeyError('id'), 504)])
+def test_a_failed_catalog_leaves_nothing_behind(panel, catalog, error, status):
+    assert catalog()(error).status_code == status and not panel.commands.creating
+    assert catalog()(UNKNOWN_MODEL).status_code == 409 and not panel.commands.creating
+    assert catalog()().status_code == 200
+
+
+def test_many_connections_at_once_are_not_refused(panel):
+    """Nothing is accepted while the loops stand still, so only the queue of each socket holds the connections."""
+    with panel.commands.commands:
+        time.sleep(.1)
+        waiting = []
+        try:
+            for _ in range(40):
+                client = socket.socket(socket.AF_UNIX)
+                waiting.append(client)
+                client.settimeout(2)
+                client.connect(panel.server.control)
+        finally:
+            for client in waiting:
+                client.close()
+    assert panel.server.request_queue_size == panel.commands.request_queue_size == 128
 
 
 @pytest.mark.parametrize(('path', 'change'), [
