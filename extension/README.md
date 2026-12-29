@@ -115,7 +115,7 @@ Gate 1 of the RFC asks that classic chats behave the same with Bots off and on, 
 **What fails a run:**
 
 - Calls:
-  - a classic Thread, Run or text in a Bot call, or a Bot ID, route, Run or text in any other `/api` call. The address, the body, the headers and the cookies are searched. `Referer` is left out, because page code cannot set it as a header;
+  - a classic Thread, Run or text in a Bot call, or a Bot ID, route, Run or text in any other `/api` call. The address, the body, the headers and the cookies are searched. `Referer` is left out: the browser fills it with the address of the page;
   - a Bot call for another Bot than the one on screen, or from any page that is not the Bots page;
   - any classic call from the list of Bots or from an open Bot, except for the calls in the next paragraph;
   - an `/api` request that did not come from `fetch`, for example `sendBeacon` or `XMLHttpRequest`, or that has no matching call of the page. Only the module files of a plugin may do that;
@@ -132,7 +132,7 @@ Gate 1 of the RFC asks that classic chats behave the same with Bots off and on, 
 - A reply that is missing, shown twice or stored twice, or stored data that differs from what was sent.
 - A fault or a broken copy that is not reported.
 
-**Which classic calls a Bot view may make.** Two reads of the own chat are exempt, by method and exact path: `POST /api/langgraph/threads/<own chat>/history` and `POST /api/langgraph/threads/search`. DeerFlow starts them without an abort signal, so they can leave its queue after the chat was left ([below](#late-classic-replies)). They are counted as `exempt_classic_reads`, and the results give the number beside the 0. The third is the feed of the sidebar, `GET /api/thread-activity`, which every page asks for. Every other classic call fails the run, also one that names no chat.
+**Which classic calls a Bot view may make.** Two reads are exempt, by method and exact path: `POST /api/langgraph/threads/<own chat>/history` and `POST /api/langgraph/threads/search`. For the search, the body is not compared with the own chat, but anything of a Bot in it fails the run. DeerFlow starts them without an abort signal, so they can leave its queue after the chat was left ([below](#late-classic-replies)). They are counted as `exempt_classic_reads`, and the results give the number beside the 0. There is a third exemption, taken over from the older drill: the feed of the sidebar, `GET /api/thread-activity`, which every page asks for. Every other classic call fails the run, also one that names no chat.
 
 The report names the header, cookie or storage key of a finding and never its value.
 
@@ -140,12 +140,13 @@ The report names the header, cookie or storage key of a finding and never its va
 
 **One run passed** on 2026-12-29: [gate1.json](evidence/gate1.json). It belongs to the current `page.mjs`. A new page is being made, and three runs in a row will be done with that one. The three runs that this section had before used weaker rules, so they are no longer in the evidence.
 
-**Another full run with the same rules failed** on the same day. It was made for a diagnosis, and the rules and the steps up to the verdict were the same. Its evidence was not kept. It had one classic call from a Bot view that is not exempt, see [the open point](#open-point-the-chat-list-of-the-sidebar). So the drill does not pass every time yet.
+**Another full run with the same rules failed** on the same day, after the recorded one. It was made for a diagnosis, and the rules and the steps up to the verdict were the same. Its evidence was not kept. It had one classic call from a Bot view that is not exempt, see [the open point](#open-point-the-chat-list-of-the-sidebar). So the drill does not pass every time yet.
 
 | Question | Result |
 | --- | --- |
 | Calls in the wrong scope | 0, of 108 Bot calls |
 | Exempt classic reads from a Bot view, not in that 0 | 0 in this run. Two other runs with this exemption had 1 each |
+| Reads of the sidebar's feed from a Bot view, also exempt | 0 in this run, 1 in a trial run |
 | Bot data in the client cache | 0, of 1110 recorded query writes. DeerFlow made no mutation |
 | Bot data in storage or cookies, or text in the wrong view | 0 |
 | Six rapid rounds, 18 switches | 1.3 s in all, median 33 ms |
@@ -169,9 +170,11 @@ The report names the header, cookie or storage key of a finding and never its va
 
 #### Open point: the chat list of the sidebar
 
-DeerFlow's sidebar loads its list of recent chats with `POST /api/threads/search` (`frontend/src/components/workspace/recent-chat-list.tsx:544`, `frontend/src/core/threads/hooks.ts:4559`, `frontend/src/core/threads/api.ts:235`). If the user opens the Bots page right after a page load, this call leaves while the list of Bots is on screen. The drill does that once by itself: the classic reply is late after rapid switching, so it reloads the page and then clicks on Bots.
+DeerFlow's sidebar loads its list of recent chats with `POST /api/threads/search` (`frontend/src/components/workspace/recent-chat-list.tsx:544`, `frontend/src/core/threads/hooks.ts:4559`, `frontend/src/core/threads/api.ts:235`). The query is the same for the project groups (`frontend/src/components/workspace/projects-section.tsx:156`). If the user opens the Bots page right after a page load, this call leaves while the list of Bots is on screen. The drill does that once by itself: the classic reply is late after rapid switching, so it reloads the page and then clicks on Bots.
 
-The call goes to the classic API, for the list of all chats. It names no chat and carries nothing of a Bot. The sidebar is on the Bots page too and needs this list. But it is a classic call from a Bot view, and it is not one of the two known reads of the own chat, so the drill fails on it. There is no exemption for it, because that would only make the drill pass. The maintainers of the gate have to decide if it means this call. Until then, a run can fail by chance.
+The call goes to the classic API, for the list of all chats. It names no chat and carries nothing of a Bot. The sidebar is on the Bots page too and needs this list. But it is a classic call from a Bot view, and it is not one of the two known reads of the own chat, so the drill fails on it. There is no exemption for it, because that would only make the drill pass. Until this is decided, a run can fail by chance.
+
+The question is wider than this one call. When the address of the Bots page is loaded directly, the frame of DeerFlow also asks for `/api/plugins`, `/api/features`, `/api/v1/auth/preferences` and `/api/channels/providers`. This was seen with the plugin off, where the address shows a page of DeerFlow and the rule does not apply. With the plugin on, the audited scenario never loads or reloads that address, and a reload there would probably fail. So the maintainers have one question to decide: may the frame of DeerFlow make its own reads, which name no chat, while a Bot view is on screen? The exempt feed belongs to the same question.
 
 ### Late classic replies
 
@@ -179,7 +182,7 @@ This comes from DeerFlow and happens **without the plugin** too. After quick swi
 
 - **Cause.** When a chat is left, DeerFlow aborts its reads. The LangGraph SDK 1.6.0 stops only for errors whose text starts with `AbortError` (`dist/utils/async_caller.js:84`), and the browser's text is another one. So it repeats each aborted read up to four times with growing pauses, and each one keeps one of four places in the queue (`dist/client.js:92-93`). DeerFlow creates its clients without a correction for this (`frontend/src/core/api/api-client.ts:512` and `:523`).
 - **Check of the cause.** With `--name-aborts`, the drill gives these errors the expected text inside the browser. DeerFlow's files stay as they are. Then no reply was late, with the plugin off (0 of 7), on (0 of 7) and on after a Bot (0 of 7), and the held classic Run was joined 5 times while switching instead of at most once: [gate1_named_aborts.json](evidence/gate1_named_aborts.json), one run.
-- **A related effect.** Two reads have no abort signal: the history (`frontend/src/core/threads/hooks.ts:2326`) and the search for the side chat of a chat (`frontend/src/core/sidecar/api.ts:82`). One can leave the queue after the chat was left, also on the Bots page. It goes to the classic API, for its own chat, and carries nothing of a Bot. These are the two exempt reads. They happen without `--name-aborts` too: a check of the drill saw 2 history reads and 1 search on the Bots page in one run. `late_classic_calls` counts them on all pages, also without the plugin. The run with `--name-aborts` had 6 on the Bots page, 3 on other pages, and 8 without the plugin. That run is older than the present rules. The older drill in BROWSER.md does fail on such reads.
+- **A related effect.** Two reads have no abort signal: the history (`frontend/src/core/threads/hooks.ts:2326`) and the search for the side chat of a chat (`frontend/src/core/sidecar/api.ts:82`, from `frontend/src/components/workspace/sidecar/context.tsx:142`). One can leave the queue after the chat was left, also on the Bots page. It goes to the classic API, for its own chat, and carries nothing of a Bot. These are the two exempt reads. They happen without `--name-aborts` too: a check of the drill saw 2 history reads and 1 search on the Bots page in one run. `late_classic_calls` counts them on all pages, also without the plugin. The run with `--name-aborts` had 6 on the Bots page, 3 on other pages, and 8 without the plugin. That run is older than the present rules. The older drill in BROWSER.md does fail on such reads.
 - Commit `903680a1e` on a feature branch of DeerFlow changes both. It is not in the tested `0995c4653`.
 
 ### Limits of this drill
@@ -189,7 +192,9 @@ This comes from DeerFlow and happens **without the plugin** too. After quick swi
 - DeerFlow sometimes reports an uncaught `Unable to connect to LangGraph server` when a request is cancelled ([BROWSER.md](../BROWSER.md#findings-outside-this-repository)). If this happens only in the variant with the plugin, the run fails, although the plugin may not be the cause.
 - Storage is compared once per frame. A value that is written by assignment and removed within the same frame is not seen; `setItem` and `document.cookie` are always seen. IndexedDB, the Cache API and a second query client are not watched.
 - Automatic titles are switched off in the drill, so the sidebar and the title call the chat "Untitled". A leftover title of a real chat would not be noticed.
-- Requests outside `/api`, such as page requests of Next.js, are not searched for data of a Bot.
+- Requests outside `/api` are not judged. Next.js asks for the page of the classic chat (`/workspace/chats/<id>?_rsc=…`) while a Bot is on screen, because the sidebar links to the chat. A trial run had 26 of them: 17 from Alder, 8 from Birch, 1 from the list. This number is not in the evidence.
+- A reload of the Bots page with the plugin on is not part of the scenario.
+- The number of requests for one page load must be equal in all loads. It was in every run so far, but a request that moves out of the three seconds of a load would fail the run by chance.
 - One tab, one user, Chromium, the Next.js proxy and one Gateway worker. Several browser tabs were not tested.
 - Back and Forward move between Classic and the list, because an open Bot has no address of its own.
 - "Client cache" means DeerFlow's query client. The LangGraph SDK keeps a private map of clients that a page cannot read. It is covered only through its requests.
