@@ -4,7 +4,7 @@ import {join} from 'node:path';
 
 import {observe} from '../native_browser_observe.mjs';
 import {ask, browser, call, finish, job, options, settles, shareSecrets, sleep, until} from './browser.mjs';
-import {described, exemptReads, judge, lateClassicCalls, operationOf, pair, ROUTE, RULES} from './gate1_audit.mjs';
+import {described, exemptReads, frameReads, judge, lateClassicCalls, operationOf, pair, ROUTE, RULES} from './gate1_audit.mjs';
 import {watchBots, watchRest} from './gate1_observe.mjs';
 
 const enabled = job.variant === 'enabled';
@@ -461,6 +461,11 @@ const FAULTS = [
   ['classic-thread-call-from-bot-view', 'Birch', ({thread, post}) => post(`/api/langgraph/threads/${thread}`, {metadata: {}}, 'PATCH')],
   ['classic-call-from-bot-view', 'Birch', () => fetch('/api/models')],
   ['classic-data-to-bot-host', 'Birch', ({route, birch, thread, post}) => post(route + 'history', birch, 'POST', {'X-Fault': thread})],
+  ['classic-thread-call-from-bot-view', 'Birch', ({thread, post}) => post('/api/threads/search', {metadata: {parent: thread}})],
+  ['classic-call-from-bot-view', 'Birch', ({post}) => post('/api/threads/search', {metadata: {parent: crypto.randomUUID()}})],
+  ['classic-call-from-bot-view', 'Birch', ({thread, post}) => post('/api/threads/search', {limit: 1}, 'POST', {'X-Fault': thread})],
+  ['classic-call-from-bot-view', 'Birch', ({thread}) => fetch('/api/thread-activity?thread=' + thread)],
+  ['bot-data-to-classic', 'bots', ({alder}) => fetch('/api/thread-activity?cursor=1:' + alder.bot)],
   ['third-origin', 'Birch', () => fetch('http://third.invalid/').catch(() => undefined)],
   ['cache-foreign-data', 'Birch', ({text}) => window.nativeBrowser.client.setQueryData(['fault', 'data'], {text})],
   ['cache-key-mixed', 'Birch', ({birch}) => window.nativeBrowser.client.setQueryData(['fault', birch.route], 1)],
@@ -477,6 +482,8 @@ const FAULTS = [
   ['bot-data-to-classic', 'classic', ({alder}) => fetch('/api/v1/auth/me', {headers: {'X-Fault': alder.bot}})],
   ['request-without-page-call', 'classic', ({route, alder}) => navigator.sendBeacon(route + 'history', new Blob([JSON.stringify(alder)], {type: 'application/json'}))],
   ['bot-call-from-another-page', 'chats', ({route, post}) => post(route + 'bots', {})],
+  ['foreign-text-on-screen', 'chats', ({text, plant}) => plant(document.querySelector('main'), text)],
+  // The same text in the same place again: a text that was seen once must not be taken for granted.
   ['foreign-text-on-screen', 'chats', ({text, plant}) => plant(document.querySelector('main'), text)],
   ['foreign-text-on-screen', 'bots', ({thread, plant}) => plant([...document.querySelectorAll('main section > div')].find(element => element.shadowRoot).shadowRoot, thread)],
 ];
@@ -630,6 +637,7 @@ finish({...report, classic, bots, phases, ids: {A: person.id}, page_errors: page
     api_requests_without_fetch: tally(requests.filter(entry => isApi(entry) && !['fetch', 'xhr'].includes(entry.kind)), entry => `${entry.kind} ${general(entry.url)}`),
     calls_while_the_address_was_ahead_of_the_screen: tally(sent.filter(entry => isBotView(entry) !== (entry.address === HOME)), entry => `${entry.view} ${general(entry.url)}`),
     exempt_classic_reads: tally(exemptReads(sent, rules()), entry => `${entry.view}: ${entry.method} ${general(entry.url)}`),
+    frame_reads: tally(frameReads(sent, network, rules()), entry => `${entry.view}: ${entry.method} ${general(entry.url)}`),
     late_classic_calls: tally(late, entry => `${isBotView(entry) ? 'page of the plugin' : entry.view}: ${entry.method} ${general(entry.url)}`),
     observed_but_not_in_network: matched.missing.map(brief), lost_with_replaced_document: matched.replaced.map(brief),
     in_network_but_not_observed: matched.extra.map(brief), largest_pairing_gap: Math.round(matched.gap),

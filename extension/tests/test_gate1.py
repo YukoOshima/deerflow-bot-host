@@ -117,6 +117,8 @@ def test_visits_to_a_bot_that_are_not_in_the_report_fail():
     ('enabled', ('page_cost',), loads({path: count for path, count in WITH_PLUGIN.items() if 'auth' not in path}), 'classic_requests_are_the_same'),
     ('enabled', ('page_cost',), loads({**WITH_PLUGIN, 'GET /api/new': 1}), 'only_the_plugin_adds_requests'),
     ('enabled', ('page_cost',), loads({**WITH_PLUGIN, 'GET /new': 1}), 'only_the_plugin_adds_requests'),
+    ('enabled', ('page_cost',), loads({**WITH_PLUGIN, 'GET /api/plugins/bots/assets/<hash>/static/other.mjs': 1}), 'only_the_plugin_adds_requests'),
+    ('enabled', ('page_cost',), loads({**WITH_PLUGIN, 'GET /api/plugins/bots/assets/<hash>/static/page.mjs': 2}), 'only_the_plugin_adds_requests'),
     ('enabled', ('page_cost',), loads({**WITH_PLUGIN, 'GET /workspace/extensions/bots/home': 3}), 'only_the_plugin_adds_requests'),
     ('enabled', ('page_errors',), [{'step': 'rapid', 'message': 'TypeError: x'}], 'no_page_error_only_with_the_plugin'),
     ('enabled', ('negative_control', 'missed'), ['x'], 'every_fault_and_broken_page_is_reported')])
