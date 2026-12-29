@@ -112,6 +112,21 @@ test('a creation that the Host refused can be changed and gets a new ID', async 
   assert.deepEqual([again.display_name, again.policy.tools], ['Changed', ['read_file']]);
 });
 
+test('at the limit the form keeps its entries, says why, and the next try is a new creation', async () => {
+  await page.openCreate();
+  page.field('Bot name').enter('Reader');
+  await page.press('Get started');
+  const {body} = await page.reply('create', {code: 'limit'}, 422);
+  assert.match(page.text(), /limit of Bots\. Delete one/);
+  assert.equal(page.hasButton('Stop retrying'), false);
+  assert.equal(page.field('Bot name').value, 'Reader');
+  await page.reply('options', OPTIONS);
+  await page.press('Get started');
+  const again = page.next('create').body;
+  assert.notEqual(again.id, body.id);
+  assert.equal(again.display_name, 'Reader');
+});
+
 test('a Bot that appears meanwhile, or the list of Bots, does not take the draft away', async () => {
   await page.openCreate();
   page.field('Bot name').enter('Reader');

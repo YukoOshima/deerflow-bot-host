@@ -257,7 +257,8 @@ For the optional local, single-user DeerFlow workspace integration, run the desk
 - The same `id` with the same name, instructions and policy returns the same Bot and route, also after a restart of the host or an edit of the Bot. With other content the answer is 409 and the Bot stays as it is.
 - After a deletion the `id` answers 409 for good. Use a new one for a new Bot.
 - The host makes the Bot ID and the route from the `id`, the account and a secret in `control.db`. Two accounts that send the same `id` get two unrelated Bots, and neither learns about the other.
-- A 504 means that the Bot may be stored: the answer was lost, the host failed on the way, or the same request is still running. Send the same body again. A 503 means that this request did nothing: the host was not reached or is stopping, the DeerFlow catalog did not answer, or the session could not be checked. Only a 409 is a refusal.
+- A 504 means that the Bot may be stored: the answer was lost, the host failed on the way, or the same request is still running. Send the same body again. A 503 means that this request did nothing: the host was not reached or is stopping, the DeerFlow catalog did not answer, or the session could not be checked. Only a 409 or a 422 is a refusal.
+- In owner mode an account has at most 20 Bots. Another one gets 422, and its `id` stays free. A Bot counts until its deletion is complete. An exact repeat of a finished creation still returns its Bot.
 
 Without an `id` each request makes a new Bot with random names, as before.
 

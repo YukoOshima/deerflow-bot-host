@@ -99,8 +99,9 @@ export function openCreate(app) {
       return;
     } catch (error) {
       if (signal.aborted || lost(error, true)) return;
-      const refused = error instanceof Refused && error.kind === 'gone';
-      trouble = refused ? 'createRefused' : 'createUnknown';
+      const full = error instanceof Refused && error.kind === 'limit';
+      const refused = full || error instanceof Refused && error.kind === 'gone';
+      trouble = full ? 'createLimit' : refused ? 'createRefused' : 'createUnknown';
       if (refused) {
         draft.sent = null;
         void load(); // a tool can be gone since the options were read

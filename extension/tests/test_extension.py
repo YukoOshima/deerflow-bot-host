@@ -171,6 +171,14 @@ def test_a_browser_that_leaves_takes_its_request_along(gateway, desk, caplog, op
     assert not [record for record in caplog.records if record.exc_info]
 
 
+def test_only_a_creation_can_meet_the_limit_of_bots(gateway, desk):
+    for operation in CHANGES:
+        desk.prepared[operation] = 422, {'error': 'private detail'}
+    full = post(gateway, 'create', CHANGES['create'])
+    assert (full.status_code, full.json()) == (422, {'code': 'limit'})
+    assert all(post(gateway, operation, CHANGES[operation]).json()['code'] != 'limit' for operation in CHANGES if operation != 'create')
+
+
 def test_a_policy_that_json_cannot_carry_is_refused(gateway, desk):
     for value in ('NaN', '1e999', '"\\ud83d"'):
         body = json.dumps(CHANGES['create']).replace('"default"', value)

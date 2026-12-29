@@ -12,7 +12,7 @@ from control import CLIENT_ID, validate_policy
 from host import request_host
 
 ROUTES = ('/bots', '/options', '/create', '/update', '/delete', '/history', '/send', '/handoff', '/retry', '/stream', '/items', '/item')
-REFUSALS = {'denied': 403, 'stale': 412, 'unavailable': 503, 'unknown': 504}
+REFUSALS = {'denied': 403, 'stale': 412, 'full': 422, 'unavailable': 503, 'unknown': 504}
 ITEM_DEADLINE = 120
 ITEM_ANSWER = 1024 * 1024
 ITEM_FIELDS = {'id': str, 'title': str, 'state': str, 'prompt': (str, type(None)), 'revision': int,
