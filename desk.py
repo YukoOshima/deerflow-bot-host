@@ -12,6 +12,7 @@ from control import CLIENT_ID, validate_policy
 from host import request_host
 
 ROUTES = ('/bots', '/options', '/create', '/update', '/delete', '/history', '/send', '/handoff', '/retry', '/stream', '/items', '/item')
+REFUSALS = {'denied': 403, 'stale': 412, 'unavailable': 503, 'unknown': 504}
 ITEM_DEADLINE = 120
 ITEM_ANSWER = 1024 * 1024
 ITEM_FIELDS = {'id': str, 'title': str, 'state': str, 'prompt': (str, type(None)), 'revision': int,
@@ -66,6 +67,10 @@ def workspace_origin(value):
     if not match or int(match[1]) > 65535:
         raise argparse.ArgumentTypeError('expected http://localhost:PORT or http://127.0.0.1:PORT')
     return value
+
+
+class Server(ThreadingHTTPServer):
+    request_queue_size = 128
 
 
 class Desk(BaseHTTPRequestHandler):
@@ -331,7 +336,7 @@ class Desk(BaseHTTPRequestHandler):
         except (OSError, ValueError):  # the host ended before its answer, and the command may have run
             return self.send_error(504)
         if isinstance(result, dict) and 'error' in result:
-            return self.send_error(403 if result.get('denied') else 412 if result.get('stale') else 409)
+            return self.send_error(next((status for mark, status in REFUSALS.items() if result.get(mark)), 409))
         if self.path == '/bots':
             catalog = []
             for row in result:
@@ -367,7 +372,7 @@ if __name__ == '__main__':
             workspace_origin(args.workspace_origin)
     except (ValueError, argparse.ArgumentTypeError) as error:
         parser.error(str(error))
-    with ThreadingHTTPServer(('127.0.0.1', args.port), Desk) as server:
+    with Server(('127.0.0.1', args.port), Desk) as server:
         server.control = str(args.root / 'control.sock')
         server.address = f'127.0.0.1:{server.server_port}'
         server.workspace_origin = args.workspace_origin

@@ -15,6 +15,7 @@ class FakeDesk:
     def __init__(self, port=0):
         self.port, self.requests, self.open, self.peak = port, [], 0, 0
         self.prepared = {}  # operation -> (status, JSON body), or None to hang up without an answer
+        self.held = set()  # operations that never get an answer
         self.release = threading.Event()
         self.ready = threading.Event()
 
@@ -69,7 +70,7 @@ class FakeDesk:
             await writer.drain()
 
         mode = body.get('bot', '')
-        if mode == 'hang':
+        if mode == 'hang' or operation in self.held:
             await asyncio.sleep(3600)
         if operation in self.prepared:
             if not self.prepared[operation]:
