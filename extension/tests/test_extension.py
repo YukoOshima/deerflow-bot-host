@@ -245,6 +245,10 @@ def test_a_body_that_does_not_arrive_is_given_up(gateway, desk, monkeypatch, cap
         slow.sendall('\r\n'.join(lines).encode())
         started = time.monotonic()
         assert slow.recv(100).startswith(b'HTTP/1.1 503') and .9 < time.monotonic() - started < 5
+    with socket.create_connection(address, timeout=10) as slow:
+        slow.sendall('\r\n'.join(lines).replace('/bots/bots', '/bots/item').replace('Content-Length', 'Connection: close\r\nContent-Length').encode())
+        with slow.makefile('rb') as answer:
+            assert json.loads(answer.read().rpartition(b'\r\n')[2]) == {'code': 'unavailable', 'error': 'unavailable', 'outcome': 'unchanged'}
     with socket.create_connection(address, timeout=10) as leaving:
         leaving.sendall('\r\n'.join(lines).encode())
     time.sleep(.3)
