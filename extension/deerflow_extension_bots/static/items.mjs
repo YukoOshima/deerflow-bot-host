@@ -49,6 +49,7 @@ function itemRow(text, move) {
     chosen = state;
     draw();
     focusOn(actions.querySelector(state === 'needs_you' ? 'textarea' : 'button'));
+    element.scrollIntoView({block: 'nearest'}); // the panel scrolls, and the choice can be below its edge
   }
   function draw() {
     const keep = button(chosen === 'needs_you' ? text.cancel : text.itemKeep, {className: 'plain', onclick: () => choose(null)});
