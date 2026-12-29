@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -26,6 +27,7 @@ RESTORES = '''CREATE TABLE IF NOT EXISTS restores(
     lost_volume TEXT NOT NULL, claim TEXT, volume TEXT, volume_uid TEXT)'''
 VOLUME_IDENTITY = ('claim_uid', 'volume_uid', 'csi_driver', 'csi_handle')
 OWNER = 'owner'
+CLIENT_ID = re.compile('[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 EXTERNAL_THREAD = re.compile('ext-[0-9a-f]{32}')
 EXTERNAL_FAILURE = 'Sorry, I could not answer this message.'
 # Every start of an earlier release prepares an INSERT into `personas` before it changes anything. It lacks this SQL function,
@@ -196,8 +198,12 @@ class Control:
             CREATE TABLE IF NOT EXISTS retired_snapshots(
                 unit TEXT PRIMARY KEY, bucket TEXT NOT NULL, endpoint TEXT, retired REAL NOT NULL, clean REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS retired_registrations(registration_id TEXT PRIMARY KEY, retired REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS naming(key TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS creations(request TEXT PRIMARY KEY, registration_id TEXT NOT NULL, content TEXT NOT NULL);
             CREATE TRIGGER IF NOT EXISTS newer_host BEFORE INSERT ON personas WHEN {NEWER_HOST}() BEGIN SELECT 1; END;
         ''')
+        self.db.execute('INSERT INTO naming SELECT ? WHERE NOT EXISTS (SELECT 1 FROM naming)', (secrets.token_hex(32),))
+        self.naming_key = bytes.fromhex(self.db.execute('SELECT key FROM naming').fetchone()['key'])
         self.db.execute(RESTORES)
         add_volume_identity(self.db)
         if not any(row['name'] == 'attempt' for row in self.db.execute('PRAGMA table_info(mail)')):
@@ -356,23 +362,72 @@ class Control:
             return {'registration_id': row['registration_id'], **({'external': True} if row['audience'] != OWNER else {})}
 
     def register(self, bot, route, display_name=None, instructions='', policy=None, *, account=None):
+        with self.transaction() as db:
+            self._register(db, bot, route, display_name, instructions, policy, account)
+
+    def _register(self, db, bot, route, display_name, instructions, policy, account):
         if not re.fullmatch('[a-z][a-z0-9-]{0,39}', bot) or not isinstance(route, str) or not route:
             raise ValueError('bad bot or route')
         if display_name is None and (instructions or policy is not None):
             raise ValueError('missing display name')
         if self.owned != (account is not None):
             raise ValueError('owner mode registers a Bot for an account, and local mode never does')
+        if account is not None and not db.execute('SELECT 1 FROM owners WHERE account=?', (account,)).fetchone():
+            raise PermissionError('the owner is not enrolled')
+        if db.execute(f'SELECT 1 FROM {ROUTES} WHERE route=? AND audience!=?', (route, OWNER)).fetchone():
+            raise ValueError('route in use')
+        db.execute('INSERT INTO bots(bot,route,account,registration_id) VALUES(?,?,?,?)',
+                   (bot, route, account, secrets.token_hex(32)))
+        if display_name is not None:
+            self._profile(db, bot, display_name, instructions, policy)
+        if self.cloud is not None:
+            db.execute('INSERT INTO cloud_units(bot,target,unit) VALUES(?,?,?)', (bot, self.cloud, secrets.token_hex(16)))
+
+    def _creation(self, account, client_id):
+        """The Bot ID, the route and the record key of a creation that a client named.
+
+        The digest is keyed with a secret of this ledger and covers the account. So nobody can compute the names of a
+        Bot from a client ID, and two accounts that use the same client ID get two unrelated Bots.
+        """
+        if not isinstance(client_id, str) or not CLIENT_ID.fullmatch(client_id):
+            raise ValueError('bad client ID')
+        names, request = (hmac.new(self.naming_key, json.dumps([kind, account, client_id]).encode(), 'sha256').hexdigest()
+                          for kind in ('names', 'request'))
+        return 'bot-' + names[:32], 'desk-' + names[32:], request
+
+    @staticmethod
+    def _creation_content(registration_id, display_name, instructions, policy):
+        return hashlib.sha256(json.dumps([registration_id, display_name.strip(), instructions.strip(), policy], sort_keys=True).encode()).hexdigest()
+
+    def _repeated(self, db, request, profile):
+        """Whether this creation is already done. Its record stays after a delete, so the client ID never makes a second Bot."""
+        row = db.execute('''SELECT creations.registration_id, content, deleting FROM creations LEFT JOIN bots USING(registration_id)
+                            WHERE request=?''', (request,)).fetchone()
+        if not row:
+            return False
+        if row['deleting'] != 0:
+            raise ValueError('the Bot of this client ID was deleted')
+        if row['content'] != self._creation_content(row['registration_id'], *profile):
+            raise ValueError('client ID reused with different content')
+        return True
+
+    def created(self, client_id, display_name, instructions, policy=None, *, account=None):
+        with self.lock:
+            return self._repeated(self.db, self._creation(account, client_id)[2], (display_name, instructions, policy))
+
+    def create(self, client_id, display_name, instructions, policy=None, *, account=None):
+        """Register a Bot under names that follow from the client ID. An exact repeat changes nothing and returns the same names.
+
+        The content is compared with that of the first request, so a repeat that arrives after an edit is still one.
+        """
+        bot, route, request = self._creation(account, client_id)
         with self.transaction() as db:
-            if account is not None and not db.execute('SELECT 1 FROM owners WHERE account=?', (account,)).fetchone():
-                raise PermissionError('the owner is not enrolled')
-            if db.execute(f'SELECT 1 FROM {ROUTES} WHERE route=? AND audience!=?', (route, OWNER)).fetchone():
-                raise ValueError('route in use')
-            db.execute('INSERT INTO bots(bot,route,account,registration_id) VALUES(?,?,?,?)',
-                       (bot, route, account, secrets.token_hex(32)))
-            if display_name is not None:
-                self._profile(db, bot, display_name, instructions, policy)
-            if self.cloud is not None:
-                db.execute('INSERT INTO cloud_units(bot,target,unit) VALUES(?,?,?)', (bot, self.cloud, secrets.token_hex(16)))
+            if not self._repeated(db, request, (display_name, instructions, policy)):
+                self._register(db, bot, route, display_name, instructions, policy, account)
+                registration_id = db.execute('SELECT registration_id FROM bots WHERE bot=?', (bot,)).fetchone()['registration_id']
+                db.execute('INSERT INTO creations VALUES(?,?,?)',
+                           (request, registration_id, self._creation_content(registration_id, display_name, instructions, policy)))
+        return {'bot': bot, 'route': route}
 
     def add_external(self, bot, route):
         """Give one external conversation, a group or a person other than the owner, a route of its own to the Bot.
@@ -552,6 +607,7 @@ class Control:
             db.execute('DELETE FROM profiles WHERE bot=?', (bot,))
             db.execute('DELETE FROM personas WHERE bot=?', (bot,))
             db.execute('DELETE FROM run_personas WHERE bot=?', (bot,))
+            db.execute("UPDATE creations SET content='' WHERE registration_id=(SELECT registration_id FROM bots WHERE bot=?)", (bot,))
 
     def deleting(self, bot):
         with self.lock:

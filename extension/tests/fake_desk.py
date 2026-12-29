@@ -14,6 +14,7 @@ class FakeDesk:
 
     def __init__(self, port=0):
         self.port, self.requests, self.open, self.peak = port, [], 0, 0
+        self.prepared = {}  # operation -> (status, JSON body), or None to hang up without an answer
         self.release = threading.Event()
         self.ready = threading.Event()
 
@@ -70,6 +71,12 @@ class FakeDesk:
         mode = body.get('bot', '')
         if mode == 'hang':
             await asyncio.sleep(3600)
+        if operation in self.prepared:
+            if not self.prepared[operation]:
+                return
+            status, found = self.prepared[operation]
+            found = json.dumps(found).encode()
+            return await send(f'HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {len(found)}\r\n\r\n'.encode() + found)
         if mode.isdigit():
             page = b'<html>private detail</html>'
             extra = f'Location: {self.url}/elsewhere/bots\r\n' if mode.startswith('3') else ''

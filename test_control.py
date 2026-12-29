@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -67,6 +68,76 @@ def test_registration_ids_are_unguessable_immutable_and_added_to_old_rows(tmp_pa
     with pytest.raises(ValueError, match='unknown binding'):
         restarted.accept('room', '1', 'late', expected_bot='heron', registration_id=second)
     restarted.close()
+
+
+CLIENT = '33333333-3333-4333-8333-333333333333'
+POLICY = {'avatar': 'bot', 'model': 'default', 'skills': [], 'tools': ['read_file']}
+
+
+def test_a_repeated_creation_is_one_bot_also_after_a_restart_and_an_edit(tmp_path):
+    store = Control(tmp_path)
+    created = store.create(CLIENT, 'Reader', 'Read', POLICY)
+    assert store.create(CLIENT, ' Reader ', 'Read', dict(reversed(POLICY.items()))) == created
+    version = store.config_versions()
+    for other in (('Other', 'Read', POLICY), ('Reader', 'Other', POLICY), ('Reader', 'Read', {**POLICY, 'tools': []}), ('Reader', 'Read')):
+        with pytest.raises(ValueError, match='different content'):
+            store.create(CLIENT, *other)
+    assert store.config_versions() == version and len(store.catalog()) == 1
+    store.update(created['bot'], created['route'], 'Edited', '', POLICY)
+    store.close()
+    store = Control(tmp_path)
+    assert store.create(CLIENT, 'Reader', 'Read', POLICY) == created
+    with pytest.raises(ValueError, match='different content'):
+        store.create(CLIENT, 'Edited', '', POLICY)
+    row, = store.catalog()
+    assert (row['bot'], row['route'], row['display_name']) == (created['bot'], created['route'], 'Edited')
+    store.close()
+
+
+def test_a_creation_is_never_repeated_after_a_delete(tmp_path):
+    store = Control(tmp_path)
+    created = store.create(CLIENT, 'Sycamore', 'Private instructions', POLICY)
+    store.begin_delete(created['bot'])
+    for finish in (lambda: None, lambda: store.finish_delete(created['bot'])):
+        finish()
+        with pytest.raises(ValueError, match='was deleted'):
+            store.create(CLIENT, 'Sycamore', 'Private instructions', POLICY)
+    assert store.catalog() == [] and [row['content'] for row in store.db.execute('SELECT content FROM creations')] == ['']
+    store.close()
+    store = Control(tmp_path)
+    with pytest.raises(ValueError, match='was deleted'):
+        store.create(CLIENT, 'Sycamore', 'Private instructions', POLICY)
+    assert store.create(CLIENT.replace('3', '4'), 'Sycamore', '', POLICY)['bot'] != created['bot']
+    store.close()
+    assert not any(created['bot'].encode() in path.read_bytes() for path in tmp_path.iterdir())
+
+
+def test_the_names_of_a_creation_depend_on_the_account_and_on_a_secret_of_the_ledger(tmp_path):
+    seen = []
+    for root in ('one', 'two'):
+        store = Control(tmp_path / root, owned=True)
+        for account in ('alice', 'bob'):
+            store.enroll(account, '/token')
+            created = store.create(CLIENT, 'Reader', '', POLICY, account=account)
+            assert re.fullmatch('bot-[0-9a-f]{32}', created['bot']) and re.fullmatch('desk-[0-9a-f]{32}', created['route'])
+            assert created['bot'][4:] != created['route'][5:] and store.account(created['bot']) == account
+            seen += created.values()
+        assert len(store.naming_key) == 32
+        store.close()
+    assert len(set(seen)) == 8
+
+
+@pytest.mark.parametrize('client_id', [None, 7, '', 'reader', CLIENT + '\n', CLIENT.replace('-', ''), CLIENT.replace('3', 'A'), '{' + CLIENT + '}'])
+def test_a_client_id_is_a_plain_uuid(store, client_id):
+    with pytest.raises(ValueError, match='bad client ID'):
+        store.create(client_id, 'Reader', '', POLICY)
+    assert len(store.catalog()) == 1
+
+
+def test_a_refused_creation_leaves_its_client_id_free(store):
+    with pytest.raises(ValueError, match='bad display name'):
+        store.create(CLIENT, ' ', '', POLICY)
+    assert store.create(CLIENT, 'Reader', '', POLICY)['bot'].startswith('bot-')
 
 
 def test_handoff_checks_target_before_inserting(store):

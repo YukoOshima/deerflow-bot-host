@@ -31,6 +31,7 @@ from test_owner import Answers, FakeUnit
 from unit import items
 
 WORKSPACE = 'http://localhost:2026'
+CLIENT = '33333333-3333-4333-8333-333333333333'
 
 
 @pytest.fixture
@@ -153,6 +154,46 @@ def test_native_registration_and_list(api):
     response = client.post('/create', json=profile)
     assert response.status_code == 409 and response.headers['Access-Control-Allow-Origin'] == server.workspace_origin
     assert 'host details' not in response.text
+
+
+def test_a_client_id_of_a_creation_reaches_the_host_unchanged(api):
+    client, server, request = api
+    client.headers['Origin'] = 'http://' + server.address
+    request.return_value = created = {'bot': 'bot-1', 'route': 'desk-1'}
+    policy = {'avatar': 'bot', 'model': 'default', 'skills': [], 'tools': []}
+    body = {'id': CLIENT, 'display_name': ' Reader ', 'instructions': 'Read', 'policy': policy}
+    for _ in range(2):
+        assert client.post('/create', json=body).json() == created
+        request.assert_called_with(server.control, ['create', CLIENT, 'Reader', 'Read', policy])
+    request.reset_mock()
+    for wrong in ({'id': 'reader'}, {'id': ''}, {'id': 7}, {'id': CLIENT.upper().replace('3', 'A')}, {'name': 'heron'}, {'bot': 'heron'}, {'route': 'room'}):
+        assert client.post('/create', json={**body, **wrong}).status_code == 400
+    assert client.post('/create', json={'id': CLIENT, 'name': 'heron'}).status_code == 400
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize(('reply', 'status'), [(None, 503), (b'', 504), (b'{"bot":', 504)])
+def test_a_lost_answer_of_the_host_is_not_called_invalid(api, monkeypatch, reply, status):
+    client, server, _ = api
+    client.headers['Origin'] = 'http://' + server.address
+    monkeypatch.setattr(desk, 'request_host', host.request_host)
+    with tempfile.TemporaryDirectory(dir='/tmp') as state, socket.socket(socket.AF_UNIX) as control:
+        server.control = str(Path(state) / 'control.sock')
+
+        def serve():
+            connection, _ = control.accept()
+            with connection, connection.makefile('rb') as source:
+                source.readline()
+                connection.sendall(reply)
+
+        if reply is not None:
+            control.bind(server.control)
+            control.listen()
+            thread = threading.Thread(target=serve)
+            thread.start()
+        assert client.post('/create', json={'id': CLIENT, 'display_name': 'Reader'}).status_code == status
+        if reply is not None:
+            thread.join(5)
 
 
 def test_workspace_policy_and_guarded_delete(api):
@@ -647,7 +688,7 @@ def panel(monkeypatch):
                 with browser(server, 'alice', ALICE) as alice, browser(server, 'bob', BOB) as bob:
                     for bot in ('heron', 'crane'):
                         host.request_host(server.control, ['register-for', ALICE, bot, bot + '-room', bot, ''])
-                    yield SimpleNamespace(alice=alice, bob=bob, service=service, classic=classic, route=route, server=server,
+                    yield SimpleNamespace(alice=alice, bob=bob, service=service, commands=commands, classic=classic, route=route, server=server,
                                           later=lambda *arguments, **fields: pool.submit(ask_item, *arguments, **fields))
             finally:
                 route.during = None
@@ -664,9 +705,9 @@ def selected(client, bot='heron'):
     return {key: row[key] for key in ('bot', 'route', 'config_version')}
 
 
-def ask_item(client, target, action=None, **fields):
+def ask_item(client, target, action=None, *, path=None, **fields):
     """The status and the JSON body of one Item request. Without an action it lists."""
-    response = client.post('/item' if action else '/items', json={**target, **({'action': action} if action else {}), **fields})
+    response = client.post(path or ('/item' if action else '/items'), json={**target, **({'action': action} if action else {}), **fields})
     assert response.headers['content-type'].startswith('application/json') and response.headers['cache-control'] == 'no-store'
     return response.status_code, response.json()
 
@@ -719,6 +760,51 @@ def test_an_owner_reads_creates_and_moves_items_and_polling_never_wakes_a_bot(pa
         assert status == expected and message in refused.pop('message') and refused == failure('refused')
     assert ask_item(alice, target) == (200, {'items': [asked['item']]})
     assert [ask_item(alice, selected(alice, 'crane'))[1], panel.service.store.catalog()[0]['tail']] == [{'items': []}, 0]
+
+
+def test_a_client_id_belongs_to_one_account_and_makes_one_bot(panel):
+    alice, bob, service = panel.alice, panel.bob, panel.service
+    policy = {'avatar': 'bot', 'model': 'default', 'skills': [], 'tools': []}
+    body = {'id': CLIENT, 'display_name': 'Reader', 'instructions': 'Private', 'policy': policy}
+    before = len(service.store.catalog())
+    answers = [panel.later(alice, {}, **body, path='/create') for _ in range(4)]
+    created, = {json.dumps(answer.result(20)) for answer in answers}
+    status, created = json.loads(created)
+    assert status == 200 and created.keys() == {'bot', 'route'} and len(service.store.catalog()) == before + 1
+    status, other = ask_item(bob, {}, **body, path='/create')
+    assert status == 200 and not set(other.values()) & set(created.values())
+    assert [row['bot'] for row in bob.post('/bots', json={}).json()] == [other['bot']]
+    assert service.store.account(created['bot']) == ALICE and service.store.account(other['bot']) == BOB
+    assert alice.post('/create', json={**body, 'display_name': 'Other'}).status_code == 409
+    service.model = None
+    assert alice.post('/create', json={**body, 'id': CLIENT.replace('3', '4'), 'policy': {**policy, 'model': 'host'}}).status_code == 409
+    with pytest.raises(ValueError, match='host model unavailable'):
+        service.as_desk(ALICE, ['create', CLIENT.replace('3', '4'), 'Reader', '', {**policy, 'model': 'host'}])
+    row, = [row for row in alice.post('/bots', json={}).json() if row['bot'] == created['bot']]
+    assert row['display_name'] == 'Reader'
+    assert bob.post('/delete', json=created).status_code == 409
+    assert alice.post('/delete', json=created).status_code == 200
+    assert alice.post('/create', json=body).status_code == 409
+    until(lambda: service.store.registration_id(created['bot']) is None, timeout=5)
+    assert alice.post('/create', json=body).status_code == 409
+    assert {row['bot'] for row in alice.post('/bots', json={}).json()} == {'heron', 'crane'}
+
+
+def test_a_repeat_needs_no_catalog_and_the_catalog_never_blocks_the_other_commands(panel, monkeypatch):
+    service, asked = panel.service, []
+
+    def resolve(policy):
+        assert not panel.commands.commands.locked()
+        asked.append(policy['model'])
+        if len(asked) > 1:
+            raise ValueError('unknown DeerFlow model')
+
+    monkeypatch.setattr(service, 'catalog', SimpleNamespace(resolve=resolve, mcp=SimpleNamespace(revoke=lambda root: None), close=lambda: None))
+    body = {'id': CLIENT, 'display_name': 'Reader', 'instructions': '', 'policy': {'avatar': 'bot', 'model': 'deerflow:custom', 'skills': [], 'tools': []}}
+    monkeypatch.setattr(service, 'tick', lambda: None)
+    first = panel.alice.post('/create', json=body)
+    assert first.status_code == 200 and panel.alice.post('/create', json=body).json() == first.json() and asked == ['deerflow:custom']
+    assert panel.alice.post('/create', json={**body, 'id': CLIENT.replace('3', '4')}).status_code == 409 and len(asked) == 2
 
 
 @pytest.mark.parametrize(('path', 'change'), [
