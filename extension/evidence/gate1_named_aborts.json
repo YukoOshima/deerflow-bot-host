@@ -1,0 +1,914 @@
+{
+  "passed": true,
+  "diagnosis_with_named_aborts": true,
+  "late_classic_replies": {
+    "without the plugin": {
+      "1": [
+        0,
+        1
+      ],
+      "3": [
+        0,
+        5
+      ],
+      "rapid": [
+        0,
+        1
+      ]
+    },
+    "with the plugin": {
+      "1": [
+        0,
+        1
+      ],
+      "3": [
+        0,
+        5
+      ],
+      "rapid": [
+        0,
+        1
+      ]
+    },
+    "with the plugin, after a Bot": {
+      "1": [
+        0,
+        1
+      ],
+      "3": [
+        0,
+        5
+      ],
+      "rapid": [
+        0,
+        1
+      ]
+    }
+  },
+  "classic_replies_are_later_with_the_plugin": [],
+  "passed_runs": [
+    true
+  ],
+  "tested": {
+    "deerflow": {
+      "commit": "0995c4653856e86e2269808e435c3b3e7038f87e",
+      "files": 4388,
+      "sha256": "5e4d12b31c43f52147f89bbc934dcaa531515d9e20766a016b27e94e3a18990c",
+      "uncommitted": {}
+    },
+    "host": {
+      "commit": "f5c73b3ad8ce9ad39f9f34f281aa5f3127cee8ce",
+      "files": 64,
+      "sha256": "6cdfcebe2103e78aa38b6c22472e62dd982de8ebf3956aadcdf688fa3eac7da8",
+      "uncommitted": {}
+    },
+    "unit_runtime": {
+      "commit": "86e0427604daef8e6b55294729a285aa522bf201",
+      "files": 2807,
+      "sha256": "d237389ad0a03e58e0c00c0a0744c34ffb22f1d865e38b0af5988b50aebe496d"
+    }
+  },
+  "build_id": "opjo01gJd6p2TiBaVynnn",
+  "changed_since_build": {
+    "deerflow": [],
+    "host": []
+  },
+  "deerflow_checkout_is_unmodified": true,
+  "package": {
+    "deerflow_extension_bots/__init__.py": "c945e463e19186b025fb137c6efc9eee2421dc0e1984ff38119aad9fcd599246",
+    "deerflow_extension_bots/deerflow-extension.json": "071bf80b4cfa97c372a96df95e72308881825ea0e463958aba6cb94385c669bb",
+    "deerflow_extension_bots/router.py": "e37f52a7858e5b5713737ccb57264372f4407f36e460a36ab8132a9547e7dd1a",
+    "deerflow_extension_bots/static/page.mjs": "f1643ab9bcf7809bed02c9c534ebc666a4d103583adb3f644e2687def23210b1",
+    "deerflow_extension_bots/ui_manifest.json": "2073937c2b1a26973d1999ad18b2f10c0485e481c3bf535eff1480f071296bc7"
+  },
+  "drill": {
+    "extension/gate1.py": "170bc382c79e4eacc5710c301462cd21ba2c0ff3dfc033629b03276d1e102835",
+    "extension/gate1.mjs": "3f5ff138eabecbc1bf90f439a81326c881b4a9fc256e1991bee5e60cf4e635ba",
+    "extension/gate1_audit.mjs": "1bb9d07ef8f36340766a385b77e0b39f8b3c618e9e2a0e86d135178cff805071",
+    "extension/gate1_observe.mjs": "401cbc7c191580fc4ac3132705bc8a9447ef05526e94b2ac75cbb95cf3b9f818",
+    "extension/drill.py": "405c2fa54382775e304efbfa6f8785e285f2bcf9839af55038890c6f17c3c3f7",
+    "extension/browser.mjs": "8c8e7f6cb71de596d1c71a8b415581c3ce2ec911bdcb32dd717d5a32430bd15a",
+    "native_browser.py": "8c707382fb357a2f52b8833a38cffbe63adf8f80f23f82d58b69e7db980f3a24",
+    "native_browser_audit.mjs": "cb4dc15b16376ef48077535aa2c063738d6db9b556c88f9e50badd034f38c137",
+    "native_browser_observe.mjs": "62dc79e9066de8e88e0dabcd655c901625291e8d3224e0c1cb8b85944c7fc19a",
+    "owner_browser.py": "7cc27fecbb1ad1466962b029986805ae1b2cf21f43173312d9035495b855bd31"
+  },
+  "platform": "Darwin arm64",
+  "runs": [
+    {
+      "passed": true,
+      "verdict": {
+        "without_the_plugin": true,
+        "with_the_plugin": true,
+        "scenario_happened": true,
+        "classic_is_the_same": true,
+        "only_the_plugin_adds_requests": true,
+        "every_fault_and_broken_page_is_reported": true
+      },
+      "absent": [],
+      "undetected": [],
+      "classic_difference": [],
+      "classic_page_requests": {
+        "requests_per_load": {
+          "disabled": [
+            109,
+            109,
+            109
+          ],
+          "enabled": [
+            112,
+            112,
+            112
+          ]
+        },
+        "only_without_plugin": [],
+        "only_with_plugin": {
+          "GET /api/plugins/bots/assets/<hash>/static/page.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /workspace/extensions/bots/home": [
+            2,
+            2,
+            2
+          ]
+        },
+        "other_counts": {},
+        "plugin_files": {
+          "disabled": {
+            "first": [
+              {
+                "path": "/api/plugins",
+                "transferSize": 302,
+                "encodedBodySize": 2,
+                "decodedBodySize": 2,
+                "milliseconds": 15
+              }
+            ],
+            "later": [
+              {
+                "path": "/api/plugins",
+                "transferSize": 302,
+                "encodedBodySize": 2,
+                "decodedBodySize": 2,
+                "milliseconds": 9
+              }
+            ]
+          },
+          "enabled": {
+            "first": [
+              {
+                "path": "/api/plugins",
+                "transferSize": 1154,
+                "encodedBodySize": 854,
+                "decodedBodySize": 854,
+                "milliseconds": 13
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
+                "transferSize": 5891,
+                "encodedBodySize": 5591,
+                "decodedBodySize": 14948,
+                "milliseconds": 13
+              }
+            ],
+            "later": [
+              {
+                "path": "/api/plugins",
+                "transferSize": 1154,
+                "encodedBodySize": 854,
+                "decodedBodySize": 854,
+                "milliseconds": 10
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 5591,
+                "decodedBodySize": 14948,
+                "milliseconds": 0
+              }
+            ]
+          }
+        }
+      },
+      "late_classic_replies": {
+        "without the plugin": {
+          "1": [
+            0,
+            1
+          ],
+          "3": [
+            0,
+            5
+          ],
+          "rapid": [
+            0,
+            1
+          ]
+        },
+        "with the plugin": {
+          "1": [
+            0,
+            1
+          ],
+          "3": [
+            0,
+            5
+          ],
+          "rapid": [
+            0,
+            1
+          ]
+        },
+        "with the plugin, after a Bot": {
+          "1": [
+            0,
+            1
+          ],
+          "3": [
+            0,
+            5
+          ],
+          "rapid": [
+            0,
+            1
+          ]
+        }
+      },
+      "late_classic_calls": {
+        "disabled": {
+          "on_the_page_of_the_plugin": 0,
+          "on_pages_of_deerflow": 8
+        },
+        "enabled": {
+          "on_the_page_of_the_plugin": 6,
+          "on_pages_of_deerflow": 3
+        }
+      },
+      "disabled": {
+        "browser": "151.0.7922.34",
+        "finished": true,
+        "classic": {
+          "threads": [
+            "<chat A>"
+          ],
+          "runs": 13,
+          "contract": {
+            "create": {
+              "status": 200,
+              "type": "text/event-stream; charset=utf-8",
+              "request": [
+                "assistant_id",
+                "context",
+                "input",
+                "on_disconnect",
+                "stream_mode"
+              ]
+            },
+            "stream": {
+              "status": 200,
+              "partial": true,
+              "pointer": true
+            },
+            "inputs": {
+              "status": 200,
+              "target": true,
+              "mode": "queue",
+              "response": [
+                "context",
+                "created_at",
+                "id",
+                "message_id",
+                "mode",
+                "source",
+                "status",
+                "target_run_id",
+                "text"
+              ],
+              "followed": 200
+            },
+            "resume_stream": {
+              "status": 200,
+              "type": "text/event-stream; charset=utf-8"
+            },
+            "runs_after_inputs": 3,
+            "wait": {
+              "status": 200,
+              "reply": true,
+              "response": [
+                "artifacts",
+                "background_tasks",
+                "delegations",
+                "messages",
+                "skill_context",
+                "thread_data",
+                "tool_artifact_processed",
+                "tool_artifacts",
+                "uploaded_files",
+                "viewed_images"
+              ]
+            },
+            "command_resume": {
+              "without_pause": 409,
+              "pause": 200,
+              "reply_before": false,
+              "statuses_while_paused": [
+                "success",
+                "success",
+                "success",
+                "success",
+                "success"
+              ],
+              "status": 200,
+              "reply": true
+            },
+            "run_statuses": [
+              "success",
+              "success",
+              "success",
+              "success",
+              "success",
+              "success"
+            ]
+          }
+        },
+        "bots": {},
+        "phases": {
+          "return_without_bots": [
+            {
+              "crossings": 1,
+              "reply_shown": true,
+              "milliseconds": 109,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 55,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 203,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 99,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 206,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 106,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": "rapid",
+              "reply_shown": true,
+              "milliseconds": 209,
+              "needed_a_reload": false
+            }
+          ],
+          "plain_milliseconds": 859,
+          "without_plugin": {
+            "entries": 0,
+            "route": 404,
+            "unavailable_page": true
+          }
+        },
+        "ids": {
+          "A": "<account A>"
+        },
+        "page_errors": [],
+        "violations": [],
+        "counts": {
+          "requests": 2184,
+          "api_requests": 1190,
+          "bot_calls": 0,
+          "bot_host_paths": {},
+          "bot_calls_by_view": {},
+          "other_api_calls_by_view": {
+            "/workspace/chats": 33,
+            "/workspace/scheduled-tasks": 26,
+            "bots": 8,
+            "classic": 1123
+          },
+          "api_requests_without_fetch": {},
+          "calls_while_the_address_was_ahead_of_the_screen": {},
+          "late_classic_calls": {
+            "/workspace/chats: POST /api/langgraph/threads/<id>/history": 4,
+            "/workspace/scheduled-tasks: POST /api/langgraph/threads/<id>/history": 4
+          },
+          "observed_but_not_in_network": [],
+          "lost_with_replaced_document": [],
+          "in_network_but_not_observed": [],
+          "largest_pairing_gap": 24,
+          "aborted_before_send": 0,
+          "switches": 57,
+          "rapid_switches": 0,
+          "rapid_switch_median": null,
+          "rapid_switch_slowest": 0,
+          "cache_writes": 612,
+          "cache_keys": 43,
+          "storage_writes": 199,
+          "screens": {
+            "/workspace": 1,
+            "/workspace/chats": 7,
+            "/workspace/scheduled-tasks": 2,
+            "bots": 2,
+            "classic": 148
+          },
+          "documents": 13
+        },
+        "files_with_credentials": [],
+        "server_problems": [],
+        "server": {
+          "classic_runs": 13,
+          "bots": {}
+        }
+      },
+      "enabled": {
+        "browser": "151.0.7922.34",
+        "finished": true,
+        "negative_control": {
+          "faults": [
+            {
+              "rule": "bot-call-from-other-view",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "bot-call-from-other-view"
+              ]
+            },
+            {
+              "rule": "mixed-bot-identity",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "bot-call-from-other-view",
+                "mixed-bot-identity"
+              ]
+            },
+            {
+              "rule": "unattributed-bot-call",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "unattributed-bot-call"
+              ]
+            },
+            {
+              "rule": "classic-data-to-bot-host",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "bot-call-from-other-view",
+                "classic-data-to-bot-host",
+                "mixed-bot-identity"
+              ]
+            },
+            {
+              "rule": "desk-path",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "desk-path"
+              ]
+            },
+            {
+              "rule": "bot-data-to-classic",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "bot-data-to-classic"
+              ]
+            },
+            {
+              "rule": "bot-data-to-classic",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "bot-data-to-classic"
+              ]
+            },
+            {
+              "rule": "classic-thread-call-from-bot-view",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "classic-thread-call-from-bot-view"
+              ]
+            },
+            {
+              "rule": "third-origin",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "third-origin"
+              ]
+            },
+            {
+              "rule": "cache-foreign-data",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "cache-foreign-data"
+              ]
+            },
+            {
+              "rule": "cache-key-mixed",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "cache-key-mixed"
+              ]
+            },
+            {
+              "rule": "cache-key-shared",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "cache-foreign-data",
+                "cache-key-shared"
+              ]
+            },
+            {
+              "rule": "storage-bot-data",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "storage-bot-data"
+              ]
+            },
+            {
+              "rule": "foreign-text-on-screen",
+              "view": "Birch",
+              "caught": true,
+              "rules": [
+                "foreign-text-on-screen"
+              ]
+            },
+            {
+              "rule": "foreign-text-on-screen",
+              "view": "classic",
+              "caught": true,
+              "rules": [
+                "foreign-text-on-screen"
+              ]
+            },
+            {
+              "rule": "desk-call-from-classic-view",
+              "view": "classic",
+              "caught": true,
+              "rules": [
+                "desk-call-from-classic-view"
+              ]
+            },
+            {
+              "rule": "bot-call-from-another-page",
+              "view": "chats",
+              "caught": true,
+              "rules": [
+                "bot-call-from-another-page"
+              ]
+            }
+          ],
+          "missed": [],
+          "all_caught": true,
+          "classic_probe": "/api/threads/bot-<bot A>/state"
+        },
+        "broken_pages": {
+          "keeps asking after it was left": {
+            "served": true,
+            "violations": {
+              "desk-call-from-classic-view": 2
+            }
+          },
+          "a chat asks with the Bot opened first": {
+            "served": true,
+            "violations": {
+              "bot-call-from-other-view": 2,
+              "foreign-text-on-screen": 1
+            }
+          }
+        },
+        "classic": {
+          "threads": [
+            "<chat A>"
+          ],
+          "runs": 20,
+          "contract": {
+            "create": {
+              "status": 200,
+              "type": "text/event-stream; charset=utf-8",
+              "request": [
+                "assistant_id",
+                "context",
+                "input",
+                "on_disconnect",
+                "stream_mode"
+              ]
+            },
+            "stream": {
+              "status": 200,
+              "partial": true,
+              "pointer": true
+            },
+            "inputs": {
+              "status": 200,
+              "target": true,
+              "mode": "queue",
+              "response": [
+                "context",
+                "created_at",
+                "id",
+                "message_id",
+                "mode",
+                "source",
+                "status",
+                "target_run_id",
+                "text"
+              ],
+              "followed": 200
+            },
+            "resume_stream": {
+              "status": 200,
+              "type": "text/event-stream; charset=utf-8"
+            },
+            "runs_after_inputs": 3,
+            "wait": {
+              "status": 200,
+              "reply": true,
+              "response": [
+                "artifacts",
+                "background_tasks",
+                "delegations",
+                "messages",
+                "skill_context",
+                "thread_data",
+                "tool_artifact_processed",
+                "tool_artifacts",
+                "uploaded_files",
+                "viewed_images"
+              ]
+            },
+            "command_resume": {
+              "without_pause": 409,
+              "pause": 200,
+              "reply_before": false,
+              "statuses_while_paused": [
+                "success",
+                "success",
+                "success",
+                "success",
+                "success"
+              ],
+              "status": 200,
+              "reply": true
+            },
+            "run_statuses": [
+              "success",
+              "success",
+              "success",
+              "success",
+              "success",
+              "success"
+            ]
+          }
+        },
+        "bots": {
+          "Alder": {
+            "bot": "<bot A>",
+            "route": "<route A>",
+            "sent": [
+              "alder-first",
+              "hold-alder-rapid"
+            ],
+            "runs": [
+              "<run A>"
+            ]
+          },
+          "Birch": {
+            "bot": "<bot B>",
+            "route": "<route B>",
+            "sent": [
+              "birch-first",
+              "hold-birch-rapid"
+            ],
+            "runs": [
+              "<run B>"
+            ]
+          }
+        },
+        "phases": {
+          "return_without_bots": [
+            {
+              "crossings": 1,
+              "reply_shown": true,
+              "milliseconds": 102,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 102,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 198,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 118,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 116,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 117,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": "rapid",
+              "reply_shown": true,
+              "milliseconds": 120,
+              "needed_a_reload": false
+            }
+          ],
+          "plain_milliseconds": 750,
+          "return_via_bot": [
+            {
+              "crossings": 1,
+              "reply_shown": true,
+              "milliseconds": 120,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 206,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 120,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 209,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 208,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 128,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": "rapid",
+              "reply_shown": true,
+              "milliseconds": 95,
+              "needed_a_reload": false
+            }
+          ],
+          "held_before_switching": {
+            "classic": true,
+            "bots": true
+          },
+          "open_streams": {
+            "in_the_chat_of_a_bot": 1,
+            "in_classic": 0
+          },
+          "rapid_milliseconds": 1261,
+          "held_after_switching": {
+            "classic": true,
+            "bots": true
+          },
+          "joined_while_switching": {
+            "Alder": 7,
+            "Birch": 7,
+            "classic": 5
+          },
+          "first_shown": {
+            "Birch": 1,
+            "Alder": 1
+          },
+          "same_document": true,
+          "same_query_client": true,
+          "replies": {
+            "Alder": 1,
+            "Birch": 1,
+            "classic": 1
+          },
+          "stored": {
+            "classic": 1,
+            "Alder": 1,
+            "Birch": 1
+          }
+        },
+        "ids": {
+          "A": "<account A>"
+        },
+        "page_errors": [],
+        "violations": [],
+        "counts": {
+          "requests": 3972,
+          "api_requests": 2424,
+          "bot_calls": 111,
+          "bot_host_paths": {
+            "POST /bots": 37,
+            "POST /history": 53,
+            "POST /send": 4,
+            "POST /stream": 17
+          },
+          "bot_calls_by_view": {
+            "Alder": 44,
+            "Birch": 33,
+            "bots": 34
+          },
+          "other_api_calls_by_view": {
+            "/workspace/chats": 30,
+            "/workspace/scheduled-tasks": 25,
+            "bots": 10,
+            "classic": 2229
+          },
+          "api_requests_without_fetch": {
+            "script /api/plugins/bots/assets/<hash>/static/page.mjs": 19
+          },
+          "calls_while_the_address_was_ahead_of_the_screen": {},
+          "late_classic_calls": {
+            "/workspace/chats: POST /api/langgraph/threads/<id>/history": 1,
+            "/workspace/scheduled-tasks: POST /api/langgraph/threads/<id>/history": 2,
+            "page of the plugin: POST /api/langgraph/threads/<id>/history": 6
+          },
+          "observed_but_not_in_network": [],
+          "lost_with_replaced_document": [],
+          "in_network_but_not_observed": [],
+          "largest_pairing_gap": 31,
+          "aborted_before_send": 1,
+          "switches": 133,
+          "rapid_switches": 18,
+          "rapid_switch_median": 33,
+          "rapid_switch_slowest": 170,
+          "cache_writes": 996,
+          "cache_keys": 50,
+          "storage_writes": 373,
+          "screens": {
+            "/workspace": 1,
+            "/workspace/chats": 7,
+            "/workspace/scheduled-tasks": 2,
+            "Alder": 25,
+            "Birch": 13,
+            "bots": 25,
+            "classic": 256
+          },
+          "documents": 21
+        },
+        "files_with_credentials": [],
+        "server_problems": [],
+        "server": {
+          "classic_runs": 20,
+          "bots": {
+            "Alder": {
+              "messages": 2,
+              "runs": 2
+            },
+            "Birch": {
+              "messages": 2,
+              "runs": 2
+            }
+          }
+        }
+      }
+    }
+  ]
+}
