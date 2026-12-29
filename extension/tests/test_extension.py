@@ -324,11 +324,21 @@ def test_install_contributes_one_page_and_one_route():
         package.install(registry, {'desk_url': 'http://127.0.0.1:8787', 'token': 'x'})
 
 
-def test_the_browser_module_keeps_no_state_outside_its_mount():
-    code = (HERE.parent / 'deerflow_extension_bots/static/page.mjs').read_text()
-    assert not re.search(r'^(let|var) ', code, re.MULTILINE)
+STATIC = HERE.parent / 'deerflow_extension_bots/static'
+
+
+@pytest.mark.parametrize('file', sorted(STATIC.glob('*.mjs')), ids=lambda file: file.name)
+def test_a_browser_module_keeps_no_state_outside_its_mount(file):
+    code = file.read_text()
+    assert not re.search(r'^(export )?(let|var) ', code, re.MULTILINE)
+    assert not re.search(r'^(export )?const \w+ = new (Map|Set|WeakMap)', code, re.MULTILINE)
     assert not re.search(r'localStorage|sessionStorage|indexedDB|innerHTML *=|\bwindow\b|globalThis', code)
 
 
-def test_browser_module():
-    subprocess.run(['node', '--test', str(HERE / 'page.test.mjs'), str(HERE / 'mount.test.mjs')], check=True, timeout=60)
+def test_the_manifest_names_every_browser_file():
+    manifest = json.loads((STATIC.parent / 'ui_manifest.json').read_text())
+    assert manifest['files'] == sorted(f'static/{file.name}' for file in STATIC.iterdir()) and manifest['entry'] in manifest['files']
+
+
+def test_browser_modules():
+    subprocess.run(['node', '--test', *map(str, sorted(HERE.glob('*.test.mjs')))], check=True, timeout=120)

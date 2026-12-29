@@ -1,0 +1,259 @@
+import assert from 'node:assert/strict';
+import {afterEach, beforeEach, test} from 'node:test';
+
+import {ALDER, answer, BIRCH, settle, start, stop} from './harness.mjs';
+
+const OPEN = {seq: 1, text: 'first', reply: null, run_id: 'run-1'};
+const DONE = {...OPEN, reply: 'done'};
+const part = (content, id = 'm1') => [{id, content}];
+let page;
+beforeEach(() => { page = start(); });
+afterEach(() => stop(page));
+const bottom = () => page.root.all(element => element.scrolled !== undefined || element.top !== undefined)[0];
+
+test('an older history cannot replace a newer one', async () => {
+  await page.openBot(ALDER, {...DONE});
+  await page.pass(2000);
+  const older = page.next('history');
+  await page.say('second');
+  await page.reply('send', {bot: 'alder', seq: 2}, 202);
+  await page.reply('history', [{seq: 2, text: 'second', reply: 'final answer', run_id: 'run-2'}]);
+  older.resolve(answer([{seq: 2, text: 'second', reply: null, run_id: 'run-2'}]));
+  await settle();
+  assert.match(page.text(), /final answer/);
+  assert.equal(page.count('stream'), 0);
+  await page.pass(2000);
+  assert.equal(page.count('history'), 1);
+});
+
+test('a live reply grows, survives a new join without going back, and ends with the stored text', async () => {
+  await page.openBot(ALDER, OPEN);
+  const first = await page.join();
+  assert.deepEqual(first.request.body, {bot: 'alder', route: 'r1', seq: 1, run_id: 'run-1'});
+  await first.write('messages', part('one '));
+  assert.match(page.text(), /one /);
+  await first.write('messages', part('two'));
+  assert.match(page.text(), /one two/);
+  await page.pass(2000);
+  await page.reply('history', [OPEN]);
+  assert.equal(page.count('stream'), 0, 'the same Run is joined once');
+  await first.write('end', null);
+  await page.reply('history', [{...OPEN, reply: 'one two three'}]);
+  assert.match(page.text(), /one two three/);
+});
+
+test('a stored reply is final, also when the stream still sends', async () => {
+  await page.openBot(ALDER, OPEN);
+  const {write} = await page.join();
+  await write('messages', part('draft '));
+  await page.pass(2000);
+  await page.reply('history', [{...OPEN, reply: 'final'}]);
+  await write('messages', part('draft and more'));
+  assert.match(page.text(), /final/);
+  assert.doesNotMatch(page.text(), /draft/);
+});
+
+test('a lost stream is joined again after a pause, and a replay does not shorten the text', async () => {
+  await page.openBot(ALDER, OPEN);
+  page.next('stream').resolve(new Response('event: messages\ndata: [{"id":"m1","content":"one two"}]\n\n'));
+  await settle();
+  await page.pass(900);
+  assert.equal(page.count('stream'), 0);
+  await page.pass(100);
+  const again = await page.join();
+  await again.write('messages', part('one '));
+  assert.match(page.text(), /one two/);
+  assert.doesNotMatch(page.text(), /latest part/);
+  await again.write('metadata', {partial: true});
+  assert.match(page.text(), /latest part/);
+});
+
+test('leaving a chat ends its requests, and its late frames change nothing', async () => {
+  await page.openBot(ALDER, OPEN);
+  const {request, write} = await page.join();
+  await page.pass(2000);
+  const history = page.next('history');
+  await page.press('All Bots');
+  assert.ok(request.signal.aborted && history.signal.aborted);
+  await write('messages', part('belated'));
+  assert.doesNotMatch(page.text(), /belated/);
+  await page.pass(2000);
+  assert.equal(page.count('history'), 0);
+});
+
+test('a message is sent once, and again with the same ID after an unknown end, also from a chat that was opened again', async () => {
+  await page.openBot();
+  await page.say('hello');
+  assert.equal(await page.press('Send'), false);
+  void page.composer().form().requestSubmit();
+  assert.equal(page.count('send'), 1, 'a second click or Enter sends nothing');
+  const {id} = page.next('send').body;
+  await page.press('All Bots');
+  page.bots()[0].press();
+  await page.reply('history', []);
+  assert.equal(page.composer().value, 'hello');
+  assert.match(page.text(), /will not be stored twice/);
+  await page.press('Send');
+  assert.equal(page.waiting.at(-1).body.id, id);
+  await page.reply('send', {code: 'unavailable'}, 503);
+  assert.equal(page.composer().value, 'hello');
+  await page.press('Send');
+  assert.equal((await page.reply('send', {bot: 'alder', seq: 1}, 202)).body.id, id);
+  assert.equal(page.composer().value, '');
+  assert.equal(page.alerts().length, 0);
+  await page.press('All Bots');
+  page.bots()[0].press();
+  assert.equal(page.composer().value, '', 'a sent text does not come back');
+  await page.say('hello');
+  assert.notEqual(page.next('send').body.id, id, 'the same words are a new message after a success');
+});
+
+test('other words after an unknown end are another message', async () => {
+  await page.openBot();
+  await page.say('hello');
+  const {id} = (await page.reply('send', {code: 'unavailable'}, 503)).body;
+  await page.say('hello again');
+  assert.notEqual(page.next('send').body.id, id);
+});
+
+test('a message that is refused is not offered as safe to repeat', async () => {
+  await page.openBot();
+  await page.say('hello');
+  const {id} = (await page.reply('send', {code: 'conflict'}, 409)).body;
+  assert.match(page.text(), /did not accept/);
+  await page.press('All Bots');
+  page.bots()[0].press();
+  assert.equal(page.composer().value, 'hello');
+  assert.doesNotMatch(page.text(), /will not be stored twice/);
+  await page.press('Send');
+  assert.notEqual(page.next('send').body.id, id);
+});
+
+test('each Bot keeps its own unsent text, also through its settings', async () => {
+  await page.openBot(ALDER);
+  page.composer().enter('for Alder');
+  await page.press('Bot settings');
+  await page.press('All Bots');
+  page.bots()[1].press();
+  assert.equal(page.composer().value, '');
+  page.composer().enter('for Birch');
+  await page.press('All Bots');
+  page.bots()[0].press();
+  assert.equal(page.composer().value, 'for Alder');
+});
+
+test('Enter sends, Shift+Enter and the Enter of an input method do not', async () => {
+  await page.openBot();
+  const press = async event => {
+    let kept = true;
+    page.composer().enter('hello');
+    page.composer().onkeydown({key: 'Enter', preventDefault() { kept = false; }, ...event});
+    await settle();
+    return [kept, page.calls('send')];
+  };
+  assert.deepEqual(await press({shiftKey: true}), [true, 0]);
+  assert.deepEqual(await press({isComposing: true}), [true, 0]);
+  assert.deepEqual(await press({keyCode: 229}), [true, 0]);
+  assert.deepEqual(await press({key: 'a'}), [true, 0]);
+  assert.deepEqual(await press({}), [false, 1]);
+});
+
+test('a desk that is away is announced and asked again, and the chat stays', async () => {
+  await page.openBot(ALDER, DONE);
+  await page.pass(2000);
+  await page.reply('history', {code: 'unavailable'}, 503);
+  assert.match(page.text(), /not available[^]*done/);
+  await page.pass(2000);
+  await page.reply('history', [DONE]);
+  assert.equal(page.alerts().length, 0);
+});
+
+test('a message without a Run is asked for quickly for a short time only', async () => {
+  await page.openBot();
+  await page.say('hello');
+  await page.reply('send', {bot: 'alder', seq: 1}, 202);
+  let asked = 0;
+  for (let passed = 0; passed < 60000; passed += 500) {
+    if (page.count('history')) {
+      asked += 1;
+      await page.reply('history', [{seq: 1, text: 'hello', reply: null, run_id: null}]);
+    }
+    await page.pass(500);
+  }
+  assert.ok(asked > 35 && asked < 55, String(asked));
+});
+
+test('an empty chat greets with three starters, which fill the field and send nothing', async () => {
+  await page.openBot(ALDER);
+  assert.match(page.text(), /Hi, I am Alder/);
+  await page.press('Help me plan my week');
+  assert.equal(page.composer().value, 'Help me plan my week');
+  assert.equal(page.focused(), page.composer());
+  assert.equal(page.calls('send'), 0);
+  await page.pass(2000);
+  await page.reply('history', [DONE]);
+  assert.doesNotMatch(page.text(), /Hi, I am Alder/);
+});
+
+test('the chat follows a reply only while the reader is at the end', async () => {
+  await page.openBot(ALDER, OPEN);
+  const end = bottom();
+  const {write} = await page.join();
+  const before = end.scrolled;
+  await write('messages', part('one '));
+  assert.equal(end.scrolled, before + 1);
+  end.top = 5000;
+  await write('messages', part('two'));
+  assert.equal(end.scrolled, before + 1, 'someone who reads above stays there');
+});
+
+test('a held Bot says so and takes messages, a blocked one does not', async () => {
+  await page.openBot(ALDER);
+  await page.poll([{...ALDER, held: true}, BIRCH]);
+  assert.match(page.text(), /cannot verify its owner/);
+  assert.equal(page.composer().enter('waits'), true);
+  await page.poll([{...ALDER, phase: 'blocked'}, BIRCH]);
+  assert.match(page.text(), /paused by an error/);
+  assert.equal(page.composer().enter('x'), false);
+  void page.composer().form().requestSubmit();
+  await settle();
+  assert.equal(page.calls('send'), 0);
+  assert.equal(page.hasButton('Retry queue'), false, 'only a Bot that the Host offers to retry');
+});
+
+test('a retry of the queue warns first, is sent once, and is offered again only with a new token', async () => {
+  const stopped = {...ALDER, phase: 'blocked', editable_blocked: true, retry_token: 't1'};
+  await page.openBot(ALDER);
+  await page.poll([stopped, BIRCH]);
+  await page.press('Retry queue');
+  assert.match(page.text(), /may run tools twice/);
+  assert.equal(page.calls('retry'), 0);
+  await page.press('Cancel');
+  await page.press('Retry queue');
+  const confirm = page.button('Confirm retry');
+  confirm.press();
+  confirm.onclick();
+  await settle();
+  assert.equal(page.calls('retry'), 1);
+  assert.deepEqual((await page.reply('retry', {code: 'no_answer'}, 504)).body, {bot: 'alder', route: 'r1', retry_token: 't1'});
+  assert.match(page.text(), /Could not confirm the retry/);
+  assert.equal(page.hasButton('Retry queue'), false);
+  await page.poll([stopped, BIRCH]);
+  assert.equal(page.hasButton('Retry queue'), false);
+  await page.poll([{...stopped, retry_token: 't2'}, BIRCH]);
+  await page.press('Retry queue');
+  await page.press('Confirm retry');
+  assert.equal((await page.reply('retry', {retrying: 'alder'})).body.retry_token, 't2');
+  assert.match(page.text(), /accepted the retry/);
+});
+
+test('a blocked Bot is not joined, and is joined again when it runs', async () => {
+  await page.poll([{...ALDER, phase: 'blocked'}]);
+  page.bots()[0].press();
+  await page.reply('history', [OPEN]);
+  assert.equal(page.calls('stream'), 0);
+  await page.poll([{...ALDER, phase: 'active'}]);
+  await page.pass(2000);
+  await page.reply('history', [OPEN]);
+  assert.equal(page.calls('stream'), 1);
+});

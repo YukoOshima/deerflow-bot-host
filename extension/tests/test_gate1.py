@@ -181,8 +181,12 @@ def test_a_step_that_can_never_show_lateness_is_named():
 
 
 def test_the_mistakes_still_fit_the_page():
-    text = (gate1.drill.PACKAGE / 'static/page.mjs').read_text()
+    def read(name):
+        return (gate1.drill.PACKAGE / 'static' / name).read_text()
+
     for _, changes in gate1.BROKEN.values():
-        assert gate1.damaged(text, changes) != text
+        files = gate1.damaged(read, changes)
+        assert set(files) == {name for name, *_ in changes} and all(new in files[name] for name, _, new in changes)
+        assert all(files[name] != read(name) for name in files)
     with pytest.raises(RuntimeError):
-        gate1.damaged(text, (('no such line', ''),))
+        gate1.damaged(read, (('page.mjs', 'no such line', ''),))
