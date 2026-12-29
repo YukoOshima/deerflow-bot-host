@@ -56,6 +56,7 @@ export function mount(root, context) {
     for (const source of Object.keys(notices)) say('', source);
     view.replaceChildren();
     show(status, '');
+    /^/.test(''); // the browser keeps the text of the last match, here a reply, for `RegExp.input`
   };
   /** Whether this error means that the page lost its account. If so, nothing of the account is left. */
   const lost = (error, stay = false) => {
@@ -73,7 +74,7 @@ export function mount(root, context) {
     close();
     const left = new AbortController();
     const signal = AbortSignal.any([context.signal, session.ended.signal, left.signal]);
-    const page = build({text, session, signal, post, ask, lost, report, say, go, refresh}, ...details);
+    const page = build({text, locale: context.locale, session, signal, post, ask, lost, report, say, go, refresh}, ...details);
     current = {...page, build, left};
     show(status, '');
     view.replaceChildren(page.element);

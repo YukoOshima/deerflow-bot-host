@@ -4,6 +4,7 @@ import {test} from 'node:test';
 
 import {framesOf, kindOf} from '../deerflow_extension_bots/static/api.mjs';
 import {textFor} from '../deerflow_extension_bots/static/text.mjs';
+import {ALDER, start, stop} from './harness.mjs';
 
 test('a refusal without a code is the Gateway\'s and means another account', () => {
   assert.equal(kindOf(409, {detail: 'Account changed; reload this extension view.'}), 'changed');
@@ -28,6 +29,18 @@ test('frames survive any split of the bytes, heartbeats are skipped, a cut frame
     const found = [];
     for await (const item of framesOf(body)) found.push(item);
     assert.deepEqual(found, [{event: 'messages', data: [{content: '可见 text'}]}, {event: 'end', data: null}]);
+  }
+});
+
+test('an account that is gone leaves no reply in the last match of the browser', async () => {
+  const page = start();
+  try {
+    await page.openBot(ALDER, {seq: 1, text: 'a', reply: 'private **reply**', run_id: 'run-1'});
+    /private/.test('private');
+    page.close();
+    assert.equal(RegExp.input, '');
+  } finally {
+    stop(page);
   }
 });
 

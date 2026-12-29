@@ -24,6 +24,7 @@ import idle_snapshot
 import model_proxy
 import owner
 import sentinel
+import unit_files
 import webhook
 from catalog import Catalog, needs_catalog
 from consumer import turn_timeout
@@ -35,6 +36,7 @@ from control import (
     EventConflict,
     InvalidReceipt,
     StaleProfile,
+    owner_thread,
     validate_policy,
 )
 from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime
@@ -74,6 +76,7 @@ class UnknownBot(ValueError):
 
 ITEM_FAILURES = ((SessionEnded, 'session'), (PermissionError, 'owner'), (UnknownBot, 'unknown_bot'), (StaleProfile, 'stale_selection'),
                  (ValueError, 'invalid'))
+FILE_FAILURES = ((UnknownBot, 'unknown_bot'), (unit_files.Missing, 'missing'), (unit_files.TooLarge, 'large'), (ValueError, 'invalid'))
 
 
 def command_failure(error, desk):
@@ -1021,6 +1024,39 @@ class Host:
         selected()
         return worker, change, gate
 
+    def desk_file_request(self, account, command):
+        """The work of a file command from a desk, and a check that its Bot is still the same one.
+
+        The files are read without the command lock. A registration ends only after its directory is gone, and its ID
+        never returns, so an answer between two equal checks holds files of this registration only.
+        """
+        if (account is not None) != bool(self.owners):
+            raise ValueError('the desk and the host run in different modes')
+        match command:
+            case ['files', str() as bot, str() as route]:
+                work = unit_files.listing
+            case ['file', str() as bot, str() as route, str() as path]:
+                def work(root, thread):
+                    return unit_files.read(root, thread, path)
+            case _:
+                raise ValueError('expected files <bot> <route> or file <bot> <route> <path>')
+        if not self.store.selection(bot, route, account):
+            raise UnknownBot
+        if self.cloud:
+            return None
+        worker = self.pumps.get(bot)
+        if not worker:
+            raise Unavailable('the Bot is starting')
+
+        def answer():
+            found = work(worker.runtime.root, owner_thread(bot))
+            selected = self.store.selection(bot, route, account)
+            if not selected or selected[0] != worker.registration_id:
+                raise UnknownBot
+            return found
+
+        return answer
+
     def answer_items(self, worker, change, gate=None, patience=None):
         """Wait for the pump of one registration, without the command lock. Every wait here has an end."""
         patience = VISIT_WAIT if patience is None else patience
@@ -1187,7 +1223,7 @@ class Handler(socketserver.StreamRequestHandler):
         self.wfile.write(b'{"stream":true}\n')
         try:
             with httpx.Client(base_url=client.base_url, headers=headers, cookies=cookies, trust_env=False, timeout=45) as upstream:
-                for frame in follow(upstream, 'bot-' + bot, run_id):
+                for frame in follow(upstream, owner_thread(bot), run_id):
                     if (worker.shutdown.is_set() or worker.revoked.is_set() or worker.runtime.client is not client or client.is_closed
                             or not self.server.host.current_turn(bot, route, seq, run_id)):
                         break
@@ -1229,6 +1265,17 @@ class Handler(socketserver.StreamRequestHandler):
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
             return item_failure(error, sent=True)
         return {'answer': answer}
+
+    def desk_files(self, account, command):
+        """Answer a file command of a desk with `answer` or `failure`. It neither wakes the Bot nor changes anything."""
+        try:
+            with self.server.commands:
+                if self.server.closing:
+                    raise Unavailable('host stopping')
+                work = self.server.host.desk_file_request(account, command)
+            return {'answer': work()} if work else {'failure': 'unsupported'}
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+            return {'failure': next((code for kind, code in FILE_FAILURES if isinstance(error, kind)), 'unavailable')}
 
     def run(self, command):
         host = self.server.host
@@ -1284,6 +1331,8 @@ class Handler(socketserver.StreamRequestHandler):
                         self.server.subscribers.release()
                 case ['desk', account, ['items' | 'item', *_] as item_command]:
                     result = self.desk_items(account, item_command)
+                case ['desk', account, ['files' | 'file', *_] as file_command]:
+                    result = self.desk_files(account, file_command)
                 case _:
                     result = self.run(command)
         except (*COMMAND_ERRORS, owner.Unverified) as error:

@@ -116,6 +116,42 @@ export const STYLE = `
   .turn { display: grid; gap: 16px; }
   .turn p { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
   .turn .note { font-size: 14px; }
+  .reply, .document { min-width: 0; overflow-wrap: anywhere; }
+  .markdown :is(ul, ol, h5, h6, blockquote, pre), .document > pre { margin: 0; }
+  .markdown > * + *, .markdown li > * + *, .markdown blockquote > * + * { margin-top: 12px; }
+  .markdown p { white-space: pre-wrap; }
+  .markdown :is(h3, h4, h5, h6) { font-size: 1em; font-weight: 600; line-height: 1.4; }
+  .markdown h3 { font-size: 1.25em; }
+  .markdown h4 { font-size: 1.125em; }
+  .markdown * + :is(h3, h4, h5, h6) { margin-top: 20px; }
+  .markdown :is(ul, ol) { display: grid; gap: 6px; padding: 0 0 0 24px; list-style: disc; }
+  .markdown ol { list-style: decimal; }
+  .markdown li > :is(ul, ol) { margin-top: 6px; }
+  .markdown blockquote { padding-left: 14px; border-left: 3px solid var(--border, #8885); color: var(--muted-foreground, #777); }
+  .markdown hr { height: 1px; border: 0; background: var(--border, #8885); }
+  .markdown code { padding: 1px 5px; border-radius: 5px; background: var(--muted, #8882); font: .9em ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .markdown pre, .document > pre { padding: 12px; border-radius: 10px; overflow-x: auto; background: var(--muted, #8882); font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .markdown pre code { padding: 0; background: none; font: inherit; }
+  .markdown .wide { overflow-x: auto; }
+  .markdown table { border-collapse: collapse; font-size: .9em; overflow-wrap: normal; }
+  .markdown :is(th, td) { min-width: 72px; padding: 6px 12px; border: 1px solid var(--border, #8885); text-align: left; vertical-align: top; }
+  .markdown th { font-weight: 600; background: var(--muted, #8881); }
+  .markdown a, .markdown .file { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+  button.file { display: inline; width: auto; min-height: 0 !important; padding: 0; border: 0; border-radius: 4px; font: inherit; text-align: left; overflow-wrap: anywhere; }
+  button.file:hover { background: transparent; text-decoration-thickness: 2px; }
+
+  .files button { width: 100%; justify-content: flex-start; padding: 8px 12px; text-align: left; font-weight: 400; }
+  .files .words > span { overflow-wrap: anywhere; }
+  .viewer { width: min(880px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 48px); margin: auto; padding: 0; border: 1px solid var(--border, #8885); border-radius: 14px;
+    color: var(--foreground, CanvasText); background: var(--background, Canvas); font-size: 15px; overflow: hidden; }
+  .viewer[open] { display: flex; flex-direction: column; }
+  .viewer::backdrop { background: #0008; }
+  .viewer .between { padding: 12px 12px 12px 20px; border-bottom: 1px solid var(--border, #8885); }
+  .viewer h2 { min-width: 0; font-size: 16px; overflow-wrap: anywhere; }
+  .viewer .row { flex: none; flex-wrap: nowrap; }
+  .viewer .content { display: grid; gap: 12px; min-height: 96px; padding: 20px; overflow: auto; }
+  .document > pre { white-space: pre-wrap; }
+  .document img { display: block; max-width: 100%; margin: 0 auto; }
   .turn .asked { width: fit-content; max-width: 85%; margin-left: auto; padding: 8px 16px; border-radius: 14px; background: var(--secondary, #8882); }
   .latest { font-size: 14px; text-align: center; }
   .welcome { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; min-height: 288px; text-align: center; font-size: 14px; }

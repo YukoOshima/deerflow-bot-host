@@ -125,6 +125,9 @@ class Services(owned.Services):
                 self.desk.send_signal(signal.SIGSTOP)
             case {'op': 'desk-thaw'}:
                 self.desk.send_signal(signal.SIGCONT)
+            case {'op': 'unit-user', 'bot': bot}:
+                (user,), = native.rows(self.state / f'units/{bot}/db/deerflow.db', 'SELECT DISTINCT user_id FROM runs')
+                return {'user': user}
             case {'op': 'plugin', 'state': state}:
                 self.stop_gateway()
                 self.configure(state)

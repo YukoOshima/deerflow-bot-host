@@ -28,6 +28,8 @@ SHAPES = {
     'update': [{**SELECTION, **PROFILE}],
     'delete': [CHAT],
     'retry': [{**CHAT, 'retry_token': str}],
+    'files': [CHAT],
+    'file': [{**CHAT, 'path': str}],
     'items': [SELECTION],
     'item': [{**SELECTION, 'action': 'create', 'key': str, 'title': str}, MOVE, {**MOVE, 'prompt': str}],
 }
@@ -38,12 +40,15 @@ ANSWER_LIMIT = 8 * 1024 * 1024
 # The Next.js proxy gives up after 30 silent seconds, so the catalog has less. An Item can wait behind a running turn;
 # the page waits 60 seconds for it, and this route ends a little earlier, so that the page still gets an answer.
 ANSWER_WAIT = {'bots': 6, 'history': 6, 'send': 15, 'stream': 15, 'options': 25, 'create': 25, 'update': 25, 'delete': 15, 'retry': 15,
+               'files': 15, 'file': 25,
                'items': 55, 'item': 55}
 IDLE_LIMIT = 50
 CREDENTIALS = ('access_token', 'csrf_token')
 # The desk's 401 becomes 403: the page's fetch leaves for /login on every 401, and the Gateway has just accepted this session.
 REFUSALS = {400: (400, 'invalid'), 401: (403, 'session'), 403: (403, 'no_access'), 409: (409, 'conflict'), 412: (412, 'stale'),
             413: (400, 'invalid')}
+# A desk from before this operation answers 404 for `files`.
+FILES = {'files': {404: 'unsupported', 501: 'unsupported'}, 'file': {404: 'missing', 413: 'large', 501: 'unsupported'}}
 ITEMS = ('items', 'item')
 # After these were sent, a missing answer is 504 and not 503: the desk can have done the work.
 LOST = ('create', 'update', 'delete', 'retry', *ITEMS)
@@ -90,6 +95,8 @@ async def refused(operation, upstream):
         known = status, 'refused'
     elif operation == 'create' and status == 422:
         known = status, 'limit'
+    elif status in FILES.get(operation, ()):
+        known = status, FILES[operation][status]
     else:
         known = REFUSALS.get(status) or ((504, 'no_answer') if operation in LOST and status != 503 else (503, 'unavailable'))
     if operation not in ITEMS:

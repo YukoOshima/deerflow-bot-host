@@ -764,6 +764,75 @@ def test_an_owner_reads_creates_and_moves_items_and_polling_never_wakes_a_bot(pa
     assert [ask_item(alice, selected(alice, 'crane'))[1], panel.service.store.catalog()[0]['tail']] == [{'items': []}, 0]
 
 
+def files_of(unit, thread=None):
+    folder = unit.root / 'home/users/default/threads' / (thread or 'bot-' + unit.root.name) / 'user-data/outputs'
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def test_an_owner_reads_the_files_of_a_sleeping_bot_and_nobody_else_does(panel, monkeypatch):
+    unit = panel.service.pumps['heron'].runtime
+    chat = {'bot': 'heron', 'route': 'heron-room'}
+    assert panel.alice.post('/files', json=chat).json() == {'files': [], 'more': False}
+    (files_of(unit) / '报告.md').write_text('# mine')
+    (files_of(unit, 'ext-' + '0' * 32) / 'theirs.md').write_text('of another chat')
+    shown, = panel.alice.post('/files', json=chat).json()['files']
+    assert shown['path'] == 'outputs/报告.md' and shown['size'] == 6
+
+    def ask(client, **fields):
+        return client.post('/file', json={**chat, 'path': 'outputs/报告.md', **fields})
+
+    answer = ask(panel.alice)
+    assert answer.json() == {'path': 'outputs/报告.md', 'content': 'IyBtaW5l'} and answer.headers['cache-control'] == 'no-store'
+    assert not unit.boots and panel.service.pumps['heron'].phase == 'stopped'
+    assert [ask(panel.alice, path=path).status_code for path in ('outputs/other', 'outputs/theirs.md', 'outputs/../../secret')] == [404] * 3
+    monkeypatch.setattr(host.unit_files, 'MAX_FILE', 5)
+    assert ask(panel.alice).status_code == 413
+    for refused in (ask(panel.bob), ask(panel.alice, bot='crane'), ask(panel.alice, bot='nobody'), panel.bob.post('/files', json=chat)):
+        assert refused.status_code == 409 and '报告' not in refused.text
+    assert [panel.alice.post('/file', json=body).status_code for body in (chat, {**chat, 'path': 1}, {**chat, 'path': 'a', 'more': 'b'})] == [400] * 3
+
+
+@pytest.mark.parametrize('operation', ['files', 'file'])
+def test_no_file_of_an_ended_registration_reaches_its_successor(panel, monkeypatch, operation):
+    unit = panel.service.pumps['heron'].runtime
+    (files_of(unit) / 'a').write_text('old')
+    name = {'files': 'listing', 'file': 'read'}[operation]
+    work = getattr(host.unit_files, name)
+
+    def replaced(*args):
+        found = work(*args)
+        register_again(panel.service.store)
+        return found
+
+    monkeypatch.setattr(host.unit_files, name, replaced)
+    answer = panel.alice.post('/' + operation, json={'bot': 'heron', 'route': 'heron-room', **({'path': 'outputs/a'} if operation == 'file' else {})})
+    assert answer.status_code == 409
+
+
+def test_a_slow_disk_holds_up_no_other_command_and_a_failure_tells_no_detail(panel, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(root, thread):
+        entered.set()
+        assert release.wait(10)
+        raise PermissionError(str(root))
+
+    monkeypatch.setattr(host.unit_files, 'listing', slow)
+    chat = {'bot': 'heron', 'route': 'heron-room'}
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(panel.alice.post, '/files', json=chat)
+        try:
+            assert entered.wait(5)
+            assert host.request_host(panel.server.control, ['status'])
+        finally:
+            release.set()
+        assert waiting.result().status_code == 503 and str(panel.service.root) not in waiting.result().text
+    monkeypatch.setattr(panel.service, 'cloud', object())
+    assert panel.alice.post('/files', json=chat).status_code == 501
+    monkeypatch.setattr(panel.service, 'cloud', None)
+
+
 def test_a_client_id_belongs_to_one_account_and_makes_one_bot(panel):
     alice, bob, service = panel.alice, panel.bob, panel.service
     policy = {'avatar': 'bot', 'model': 'default', 'skills': [], 'tools': []}
