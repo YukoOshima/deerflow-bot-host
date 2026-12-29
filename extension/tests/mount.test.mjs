@@ -114,12 +114,20 @@ test('a Bot that looks like the one before it opens its own chat', async () => {
   assert.deepEqual(page.next('history').body, {bot: 'other', route: 'r2'});
 });
 
-test('a closed page asks for nothing more, also while it waits to join again', async () => {
-  await page.openBot({seq: 1, text: 'first', reply: null, run_id: 'run-1'});
+test('a closed page leaves no timer, also while two turns wait to join again', async () => {
+  const timers = new Set();
+  const {setTimeout: start, clearTimeout: stop} = globalThis;
+  mock.method(globalThis, 'setTimeout', (run, ...rest) => {
+    const timer = start(() => { timers.delete(timer); run(); }, ...rest);
+    timers.add(timer);
+    return timer;
+  });
+  mock.method(globalThis, 'clearTimeout', timer => { timers.delete(timer); stop(timer); });
+  await page.openBot({seq: 1, text: 'first', reply: null, run_id: 'run-1'}, {seq: 2, text: 'second', reply: null, run_id: 'run-2'});
   await page.reply('stream', {code: 'unavailable'}, 503);
+  await page.reply('stream', {code: 'unavailable'}, 503);
+  assert.equal(timers.size, 4, 'the list, the history and two turns');
   page.close();
-  const before = page.waiting.length;
-  mock.timers.tick(60000);
-  await settle();
-  assert.equal(page.waiting.length, before);
+  assert.equal(timers.size, 0);
+  mock.restoreAll();
 });

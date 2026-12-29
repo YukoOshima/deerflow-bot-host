@@ -364,6 +364,8 @@ try {
   await box(first).fill('alder-draft');
   const second = await open(user, 'second', '/workspace/chats/new');
   const stale = await documentOf(first);
+  const held = async () => ({name: await heapHolds(first, 'Alder'), id: await heapHolds(first, bots.A.bot)});
+  const heldBefore = await held();
   const flipped = await flip(second, 'B');
   const hidden = await settles(first.getByText(CHANGED).waitFor({timeout: 12000}));
   await sleep(1200);
@@ -372,6 +374,9 @@ try {
   timings.stale_tab = {status: refusal?.status, change_to_refusal: refusal && refusal.ended - flipped, refusal_to_clean: cleaned && refusal && cleaned.at - refusal.ended, change_to_clean: cleaned && cleaned.at - flipped};
   check('the open tab of A hides everything after another tab signs in as B', hidden && timings.stale_tab.refusal_to_clean < 1000 && timings.stale_tab.change_to_clean < 10000, timings.stale_tab);
   await clean('nothing of the Bots of A remains in its open tab, the draft included', first, 'B', ['bot']);
+  const heldAfter = await held();
+  check('the memory of the open tab holds neither the name nor the ID of the Bot of A', heldBefore.name > 0 && heldBefore.id > 0 && !heldAfter.name && !heldAfter.id,
+    {before: heldBefore, after: heldAfter});
   report.host_cache_keeps_the_account_id_in_a_stale_tab = (await first.evaluate(() => window.drill.residue().cache)).includes(scopes.A.id);
   await sleep(6000);
   check('the open tab of A never shows a Bot of B', !(await first.evaluate(() => window.drill.residue().text)).includes('Birch'));
