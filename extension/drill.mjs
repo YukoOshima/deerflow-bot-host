@@ -2,6 +2,7 @@
 import {existsSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
+import {itemsPanel} from '../native_browser_items.mjs';
 import {auditResidue, ownersOf} from '../owner_browser_audit.mjs';
 import {ask, browser, call, check, checks, classicLatency, finish, job, options, settles, shareSecrets, sleep, until} from './browser.mjs';
 
@@ -138,13 +139,124 @@ async function flip(page, who, secret = people[who].secret) {
   return Date.now();
 }
 
-async function newBot(page, who) {
+async function enroll(page, who) {
   const made = await call(page, '/api/v1/auth/pats', {body: {name: 'Bot Host', scopes: ['subagents:read'], expires_in_days: 1}});
   if (made.status !== 201) throw new Error('token not created: ' + made.status);
   const {account} = await ask({op: 'enroll', who, token: JSON.parse(made.answer).token});
   if (account !== scopes[who].id) throw new Error('the host enrolled another account');
-  bots[who] = {...await ask({op: 'register', who, route: `desk-${crypto.randomUUID().slice(0, 12)}`}), sent: [], interrupted: []};
-  scopes[who].bot.push(bots[who].bot, bots[who].route);
+}
+
+const press = (page, name) => page.getByRole('button', {name, exact: true}).click();
+const nameField = page => page.getByLabel('Bot name', {exact: true});
+const rulesField = page => page.getByLabel('Instructions', {exact: true});
+const greeted = (page, name) => page.getByText('Hi, I am ' + name, {exact: true}).waitFor();
+/** The next request of this operation reaches the services, and its answer gets lost on the way back. */
+const loseAnswer = (page, operation) => page.route('**' + ROUTE + operation, async route => {
+  await route.fetch();
+  await route.abort();
+}, {times: 1});
+const listOf = async page => JSON.parse((await call(page, ROUTE + 'bots', {body: {}})).answer);
+const madeBy = (page, act) => Promise.all([page.waitForResponse(response => new URL(response.url()).pathname === ROUTE + 'create'), act()]).then(([response]) => response.json());
+
+/** Create a Bot to delete it again, then create the Bot of the scenario, change its settings and use its Items. All through the page. */
+async function setUpBot(page, who) {
+  const mark = NAMES[who].toLowerCase();
+  const began = Date.now();
+  await enroll(page, who);
+  await page.locator('input[type=file]').setInputFiles({name: 'face.png', mimeType: 'image/png', buffer: await page.screenshot()});
+  await page.locator('.picker img').waitFor();
+  await nameField(page).fill(NAMES[who] + ' spare');
+  const spare = await madeBy(page, () => press(page, 'Get started'));
+  scopes[who].bot.push(spare.bot, spare.route);
+  await greeted(page, NAMES[who] + ' spare');
+  const [{policy: {avatar, tools}}] = await listOf(page);
+  await press(page, 'Bot settings');
+  await press(page, 'Delete Bot');
+  await press(page, 'Permanently delete');
+  await page.getByRole('button', {name: 'Get started'}).waitFor({timeout: 60000});
+  check(`${who} creates a Bot with a picture and deletes it, and the form for a first Bot returns empty`, avatar.startsWith('data:image/jpeg;base64,') && !tools.includes('external_write')
+    && !(await listOf(page)).length && await nameField(page).inputValue() === '', {tools, picture_bytes: avatar.length});
+
+  await nameField(page).fill(NAMES[who] + ' first');
+  await press(page, 'Add what it should do (optional)');
+  await rulesField(page).fill(mark + '-first-rules');
+  await loseAnswer(page, 'create');
+  await press(page, 'Get started');
+  await page.getByText('Creation not confirmed. Try again: this does not make a second Bot.').waitFor();
+  const stored = (await listOf(page)).length;
+  const made = await madeBy(page, () => press(page, 'Retry'));
+  bots[who] = {...made, sent: [], interrupted: [], deleted: [spare.bot]};
+  scopes[who].bot.push(made.bot, made.route);
+  await greeted(page, NAMES[who] + ' first');
+  const listed = await listOf(page);
+  check(`${who} creates a Bot whose answer gets lost, and the retry makes no second one`, stored === 1 && listed.length === 1 && listed[0].bot === made.bot, {stored_before_the_retry: stored, listed: listed.length});
+
+  await page.waitForResponse(response => new URL(response.url()).pathname === ROUTE + 'bots');
+  await press(page, 'Bot settings');
+  await nameField(page).fill(NAMES[who]);
+  await press(page, 'Cloud');
+  await page.locator('summary').click();
+  await page.getByLabel('Translation', {exact: true}).check();
+  await press(page, 'Save changes');
+  await greeted(page, NAMES[who]);
+  const [saved] = await listOf(page);
+  check(`${who} saves other settings`, saved.display_name === NAMES[who] && saved.instructions === mark + '-first-rules' && saved.policy.avatar.startsWith('cloud:') && saved.policy.skills.join() === 'translate');
+  await page.waitForResponse(response => new URL(response.url()).pathname === ROUTE + 'bots');
+  await press(page, 'Bot settings');
+  await rulesField(page).fill(mark + '-draft-rules');
+  const {bot, route, config_version, policy} = saved;
+  const elsewhere = await call(page, ROUTE + 'update', {body: {bot, route, config_version, policy, display_name: NAMES[who], instructions: mark + '-rules'}});
+  await page.getByText('These settings changed after you opened them', {exact: false}).waitFor();
+  const kept = await rulesField(page).inputValue() === mark + '-draft-rules' && await page.getByRole('button', {name: 'Save changes'}).isDisabled();
+  await press(page, 'Discard draft and load current settings');
+  await until(async () => await rulesField(page).inputValue().catch(() => '') === mark + '-rules', 'the settings of the other editor');
+  bots[who].profile = [NAMES[who], mark + '-rules'];
+  check(`${who} cannot save over a change made elsewhere, and keeps the draft until it is given up`, elsewhere.status === 200 && kept);
+
+  await press(page, 'All Bots');
+  await card(page, who).click();
+  await box(page).waitFor();
+  await sleep(2500);
+  const unasked = answersTo(names.get(page), 'items', began).length;
+  const panel = itemsPanel(page, []);
+  await press(page, 'Items');
+  await panel.load(who);
+  await panel.create(who, mark + '-item');
+  await panel.askOwner(who, mark + '-item', mark + '-question');
+  await panel.region.getByLabel('New Item', {exact: true}).fill(mark + '-lost-item');
+  await loseAnswer(page, 'item');
+  await panel.button('Create Item').click();
+  await panel.region.getByText('This change was not confirmed and may already be saved.', {exact: false}).waitFor();
+  await panel.button('Retry this change').click();
+  await panel.shows(mark + '-lost-item', 'Planned');
+  await panel.row(mark + '-lost-item').getByRole('button', {name: 'Mark done…'}).count().then(count => { if (count) throw new Error('a planned Item can be closed as done'); });
+  await panel.move(who, mark + '-lost-item', 'Start or resume');
+  await panel.shows(mark + '-lost-item', 'In progress');
+  await panel.row(mark + '-lost-item').getByRole('button', {name: 'Mark done…'}).click();
+  await panel.move(who, mark + '-lost-item', 'Confirm: Done');
+  await panel.shows(mark + '-lost-item', 'Done');
+  bots[who].items = [[mark + '-item', 'needs_you', mark + '-question'], [mark + '-lost-item', 'done', null]];
+  check(`${who} uses Items: nothing loads without a click, and a lost answer and its retry make one Item`, !unasked && await panel.rows() === 2);
+  await until(async () => (await listOf(page))[0].phase !== 'stopped', 'the awake Bot');
+  await press(page, 'Bot settings');
+  await page.getByText('Settings can be saved once the Bot finishes its queue and goes to sleep.').waitFor();
+  check(`the settings of the awake Bot of ${who} cannot be saved`, await page.getByRole('button', {name: 'Save changes'}).isDisabled());
+  await press(page, 'All Bots');
+  await card(page, who).waitFor();
+}
+
+/** Put a draft into the form for a new Bot. The page keeps it while its account stays. */
+async function draftBot(page, text) {
+  await press(page, 'Create Bot');
+  await nameField(page).fill(text + '-name');
+  await press(page, 'Add what it should do (optional)');
+  await rulesField(page).fill(text + '-task');
+}
+/** Open the Items of the Bot on screen, and type a title that is not sent. */
+async function draftItem(page, who) {
+  await press(page, 'Items');
+  await itemsPanel(page, []).load(who);
+  await page.getByLabel('New Item', {exact: true}).fill(NAMES[who].toLowerCase() + '-draft-title');
 }
 
 const entryOf = page => page.locator(`a[href="${HOME}"]`).first();
@@ -243,11 +355,15 @@ try {
   first = await open(user, 'first');
   const document = await documentOf(first);
   await signUp(first, 'A');
-  await newBot(first, 'A');
+  check('the workspace has an entry for the page', await settles(entryOf(first).waitFor()));
+  await entryOf(first).click();
+  await first.getByRole('button', {name: 'Get started'}).waitFor();
+  step = 'set up A';
+  await setUpBot(first, 'A');
 
   step = 'live';
-  check('the workspace has an entry for the page', await settles(entryOf(first).waitFor()));
-  await openBot(first, 'A');
+  await card(first, 'A').click();
+  await box(first).waitFor();
   await tell(first, 'A', 'alder-first');
   await shown(first, 'Alder: alder-first', 90000);
   const turn = await hold(first, 'A', 'hold-alder-live');
@@ -325,12 +441,19 @@ try {
 
   step = 'switch A to B';
   const alive = await documentOf(first);
+  await first.getByRole('button', {name: 'All Bots'}).click();
+  await draftBot(first, 'alder-draft-bot');
+  await first.getByRole('button', {name: 'All Bots'}).click();
+  await card(first, 'A').click();
+  await draftItem(first, 'A');
   const live = await hold(first, 'A', 'hold-alder-switch');
   await firstWord(first, 'A');
   await box(first).fill('alder-draft');
   const before = await first.evaluate(() => window.drill.residue());
   const heapBefore = await heapHolds(first, 'alder-first');
-  check('control: the Bot, a live reply and a draft of A are on the page', ['Alder', 'alder-first', 'alder-draft'].every(text => before.text.includes(text)) && heapBefore > 0, {heap: heapBefore});
+  const heapDraft = await heapHolds(first, 'alder-draft-bot-task');
+  check('control: the Bot, a live reply, a draft, the Items and a title of A are on the page, and the draft of a new Bot is in its memory',
+    heapDraft > 0 && ['Alder', 'alder-first', 'alder-draft', 'alder-item', 'alder-question', 'alder-draft-title'].every(text => before.text.includes(text)) && heapBefore > 0, {heap: heapBefore});
   await signOut(first);
   const signedOut = network.findLast(entry => entry.page === 'first' && entry.path === '/api/v1/auth/logout').ended;
   await clean('nothing of A remains after the sign-out', first, null);
@@ -339,12 +462,14 @@ try {
   await signUp(first, 'B');
   await entryOf(first).click();
   const refused = await first.waitForResponse(response => new URL(response.url()).pathname === ROUTE + 'bots');
-  await first.getByText('You have no Bots yet.').waitFor();
-  check('B opens the page and sees no Bot', refused.status() === 200);
-  await newBot(first, 'B');
-  await card(first, 'B').waitFor({timeout: 10000});
+  await first.getByRole('button', {name: 'Get started'}).waitFor();
+  check('B opens the page and sees no Bot, and an empty form', refused.status() === 200 && await nameField(first).inputValue() === '' && await first.getByRole('button', {name: 'Add what it should do (optional)'}).isVisible());
+  await clean('nothing of A remains in the form of B', first, 'B');
+  step = 'set up B';
+  await setUpBot(first, 'B');
+  step = 'switch A to B';
   check('B sees its own Bot only', await first.locator('.bot').count() === 1);
-  await openBot(first, 'B');
+  await card(first, 'B').click();
   await tell(first, 'B', 'birch-first');
   await shown(first, 'Birch: birch-first', 90000);
   await clean('nothing of A remains in the session of B', first, 'B');
@@ -353,7 +478,9 @@ try {
   check('the switch stayed in one document', await documentOf(first) === alive);
   const intrusion = {};
   const duringTurn = isHeld('A');
-  const targets = {history: identity('A'), send: {...identity('A'), id: 'intruder', text: 'intruder'}, stream: {...identity('A'), ...live}};
+  const profileOfA = {config_version: 'x', display_name: 'intruder', instructions: '', policy: {avatar: 'pill:gray', model: 'default', skills: [], tools: []}};
+  const targets = {history: identity('A'), send: {...identity('A'), id: 'intruder', text: 'intruder'}, stream: {...identity('A'), ...live}, items: {...identity('A'), config_version: 'x'},
+    item: {...identity('A'), config_version: 'x', action: 'create', key: crypto.randomUUID(), title: 'intruder'}, update: {...identity('A'), ...profileOfA}, delete: identity('A'), retry: {...identity('A'), retry_token: 'x'}};
   let empty = true;
   for (const [operation, body] of Object.entries(targets)) {
     for (const [name, bot] of [['the Bot of A', bots.A.bot], ['its own Bot and the route of A', bots.B.bot]]) {
@@ -383,6 +510,7 @@ try {
   await openBot(first, 'A');
   await shown(first, 'Alder: alder-first');
   await shown(first, 'Alder: hold-alder-switch');
+  await draftItem(first, 'A');
   await box(first).fill('alder-draft');
   const second = await open(user, 'second', '/workspace/chats/new');
   const stale = await documentOf(first);
@@ -395,7 +523,7 @@ try {
   const cleaned = frames.find((frame, index) => frame.page === 'first' && frame.at >= flipped && !ownersOf(frame.text, scopes, ['bot']).includes('A') && index);
   timings.stale_tab = {status: refusal?.status, change_to_refusal: refusal && refusal.ended - flipped, refusal_to_clean: cleaned && refusal && cleaned.at - refusal.ended, change_to_clean: cleaned && cleaned.at - flipped};
   check('the open tab of A hides everything after another tab signs in as B', hidden && timings.stale_tab.refusal_to_clean < 1000 && timings.stale_tab.change_to_clean < 10000, timings.stale_tab);
-  await clean('nothing of the Bots of A remains in its open tab, the draft included', first, 'B', ['bot']);
+  await clean('nothing of the Bots of A remains in its open tab, the draft and the Items included', first, 'B', ['bot']);
   const heldAfter = await held();
   check('the memory of the open tab holds neither the name nor the ID of the Bot of A', heldBefore.name > 0 && heldBefore.id > 0 && !heldAfter.name && !heldAfter.id,
     {before: heldBefore, after: heldAfter});
@@ -406,6 +534,37 @@ try {
     {name: 'B, in the open tab of A, while B is signed in', owner: 'B', from: flipped, to: Date.now()});
   await flip(second, 'A');
   check('the Bots return to that tab when A is back, without a reload', await settles(card(first, 'A').waitFor({timeout: 10000})) && await documentOf(first) === stale);
+  const places = {
+    'its settings with a draft': {async enter() {
+      await card(first, 'A').click();
+      await press(first, 'Bot settings');
+      await rulesField(first).fill('alder-draft-settings');
+    }, async isEmpty() {
+      await card(first, 'A').click();
+      await press(first, 'Bot settings');
+      return await rulesField(first).inputValue() === 'alder-rules';
+    }},
+    'the form for a new Bot with a draft': {enter: () => draftBot(first, 'alder-draft-form'), async isEmpty() {
+      await press(first, 'Create Bot');
+      return await nameField(first).inputValue() === '' && await first.getByRole('button', {name: 'Add what it should do (optional)'}).isVisible();
+    }},
+  };
+  for (const [place, {enter, isEmpty}] of Object.entries(places)) {
+    await enter();
+    const there = (await first.evaluate(() => window.drill.residue().text)).includes('alder-draft-');
+    const from = await flip(second, 'B');
+    const gone = await settles(first.getByText(CHANGED).waitFor({timeout: 12000}));
+    const told = network.find(entry => entry.page === 'first' && entry.path.startsWith(ROUTE) && entry.ended >= from && [401, 403, 409].includes(entry.status))?.ended ?? from;
+    await sleep(1200);
+    await clean(`nothing of the Bots of A remains in its open tab after ${place}`, first, 'B', ['bot']);
+    const drafts = await heapHolds(first, 'alder-draft-');
+    absences.push({name: `A, in its open tab after ${place}`, owner: 'A', from: told + 1000, to: Date.now()});
+    await flip(second, 'A');
+    await card(first, 'A').waitFor({timeout: 10000});
+    const empty = await isEmpty();
+    await first.getByRole('button', {name: 'All Bots'}).click();
+    check(`an account change on ${place} hides it, and the draft does not return with A`, there && gone && empty && !drafts, {milliseconds: told - from, strings_in_memory: drafts});
+  }
   await card(first, 'A').click();
   await shown(first, 'Alder: alder-first');
   // The worst case: only the list asks, one request has just passed the Gateway, and the next one waits for its end.
@@ -523,7 +682,7 @@ try {
   const views = frames.filter(frame => frame.page === 'first');
   const seen = (owner, from, to) => views.filter((frame, index) => frame.at < to && (views[index + 1]?.at ?? Infinity) > from && ownersOf(frame.text, scopes, ['bot']).includes(owner)).length;
   const scan = absences.map(({name, owner, from, to}) => ({name, seconds: Math.round((to - from) / 1000), frames_with_it: seen(owner, from, to), frames_with_it_in_the_10_s_before: seen(owner, from - 10000, from)}));
-  check('no recorded change of the visible text showed the other account at any time', scan.length === 3 && scan.every(item => !item.frames_with_it)
+  check('no recorded change of the visible text showed the other account at any time', scan.length === 5 && scan.every(item => !item.frames_with_it)
     && scan.filter(item => item.name.startsWith('A')).every(item => item.frames_with_it_in_the_10_s_before), scan);
   report.finished = true;
 } catch (error) {

@@ -31,8 +31,8 @@ import owner_browser as owned
 WORK = ROOT / '.state-bots-extension'
 PACKAGE = HERE / 'deerflow_extension_bots'
 NGINX_IMAGE = 'nginx:1.31.2-alpine'
-TIME_LIMIT = 900
-DRILL = ('drill.py', 'drill.mjs', 'hop.mjs', 'browser.mjs', 'drill_control.py', 'tests/fake_desk.py')
+TIME_LIMIT = 1200
+DRILL = ('drill.py', 'drill.mjs', 'hop.mjs', 'browser.mjs', 'drill_control.py', 'tests/fake_desk.py', '../native_browser_items.mjs')
 NAMES = {'A': 'Alder', 'B': 'Birch'}
 
 
@@ -110,12 +110,12 @@ class Services(owned.Services):
             time.sleep(.1)
         raise TimeoutError('nginx is not ready: ' + docker('logs', name, check=False)[-500:])
 
+    def status(self):
+        accounts = {account: who for who, account in self.enrolled.items()}
+        return {'bots': {accounts[row['account']]: {'phase': row['phase'], 'held': row['held']} for row in self.ask_host('status') if row['phase'] != 'deleted'}}
+
     def answer(self, message):
         match message:
-            case {'op': 'register', 'who': who, 'route': route}:
-                bot = f'bot-{NAMES[who].lower()}-{secrets.token_hex(4)}'
-                self.ask_host('register-for', self.enrolled[who], bot, route, NAMES[who], '')
-                return {'bot': bot, 'route': route}
             case {'op': 'desk-stop'}:
                 self.desk.terminate()
                 self.desk.wait(15)
@@ -190,11 +190,22 @@ def stored(services, report):
     """What host.py and each unit kept, read after all processes stopped."""
     facts, problems = {}, []
     control = services.state / 'control.db'
+    if sorted(native.rows(control, 'SELECT bot FROM bots')) != sorted([bot['bot']] for bot in report['bots'].values()):
+        problems.append('the registered Bots differ from the ones that the two users kept')
     for who, bot in report['bots'].items():
         mail = native.rows(control, f"SELECT text, reply, attempt, run_id FROM mail WHERE bot='{bot['bot']}' ORDER BY seq")
         runs = native.rows(services.state / f"units/{bot['bot']}/db/deerflow.db", 'SELECT run_id, status FROM runs')
         facts[who] = {'messages': [{'text': text, 'answered': reply == f'{NAMES[who]}: {text}', 'attempts': attempt} for text, reply, attempt, _ in mail],
                       'runs': [status for _, status in runs]}
+        items = [[title, state, prompt] for _, title, state, prompt, _ in native.unit_items(services.state / f"units/{bot['bot']}/db/deerflow.db")]
+        profile = native.rows(control, f"SELECT display_name, instructions FROM personas WHERE bot='{bot['bot']}' ORDER BY revision DESC LIMIT 1")
+        facts[who] |= {'items': items, 'profile': profile}
+        if sorted(items, key=str) != sorted(bot['items'], key=str):
+            problems.append(f'the Items of {who} differ from the ones it made')
+        if profile != [bot['profile']]:
+            problems.append(f'the settings of {who} differ from the ones it saved')
+        if not bot['deleted'] or any((services.state / 'units' / gone).exists() for gone in bot['deleted']):
+            problems.append(f'the unit of a deleted Bot of {who} is still there')
         interrupted = set(bot['interrupted'])
         if [text for text, *_ in mail] != bot['sent']:
             problems.append(f'the messages of {who} differ from the ones it sent')
