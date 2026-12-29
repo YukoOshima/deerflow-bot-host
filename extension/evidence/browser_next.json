@@ -8,9 +8,9 @@
       "uncommitted": {}
     },
     "host": {
-      "commit": "a3c715fbfc69d5a3fc842505f605106fb54af9c0",
+      "commit": "580cd4b69ee33d68042003d9776bafff67f18c28",
       "files": 64,
-      "sha256": "6cdfcebe2103e78aa38b6c22472e62dd982de8ebf3956aadcdf688fa3eac7da8",
+      "sha256": "7288c0113273f89dc8c27d757136e367c2a7fc4656c4dbd5067b36593ebec759",
       "uncommitted": {}
     },
     "unit_runtime": {
@@ -25,25 +25,68 @@
   },
   "deerflow_checkout_is_unmodified": true,
   "package": {
-    "deerflow_extension_bots/__init__.py": "c945e463e19186b025fb137c6efc9eee2421dc0e1984ff38119aad9fcd599246",
+    "deerflow_extension_bots/__init__.py": "4c8f4bec3d66fa29011b6b1abefba9a6a93a5c52e01161932518fb1e7993ab7d",
     "deerflow_extension_bots/deerflow-extension.json": "071bf80b4cfa97c372a96df95e72308881825ea0e463958aba6cb94385c669bb",
-    "deerflow_extension_bots/router.py": "e37f52a7858e5b5713737ccb57264372f4407f36e460a36ab8132a9547e7dd1a",
-    "deerflow_extension_bots/static/page.mjs": "f1643ab9bcf7809bed02c9c534ebc666a4d103583adb3f644e2687def23210b1",
-    "deerflow_extension_bots/ui_manifest.json": "2073937c2b1a26973d1999ad18b2f10c0485e481c3bf535eff1480f071296bc7"
+    "deerflow_extension_bots/router.py": "c5349a7647af594796f198a7985a221faed7db5270f2d961464038530212a0a3",
+    "deerflow_extension_bots/static/api.mjs": "6397e965dfce53c7fe3d38b721a82b19a98f6230d7b6059cccdda2dbf4a85f7b",
+    "deerflow_extension_bots/static/avatar.mjs": "926063ff0747d8731525593d497e2c905658727dfef239ccd673f05e3cb3f10f",
+    "deerflow_extension_bots/static/catalog.mjs": "cb8e4233838c89412e6f20eb4828543cdf9fca13eb02bf43e1036cd965265183",
+    "deerflow_extension_bots/static/chat.mjs": "1c6d2cbe6916150abf9341e189ecc40bc8662a455a987b911e1587ae4f7831b7",
+    "deerflow_extension_bots/static/create.mjs": "b82347b6a05c8f5a266ee5311938d72b8b57252f5814f0d5a24c7d2e3c190d9f",
+    "deerflow_extension_bots/static/dom.mjs": "a8d6a89b595c3c86899e45ec8719d128a15cbf3ad86a7736ec6a67b7ac55e9b2",
+    "deerflow_extension_bots/static/items.mjs": "965f4bd29205aa89f71f23701f1ca8f38cf20a0ea02d479be57537727db8c59a",
+    "deerflow_extension_bots/static/list.mjs": "b2b7f36c15737f96fbf9101b64e19a234dfd4a3fbddaf694e421ee933fb6d159",
+    "deerflow_extension_bots/static/page.mjs": "71b5611faa35956249e41ce632a30fd5a9e10ff1da0ee11c95f0ed97d3a4a869",
+    "deerflow_extension_bots/static/settings.mjs": "f70e5eef6b1f4e9af81019a1b2e9718e0311081d84e51ba8d46430d51c472ec5",
+    "deerflow_extension_bots/static/style.mjs": "c33dab8c3337f2c3601a3ce6e79e32eb56053d08fd42a887060ddb87ed6b2886",
+    "deerflow_extension_bots/static/text.mjs": "948c0e1dcef1a0cb98c6550b5708587daac1d9bfbce28a2fbf9b9b953af85d30",
+    "deerflow_extension_bots/ui_manifest.json": "d8f16c7ac012fa25b31137f48c267c9b6db36a34f6d49e9ffe5f49d6fdd4f0fd"
   },
   "drill": {
-    "drill.py": "405c2fa54382775e304efbfa6f8785e285f2bcf9839af55038890c6f17c3c3f7",
-    "drill.mjs": "1f15ee4c73cf9f2ab80e0b1829731d40d840975b81b327216b192db393ae7bfa",
+    "drill.py": "c6a1cff5352a4e7d1517527c71b38d07c55e8cc78b6d821835c8548597c22176",
+    "drill.mjs": "3d09d6c06d8849216d642b9203d8bd768fd1332d5fdd994651d63d1854fa1300",
     "hop.mjs": "583977936f888eae2360360afafa6e5c36b06679962d6d40bf4e2c30b87e76c6",
     "browser.mjs": "8c8e7f6cb71de596d1c71a8b415581c3ce2ec911bdcb32dd717d5a32430bd15a",
     "drill_control.py": "087e5437a0d230aede0fcb4dfd75f35f0dbbb34c46a747df567684aea0e14e57",
-    "tests/fake_desk.py": "58a4717882908928a53b344473ac7060f513cc4c354d5f5ad8e34c5a0ee7ccf4"
+    "tests/fake_desk.py": "e378a79f434ee4758a4c28c32bfab3fb6e217fb62efaa3d159fdd337a7ececc4",
+    "../native_browser_items.mjs": "c6b8d5e81002f101f56de1d9ded169a8fdb65ba1e1d5cb977c2a7a3790462653"
   },
   "platform": "Darwin arm64",
   "ingress": "next",
   "browser": "151.0.7922.34",
   "checks": {
     "the workspace has an entry for the page": {
+      "passed": true
+    },
+    "A creates a Bot with a picture and deletes it, and the form for a first Bot returns empty": {
+      "passed": true,
+      "detail": {
+        "tools": [
+          "read_file",
+          "write_file",
+          "memory_add",
+          "memory_search"
+        ],
+        "picture_bytes": 3167
+      }
+    },
+    "A creates a Bot whose answer gets lost, and the retry makes no second one": {
+      "passed": true,
+      "detail": {
+        "stored_before_the_retry": 1,
+        "listed": 1
+      }
+    },
+    "A saves other settings": {
+      "passed": true
+    },
+    "A cannot save over a change made elsewhere, and keeps the draft until it is given up": {
+      "passed": true
+    },
+    "A uses Items: nothing loads without a click, and a lost answer and its retry make one Item": {
+      "passed": true
+    },
+    "the settings of the awake Bot of A cannot be saved": {
       "passed": true
     },
     "a live reply shows its first word while the model is held": {
@@ -65,7 +108,7 @@
     "the partial reply was visible text, not only a request": {
       "passed": true,
       "detail": {
-        "frames": 3
+        "frames": 4
       }
     },
     "a stopped desk is announced, and the page recovers by itself with the live reply": {
@@ -93,7 +136,7 @@
     "classic requests stay fast in all of these states": {
       "passed": true
     },
-    "control: the Bot, a live reply and a draft of A are on the page": {
+    "control: the Bot, a live reply, a draft, the Items and a title of A are on the page, and the draft of a new Bot is in its memory": {
       "passed": true,
       "detail": {
         "heap": 1
@@ -105,7 +148,44 @@
         "query_cache_searched": false
       }
     },
-    "B opens the page and sees no Bot": {
+    "B opens the page and sees no Bot, and an empty form": {
+      "passed": true
+    },
+    "nothing of A remains in the form of B": {
+      "passed": true,
+      "detail": {
+        "query_cache_searched": true
+      }
+    },
+    "B creates a Bot with a picture and deletes it, and the form for a first Bot returns empty": {
+      "passed": true,
+      "detail": {
+        "tools": [
+          "read_file",
+          "write_file",
+          "memory_add",
+          "memory_search"
+        ],
+        "picture_bytes": 3159
+      }
+    },
+    "B creates a Bot whose answer gets lost, and the retry makes no second one": {
+      "passed": true,
+      "detail": {
+        "stored_before_the_retry": 1,
+        "listed": 1
+      }
+    },
+    "B saves other settings": {
+      "passed": true
+    },
+    "B cannot save over a change made elsewhere, and keeps the draft until it is given up": {
+      "passed": true
+    },
+    "B uses Items: nothing loads without a click, and a lost answer and its retry make one Item": {
+      "passed": true
+    },
+    "the settings of the awake Bot of B cannot be saved": {
       "passed": true
     },
     "B sees its own Bot only": {
@@ -136,6 +216,16 @@
         "send on its own Bot and the route of A": 409,
         "stream on the Bot of A": 409,
         "stream on its own Bot and the route of A": 409,
+        "items on the Bot of A": 409,
+        "items on its own Bot and the route of A": 409,
+        "item on the Bot of A": 409,
+        "item on its own Bot and the route of A": 409,
+        "update on the Bot of A": 409,
+        "update on its own Bot and the route of A": 409,
+        "delete on the Bot of A": 409,
+        "delete on its own Bot and the route of A": 409,
+        "retry on the Bot of A": 409,
+        "retry on its own Bot and the route of A": 409,
         "own list with the viewer header of A": 409,
         "every_200_is_an_empty_list": true,
         "control_own": {
@@ -148,12 +238,12 @@
       "passed": true,
       "detail": {
         "status": 409,
-        "change_to_refusal": 422,
-        "refusal_to_clean": 3,
-        "change_to_clean": 425
+        "change_to_refusal": 306,
+        "refusal_to_clean": 5,
+        "change_to_clean": 311
       }
     },
-    "nothing of the Bots of A remains in its open tab, the draft included": {
+    "nothing of the Bots of A remains in its open tab, the draft and the Items included": {
       "passed": true,
       "detail": {
         "query_cache_searched": true
@@ -163,8 +253,8 @@
       "passed": true,
       "detail": {
         "before": {
-          "name": 4,
-          "id": 3
+          "name": 2,
+          "id": 2
         },
         "after": {
           "name": 0,
@@ -178,16 +268,42 @@
     "the Bots return to that tab when A is back, without a reload": {
       "passed": true
     },
+    "nothing of the Bots of A remains in its open tab after its settings with a draft": {
+      "passed": true,
+      "detail": {
+        "query_cache_searched": true
+      }
+    },
+    "an account change on its settings with a draft hides it, and the draft does not return with A": {
+      "passed": true,
+      "detail": {
+        "milliseconds": 2428,
+        "strings_in_memory": 0
+      }
+    },
+    "nothing of the Bots of A remains in its open tab after the form for a new Bot with a draft": {
+      "passed": true,
+      "detail": {
+        "query_cache_searched": true
+      }
+    },
+    "an account change on the form for a new Bot with a draft hides it, and the draft does not return with A": {
+      "passed": true,
+      "detail": {
+        "milliseconds": 2593,
+        "strings_in_memory": 0
+      }
+    },
     "the open tab of A is clean within 10 s, also while the desk hangs": {
       "passed": true,
       "detail": {
-        "milliseconds": 8831
+        "milliseconds": 8833
       }
     },
     "the open tab of A hides everything after a sign-out in another tab": {
       "passed": true,
       "detail": {
-        "milliseconds": 105,
+        "milliseconds": 103,
         "first_answer": 403
       }
     },
@@ -218,15 +334,15 @@
       "detail": {
         "revoked": {
           "status": 200,
-          "seconds": 30.021,
+          "seconds": 30.023,
           "reached_the_end": false,
           "first_word": true,
           "heartbeats": 1
         },
         "renewed_session": {
           "status": 200,
-          "seconds": 37.142,
-          "reached_the_end": true,
+          "seconds": 37.141,
+          "reached_the_end": false,
           "first_word": true,
           "heartbeats": 2
         }
@@ -241,9 +357,9 @@
     "a suspended account leaves the page at once and loses its open stream within 33 s": {
       "passed": true,
       "detail": {
-        "login_page_after": 1121,
+        "login_page_after": 1141,
         "status": 200,
-        "seconds": 14.737,
+        "seconds": 8.654,
         "reached_the_end": false,
         "first_word": true,
         "heartbeats": 0
@@ -282,21 +398,33 @@
       "detail": [
         {
           "name": "A, in the same tab, from 250 ms after its sign-out until it signs in again",
-          "seconds": 14,
+          "seconds": 26,
           "frames_with_it": 0,
-          "frames_with_it_in_the_10_s_before": 28
+          "frames_with_it_in_the_10_s_before": 37
         },
         {
           "name": "A, in its open tab, from 1 s after the first refusal until A is back",
           "seconds": 8,
           "frames_with_it": 0,
-          "frames_with_it_in_the_10_s_before": 4
+          "frames_with_it_in_the_10_s_before": 7
         },
         {
           "name": "B, in the open tab of A, while B is signed in",
           "seconds": 9,
           "frames_with_it": 0,
-          "frames_with_it_in_the_10_s_before": 6
+          "frames_with_it_in_the_10_s_before": 30
+        },
+        {
+          "name": "A, in its open tab after its settings with a draft",
+          "seconds": 1,
+          "frames_with_it": 0,
+          "frames_with_it_in_the_10_s_before": 4
+        },
+        {
+          "name": "A, in its open tab after the form for a new Bot with a draft",
+          "seconds": 1,
+          "frames_with_it": 0,
+          "frames_with_it_in_the_10_s_before": 11
         }
       ]
     }
@@ -305,28 +433,28 @@
     "classic_me_ms_beside_a_live_reply": {
       "count": 20,
       "median": 2,
-      "max": 7
+      "max": 4
     },
     "classic_me_ms_without_a_desk": {
       "count": 20,
-      "median": 2,
-      "max": 3
+      "median": 3,
+      "max": 5
     },
-    "frozen_desk_to_notice": 6345,
+    "frozen_desk_to_notice": 6856,
     "classic_me_ms_beside_a_frozen_desk": {
       "count": 20,
       "median": 3,
-      "max": 7
+      "max": 6
     },
     "stale_tab": {
       "status": 409,
-      "change_to_refusal": 422,
-      "refusal_to_clean": 3,
-      "change_to_clean": 425
+      "change_to_refusal": 306,
+      "refusal_to_clean": 5,
+      "change_to_clean": 311
     },
-    "stale_tab_beside_a_frozen_desk": 8831,
-    "sign_out_in_another_tab_to_clean": 105,
-    "sign_out_in_another_tab_to_login_page": 774,
+    "stale_tab_beside_a_frozen_desk": 8833,
+    "sign_out_in_another_tab_to_clean": 103,
+    "sign_out_in_another_tab_to_login_page": 3782,
     "stream_after_sign_out": {
       "control": {
         "status": 200,
@@ -337,7 +465,7 @@
       },
       "signed_out": {
         "status": 200,
-        "seconds": 38.152,
+        "seconds": 38.15,
         "reached_the_end": true,
         "first_word": true,
         "heartbeats": 2
@@ -346,23 +474,23 @@
     "stream_of_a_revoked_session": {
       "revoked": {
         "status": 200,
-        "seconds": 30.021,
+        "seconds": 30.023,
         "reached_the_end": false,
         "first_word": true,
         "heartbeats": 1
       },
       "renewed_session": {
         "status": 200,
-        "seconds": 37.142,
-        "reached_the_end": true,
+        "seconds": 37.141,
+        "reached_the_end": false,
         "first_word": true,
         "heartbeats": 2
       }
     },
-    "suspension_to_login_page": 1121,
+    "suspension_to_login_page": 1141,
     "stream_after_suspension": {
       "status": 200,
-      "seconds": 14.737,
+      "seconds": 8.654,
       "reached_the_end": false,
       "first_word": true,
       "heartbeats": 0
@@ -372,23 +500,37 @@
   "host_cache_keeps_the_account_id_in_a_stale_tab": true,
   "violations": [],
   "counts": {
-    "bots 200": 51,
-    "bots 403": 1,
+    "bots 200": 85,
+    "bots 403": 2,
     "bots 404": 2,
-    "bots 409": 5,
-    "bots 500": 1,
+    "bots 409": 7,
+    "bots 500": 3,
     "bots 503": 3,
+    "create 200": 4,
+    "create cancelled": 2,
+    "delete 200": 2,
+    "delete 409": 2,
     "history 200": 123,
     "history 401": 1,
     "history 403": 1,
     "history 409": 2,
-    "history 503": 3,
+    "history 503": 2,
+    "history cancelled": 1,
+    "item 200": 10,
+    "item 409": 2,
+    "item cancelled": 2,
+    "items 200": 6,
+    "items 409": 2,
+    "options 200": 19,
+    "retry 409": 2,
     "send 202": 10,
     "send 409": 2,
     "send 503": 1,
-    "stream 200": 17,
-    "stream 409": 6,
-    "stream 503": 1
+    "stream 200": 18,
+    "stream 409": 8,
+    "stream 503": 1,
+    "update 200": 4,
+    "update 409": 2
   },
   "page_errors": [
     {
@@ -458,6 +600,24 @@
         "success",
         "error",
         "success"
+      ],
+      "items": [
+        [
+          "alder-item",
+          "needs_you",
+          "alder-question"
+        ],
+        [
+          "alder-lost-item",
+          "done",
+          null
+        ]
+      ],
+      "profile": [
+        [
+          "Alder",
+          "alder-rules"
+        ]
       ]
     },
     "B": {
@@ -470,6 +630,24 @@
       ],
       "runs": [
         "success"
+      ],
+      "items": [
+        [
+          "birch-item",
+          "needs_you",
+          "birch-question"
+        ],
+        [
+          "birch-lost-item",
+          "done",
+          null
+        ]
+      ],
+      "profile": [
+        [
+          "Birch",
+          "birch-rules"
+        ]
       ]
     },
     "problems": []
