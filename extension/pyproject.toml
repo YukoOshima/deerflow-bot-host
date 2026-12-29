@@ -4,7 +4,8 @@ version = "0.0.1"
 description = "Trial: the Bots page of DeerFlow RFC 9332 as an extension, in front of a Bot Host"
 requires-python = ">=3.12"
 license = "MIT"
-dependencies = ["deerflow-extension-api>=0.2.3,<0.3", "fastapi", "httpx>=0.28,<1"]
+license-files = ["LICENSE"]
+dependencies = ["deerflow-extension-api>=0.2.10,<0.3", "fastapi", "httpx>=0.28,<1"]
 
 [project.entry-points."deerflow.extensions"]
 bots = "deerflow_extension_bots:install"

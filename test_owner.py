@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import httpx
+import jwt
 import pytest
 
 import host
@@ -735,7 +736,8 @@ def launch_classic(root, **extra):
 
 def test_the_real_classic_gateway_gives_these_verdicts(tmp_path, monkeypatch):
     monkeypatch.setattr(owner, 'DEADLINE', 5)
-    child, url = launch_classic(tmp_path / 'classic')
+    signing = 's' * 48
+    child, url = launch_classic(tmp_path / 'classic', AUTH_JWT_SECRET=signing)
     try:
         gateway = owner.Gateway(url)
         with httpx.Client(base_url=url, trust_env=False) as admin, httpx.Client(base_url=url, trust_env=False) as member:
@@ -770,6 +772,23 @@ def test_the_real_classic_gateway_gives_these_verdicts(tmp_path, monkeypatch):
             assert refusal.value.denied
             with pytest.raises(owner.Unverified):
                 gateway.session('garbage')
+
+            def signed(key=signing, **changes):
+                claims = jwt.decode(session, signing, algorithms=['HS256'])
+                return jwt.encode({**claims, **changes}, key, algorithm='HS256')
+
+            session = member.cookies['access_token']
+            assert gateway.session(signed()) == account
+            for ended in (signed(exp=int(time.time()) - 60), signed('x' * 48)):
+                with pytest.raises(owner.Unverified) as refusal:
+                    gateway.session(ended)
+                assert refusal.value.denied
+            renewed = member.post('/api/v1/auth/change-' + 'pass' + 'word', headers=headers,
+                                  json={'current_' + 'pass' + 'word': secret, 'new_' + 'pass' + 'word': secret + '-2'})
+            assert renewed.is_success, renewed.text
+            with pytest.raises(owner.Unverified) as refusal:
+                gateway.session(session)  # the browser that still has the old cookie
+            assert refusal.value.denied and gateway.session(member.cookies['access_token']) == account
     finally:
         child.terminate()
         child.wait(30)
