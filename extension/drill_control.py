@@ -3,10 +3,9 @@ import time
 
 import httpx
 from deerflow_extension_api import extension
+from deerflow_extension_bots.router import credentials
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
-
-from deerflow_extension_bots.router import credentials
 
 
 @extension(api='0.2.3', name='drill-control')

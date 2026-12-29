@@ -27,17 +27,17 @@
   "package": {
     "deerflow_extension_bots/__init__.py": "c945e463e19186b025fb137c6efc9eee2421dc0e1984ff38119aad9fcd599246",
     "deerflow_extension_bots/deerflow-extension.json": "071bf80b4cfa97c372a96df95e72308881825ea0e463958aba6cb94385c669bb",
-    "deerflow_extension_bots/router.py": "aca94dfb98f43f60e712bdba89177fb933279ed91bde50082e8f937e55f12484",
+    "deerflow_extension_bots/router.py": "7613e6f1b255e559de3acb8e4d67841c3d5b05964e5fb5023f10bf489768be8e",
     "deerflow_extension_bots/static/page.mjs": "40d17d70989dc962fe656344b1357b93782ab84d9c06b560ef4894c88dd39fbf",
     "deerflow_extension_bots/ui_manifest.json": "2073937c2b1a26973d1999ad18b2f10c0485e481c3bf535eff1480f071296bc7"
   },
   "drill": {
-    "drill.py": "3e7ffbdc805151dc190a8a02c492470ad0bbcfe14e10852ede216308a756f5ea",
-    "drill.mjs": "89bfc1782a50ab6bdb660207d4b0bc2531330c039e8c5dcad0d12eabe13fb70a",
+    "drill.py": "405c2fa54382775e304efbfa6f8785e285f2bcf9839af55038890c6f17c3c3f7",
+    "drill.mjs": "1d9067f5684dacd2d55492853e7b91be46a499ad5033fb3d914d2a3b144490cd",
     "hop.mjs": "583977936f888eae2360360afafa6e5c36b06679962d6d40bf4e2c30b87e76c6",
     "browser.mjs": "8c8e7f6cb71de596d1c71a8b415581c3ce2ec911bdcb32dd717d5a32430bd15a",
-    "drill_control.py": "6fca1a39c7f540c38e020c500fe09fd4a2e19bda5bb2b2076ebf35bc0c8d0d40",
-    "tests/fake_desk.py": "aff97646e46f5efac3af3ec2ee81887bd623ab09563a7ab7ff762eea07e7169d"
+    "drill_control.py": "087e5437a0d230aede0fcb4dfd75f35f0dbbb34c46a747df567684aea0e14e57",
+    "tests/fake_desk.py": "c03e32b93f57b3dae49efb4f4f55a8809aeb25d527f93962eb70367f2f593425"
   },
   "platform": "Darwin arm64",
   "ingress": "next",
@@ -133,8 +133,8 @@
       "detail": {
         "status": 409,
         "change_to_refusal": 1541,
-        "refusal_to_clean": 4,
-        "change_to_clean": 1545
+        "refusal_to_clean": 0,
+        "change_to_clean": 1541
       }
     },
     "nothing of the Bots of A remains in its open tab, the draft included": {
@@ -149,13 +149,13 @@
     "the open tab of A is clean within 10 s, also while the desk hangs": {
       "passed": true,
       "detail": {
-        "milliseconds": 8831
+        "milliseconds": 8812
       }
     },
     "the open tab of A hides everything after a sign-out in another tab": {
       "passed": true,
       "detail": {
-        "milliseconds": 108,
+        "milliseconds": 105,
         "first_answer": 403
       }
     },
@@ -166,8 +166,8 @@
       "passed": true,
       "detail": {
         "status": 200,
-        "seconds": 38.144,
-        "reached_the_end": false,
+        "seconds": 38.163,
+        "reached_the_end": true,
         "first_word": true,
         "heartbeats": 2
       }
@@ -183,14 +183,14 @@
       "detail": {
         "revoked": {
           "status": 200,
-          "seconds": 30.021,
+          "seconds": 30.025,
           "reached_the_end": false,
           "first_word": true,
           "heartbeats": 1
         },
         "renewed_session": {
           "status": 200,
-          "seconds": 37.168,
+          "seconds": 37.155,
           "reached_the_end": true,
           "first_word": true,
           "heartbeats": 2
@@ -203,9 +203,9 @@
     "a suspended account leaves the page at once and loses its open stream within 33 s": {
       "passed": true,
       "detail": {
-        "login_page_after": 1178,
+        "login_page_after": 1173,
         "status": 200,
-        "seconds": 24.229,
+        "seconds": 23.735,
         "reached_the_end": false,
         "first_word": true,
         "heartbeats": 1
@@ -238,12 +238,35 @@
     },
     "the entry returns with the plugin": {
       "passed": true
+    },
+    "no recorded change of the visible text showed the other account at any time": {
+      "passed": true,
+      "detail": [
+        {
+          "name": "A, in the same tab, from 250 ms after its sign-out until it signs in again",
+          "seconds": 13,
+          "frames_with_it": 0,
+          "frames_with_it_in_the_10_s_before": 18
+        },
+        {
+          "name": "A, in its open tab, from 1 s after the first refusal until A is back",
+          "seconds": 6,
+          "frames_with_it": 0,
+          "frames_with_it_in_the_10_s_before": 4
+        },
+        {
+          "name": "B, in the open tab of A, while B is signed in",
+          "seconds": 9,
+          "frames_with_it": 0,
+          "frames_with_it_in_the_10_s_before": 6
+        }
+      ]
     }
   },
   "timings": {
     "classic_me_ms_beside_a_live_reply": {
       "count": 20,
-      "median": 3,
+      "median": 4,
       "max": 5
     },
     "classic_me_ms_without_a_desk": {
@@ -251,33 +274,33 @@
       "median": 3,
       "max": 4
     },
-    "frozen_desk_to_notice": 6834,
+    "frozen_desk_to_notice": 7323,
     "classic_me_ms_beside_a_frozen_desk": {
       "count": 20,
-      "median": 3,
-      "max": 4
+      "median": 4,
+      "max": 5
     },
     "stale_tab": {
       "status": 409,
       "change_to_refusal": 1541,
-      "refusal_to_clean": 4,
-      "change_to_clean": 1545
+      "refusal_to_clean": 0,
+      "change_to_clean": 1541
     },
-    "stale_tab_beside_a_frozen_desk": 8831,
-    "sign_out_in_another_tab_to_clean": 108,
-    "sign_out_in_another_tab_to_login_page": 775,
+    "stale_tab_beside_a_frozen_desk": 8812,
+    "sign_out_in_another_tab_to_clean": 105,
+    "sign_out_in_another_tab_to_login_page": 803,
     "stream_after_sign_out": {
       "control": {
         "status": 200,
-        "seconds": 38.144,
-        "reached_the_end": false,
+        "seconds": 38.163,
+        "reached_the_end": true,
         "first_word": true,
         "heartbeats": 2
       },
       "signed_out": {
         "status": 200,
-        "seconds": 38.144,
-        "reached_the_end": false,
+        "seconds": 38.163,
+        "reached_the_end": true,
         "first_word": true,
         "heartbeats": 2
       }
@@ -285,23 +308,23 @@
     "stream_of_a_revoked_session": {
       "revoked": {
         "status": 200,
-        "seconds": 30.021,
+        "seconds": 30.025,
         "reached_the_end": false,
         "first_word": true,
         "heartbeats": 1
       },
       "renewed_session": {
         "status": 200,
-        "seconds": 37.168,
+        "seconds": 37.155,
         "reached_the_end": true,
         "first_word": true,
         "heartbeats": 2
       }
     },
-    "suspension_to_login_page": 1178,
+    "suspension_to_login_page": 1173,
     "stream_after_suspension": {
       "status": 200,
-      "seconds": 24.229,
+      "seconds": 23.735,
       "reached_the_end": false,
       "first_word": true,
       "heartbeats": 1
@@ -311,13 +334,13 @@
   "host_cache_keeps_the_account_id_in_a_stale_tab": true,
   "violations": [],
   "counts": {
-    "bots 200": 47,
+    "bots 200": 48,
     "bots 403": 1,
     "bots 404": 2,
     "bots 409": 5,
     "bots 500": 1,
     "bots 503": 3,
-    "history 200": 104,
+    "history 200": 107,
     "history 401": 1,
     "history 403": 1,
     "history 409": 2,
@@ -325,7 +348,7 @@
     "send 202": 9,
     "send 409": 2,
     "send 503": 1,
-    "stream 200": 16,
+    "stream 200": 15,
     "stream 409": 6,
     "stream 503": 1
   },
