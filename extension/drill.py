@@ -257,7 +257,7 @@ def scenario(services, source, ingress, headed, keep):
     failed = [name for name, item in report['checks'].items() if not item['passed']]
     facts, problems = stored(services, report) if report.get('finished') else ({}, ['the scenario did not finish'])
     done = record(services, source, f'browser_{ingress}.json', report, people, {
-        'ingress': ingress, **{key: report[key] for key in ('browser', 'error', 'checks', 'timings', 'violations', 'counts', 'page_errors') if key in report},
+        'ingress': ingress, **{key: report[key] for key in ('browser', 'error', 'checks', 'timings', 'sign_out_ends_open_stream', 'host_cache_keeps_the_account_id_in_a_stale_tab', 'violations', 'counts', 'page_errors') if key in report},
         'failed_checks': failed, 'stored': {**facts, 'problems': problems}}, bool(report.get('finished')) and not failed and not problems and not report['violations'])
     print(json.dumps({'passed': done, 'failed': failed, 'stored_problems': problems, 'violations': report['violations'][:5], 'error': report.get('error')}, indent=2))
     return done

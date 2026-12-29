@@ -20,7 +20,8 @@ FIELDS = {
 }
 BODY_LIMIT = 8192
 ANSWER_LIMIT = 8 * 1024 * 1024
-ANSWER_WAIT = 15
+# The page asks for the list and the history again and again. A desk that hangs must not hide a changed account for long.
+ANSWER_WAIT = {'bots': 6, 'history': 6, 'send': 15, 'stream': 15}
 IDLE_LIMIT = 50
 CREDENTIALS = ('access_token', 'csrf_token')
 # The desk's 401 becomes 403: the page's fetch leaves for /login on every 401, and the Gateway has just accepted this session.
@@ -89,9 +90,9 @@ class Relay(StreamingResponse):
 
 async def forward(desk, account, operation, data, headers):
     try:
-        async with AsyncExitStack() as stack, asyncio.timeout(ANSWER_WAIT):
+        async with AsyncExitStack() as stack, asyncio.timeout(ANSWER_WAIT[operation]):
             client = await stack.enter_async_context(httpx.AsyncClient(
-                base_url=desk, trust_env=False, follow_redirects=False, verify=False, timeout=httpx.Timeout(ANSWER_WAIT, connect=5, read=IDLE_LIMIT)))
+                base_url=desk, trust_env=False, follow_redirects=False, verify=False, timeout=httpx.Timeout(IDLE_LIMIT, connect=5)))
             upstream = await client.send(client.build_request(
                 'POST', f'/{account}/{operation}', json=data, headers={**headers, 'Accept-Encoding': 'identity'}), stream=True)
             stack.push_async_callback(upstream.aclose)
