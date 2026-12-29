@@ -1,4 +1,4 @@
-"""The Bots page as a DeerFlow extension: one browser page, and a route that forwards four operations to a Bot Host."""
+"""The Bots page as a DeerFlow extension: one browser page, and a route that forwards a fixed list of operations to a Bot Host."""
 from pathlib import Path
 
 from deerflow_extension_api import extension

@@ -252,6 +252,15 @@ The traditional Thread link opens a separate DeerFlow frontend at localhost:2026
 
 For the optional local, single-user DeerFlow workspace integration, run the desk with `--workspace-origin http://localhost:2026`. Use the exact local HTTP origin of your frontend and set `NEXT_PUBLIC_BOT_DESK_PORT=8787` before starting the matching DeerFlow frontend in local single-user development mode. Without the flag only the desk's own origin works. All pages at the chosen origin can access this unauthenticated local service. Do not expose it on a shared machine or through a proxy.
 
+`/create` also takes an `id`, a UUID in lower case that the page makes once for each form. It makes creating safe to repeat:
+
+- The same `id` with the same name, instructions and policy returns the same Bot and route, also after a restart of the host or an edit of the Bot. With other content the answer is 409 and the Bot stays as it is.
+- After a deletion the `id` answers 409 for good. Use a new one for a new Bot.
+- The host makes the Bot ID and the route from the `id`, the account and a secret in `control.db`. Two accounts that send the same `id` get two unrelated Bots, and neither learns about the other.
+- A 504 means that the host got the request and its answer was lost. Send the same body again. A 503 means that the host was not reached or the session could not be checked.
+
+Without an `id` each request makes a new Bot with random names, as before.
+
 Open **Bots → Create Bot** in the workspace. A new registration gets a generated ID and route. Its display name (up to 64 characters) and optional instructions (up to 1500 characters) persist in the control database until deletion. The equivalent CLI is `bot register reader room-reader 'Reader' 'Summarize sources in English.'`. Each boot adds the profile to the model prompt. The offline fixture checks the prompt and uses the display name, but does not interpret instructions. Legacy registrations without a profile still use Heron. Rebuild cloud images to include the updated unit plugin.
 
 The native editor uses `/options` to show only the host's model name and supported tools. A policy selects a preset avatar or inline JPEG thumbnail (12 KiB decoded maximum), model (`default` follows host configuration, `fixture` forces offline mode, `host` requires the operator's proxy), built-in prompt skills (`summarize`, `translate`, `plan`) and a tool allowlist. Skills add no permissions. File and memory tools are independent; external writes also need a Sentinel grant. Shell access on cells allows arbitrary sandbox commands, including file access outside the file tools. Kubernetes supports neither the proxy nor external writes. Legacy Bots retain their existing behavior until assigned a policy.

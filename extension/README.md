@@ -2,7 +2,7 @@
 
 This is a trial for [RFC #9332](https://github.com/bytedance/deer-flow/issues/9332). It answers one question: can the Bots page be an extension, with no change to DeerFlow? It is not a product. It has the Bot list, one open Bot with its history, sending, the live reply, and joining a reply again. It has no form to create or edit a Bot, no Items, no handoff, no avatars and no settings.
 
-**Answer: yes for these functions.** Everything below ran on an unmodified DeerFlow `0995c4653` and an unmodified `desk.py` and `host.py`. The limits are in the look and in navigation, not in the data path. See [Limits](#limits-compared-with-the-core-draft).
+**Answer: yes for these functions.** The results below are from an unmodified DeerFlow `0995c4653` with an unmodified `desk.py` and `host.py`. After those runs, the route got more operations and the desk got the `id` for `create`; the drills were not repeated since then. The limits are in the look and in navigation, not in the data path. See [Limits](#limits-compared-with-the-core-draft).
 
 ## How it works
 
@@ -10,7 +10,8 @@ This is a trial for [RFC #9332](https://github.com/bytedance/deer-flow/issues/93
 browser page --> Next.js proxy or nginx --> Gateway, /api/extensions/bots/<operation> --> desk.py --> host.py
 ```
 
-- `router.py` forwards four operations: `bots`, `history`, `send` and `stream`. It builds the request for the desk from nothing: the account from `resolve_principal`, the browser's `Origin`, the two session cookies, the CSRF header, and a JSON body with exactly the known fields and at most 8 KiB.
+- `router.py` forwards a fixed list of operations: `bots`, `history`, `send`, `stream`, `options`, `create`, `update`, `delete`, `retry`, `items` and `item`. The page uses only the first four so far. The route builds the request for the desk from nothing: the account from `resolve_principal`, the browser's `Origin`, the two session cookies, the CSRF header, and a JSON body with exactly the known fields and types. A body has at most 8 KiB, or 32 KiB for `create` and `update` because of the picture.
+- `create` needs an `id`, a UUID that the page makes once for each form. The same request sent twice makes one Bot. See [the desk](../README.md#native-deerflow-workspace).
 - The desk decides about access, as before. It asks the Gateway about the session on every request and every 30 seconds of an open stream.
 - `static/page.mjs` is one plain module without a build step. All state is inside `mount`, because the browser imports the module once per document and keeps it after a sign-out.
 
@@ -21,8 +22,14 @@ browser page --> Next.js proxy or nginx --> Gateway, /api/extensions/bots/<opera
 | 401 | The Gateway: the session ended | DeerFlow itself opens `/login` |
 | 403 `session` | The desk did not accept the session. It is not passed on as 401, which would send a signed-in user to `/login`. | Forgets everything and says so |
 | 403 `no_access` | The desk refused | Forgets everything and says so |
-| 409 `conflict`, 400 `invalid` | The desk or the route: unknown Bot, the turn is over, or a message that is not accepted | Asks for the history again. After sending, says that the message was not accepted |
+| 409 `conflict`, 400 `invalid` | The desk or the route: unknown Bot, the turn is over, or a message or change that is not accepted | Asks for the history again. After sending, says that the message was not accepted |
 | 503 `unavailable` | No usable answer of the desk | Keeps the chat and says so. It repeats reads and joins by itself, and never a message: the user sends that again |
+| 412 `stale` | The settings or the Bot changed since the page read them | Not used yet. Read `bots` again |
+| 504 `no_answer` | Only for `create`, `update`, `delete`, `retry`, `items` and `item`: the desk got the request, and no answer came back. The change may be stored. | Not used yet. `create` and `item` are safe to repeat with the same body |
+
+**Items.** A refusal of `items` or `item` by the desk also has `outcome`: `unchanged` or `unknown`. It has `error` with the reason from the [Item API](../README.md#item-api-of-the-desk), if the desk gave a known one. If the Bot refused the change, `message` says why: 409, 422, or 404 with the code `refused`. Nothing else from the answer of the desk is passed on.
+
+**Waiting times.** The route waits 6 seconds for the list and the history, 15 for `send`, `stream`, `delete` and `retry`, 25 for `options`, `create` and `update`, and 55 for Items, which can wait behind a running turn. The page's own limit for Items is 60 seconds. The Next.js proxy ends a silent request after 30 seconds, so behind it a slow Item request ends with a 500 of the proxy, and its outcome is unknown. If the browser leaves early, the connection to the desk stays until the limit of the route.
 
 ## Run
 
@@ -178,8 +185,7 @@ Confirmed in DeerFlow `0995c4653`:
 
 Work that the complete Bots page would add inside the extension, not tested here:
 
-- **Create and edit form.** The desk takes up to 32 KiB for these two operations, because of the picture. The route's 8 KiB limit must become a limit per operation.
-- **Items.** The desk answers 412 for a stale selection and 504 for an unknown outcome. The route does not offer these operations yet, and it would turn both answers into 503, so the page could not tell them apart.
+- **Create and edit form, delete, retry and Items.** The route has these operations now. The page does not use them yet.
 - **Language change.** The host mounts the surface again when the language changes (`frontend/src/components/workspace/plugin-surfaces.tsx`, the effect of `Surface`). The open Bot and an unsent text are lost.
 - **Keyboard focus.** The list is drawn again when a Bot changes, and a focused Bot loses the focus. An unchanged list keeps it.
 

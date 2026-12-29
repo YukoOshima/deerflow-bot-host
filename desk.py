@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import owner
-from control import validate_policy
+from control import CLIENT_ID, validate_policy
 from host import request_host
 
 ROUTES = ('/bots', '/options', '/create', '/update', '/delete', '/history', '/send', '/handoff', '/retry', '/stream', '/items', '/item')
@@ -289,7 +289,11 @@ class Desk(BaseHTTPRequestHandler):
                     command = ['options']
                 case '/create':
                     route = 'desk-' + secrets.token_hex(16)
-                    if data.keys() == {'name'}:
+                    if 'id' in data:
+                        if data.keys() - {'id', 'display_name', 'instructions', 'policy'} or not CLIENT_ID.fullmatch(data['id']):
+                            return self.send_error(400)
+                        command = ['create', data['id'], *profile(data)]
+                    elif data.keys() == {'name'}:
                         command = ['register', data['name'], route]
                     elif data.keys() <= {'display_name', 'instructions', 'policy'}:
                         command = ['register', 'bot-' + secrets.token_hex(16), route, *profile(data)]
@@ -316,11 +320,16 @@ class Desk(BaseHTTPRequestHandler):
                     return self.send_error(404)
             if self.path in ('/history', '/send') and 'bot' in data:
                 command.append(data['bot'])
-            result = request_host(self.server.control, self.ask(command))
         except (KeyError, ValueError):
             return self.send_error(400)
         except OSError:
             return self.send_error(503)
+        try:
+            result = request_host(self.server.control, self.ask(command))
+        except (FileNotFoundError, ConnectionRefusedError):
+            return self.send_error(503)
+        except (OSError, ValueError):  # the host ended before its answer, and the command may have run
+            return self.send_error(504)
         if isinstance(result, dict) and 'error' in result:
             return self.send_error(403 if result.get('denied') else 412 if result.get('stale') else 409)
         if self.path == '/bots':

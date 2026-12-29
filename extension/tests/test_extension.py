@@ -31,6 +31,12 @@ ORIGIN = 'http://localhost:2026'
 HEADERS = {'Origin': ORIGIN, 'X-CSRF-Token': 'guard', 'Cookie': 'theme=dark; access_token=session; csrf_token=guard; other=1'}
 CHAT = {'bot': 'b', 'route': 'r'}
 TURN = {**CHAT, 'seq': 1, 'run_id': 'run-1'}
+PROFILE = {'display_name': 'Reader', 'instructions': '', 'policy': {'avatar': 'bot', 'model': 'default', 'skills': [], 'tools': []}}
+SELECTION = {**CHAT, 'config_version': 'v1'}
+MOVE = {**SELECTION, 'action': 'move', 'key': 'k', 'id': 'i', 'revision': 1, 'state': 'needs_you'}
+CHANGES = {
+    'create': {'id': '33333333-3333-4333-8333-333333333333', **PROFILE}, 'update': {**SELECTION, **PROFILE}, 'delete': CHAT,
+    'retry': {**CHAT, 'retry_token': 't'}, 'item': {**SELECTION, 'action': 'create', 'key': 'k', 'title': 'x'}}
 
 
 def until(read, timeout=5):
@@ -106,10 +112,41 @@ def test_send_keeps_the_accepted_status(gateway, desk):
 
 
 @pytest.mark.parametrize(('operation', 'body', 'status'), [
-    ('delete', CHAT, 404), ('items', CHAT, 404), ('bots', {'bot': 'b'}, 400), ('history', {'route': 'r'}, 400), ('stream', {**TURN, 'seq': True}, 400),
+    ('handoff', CHAT, 404), ('enroll-owner', {}, 404), ('options', CHAT, 400), ('delete', SELECTION, 400), ('retry', CHAT, 400), ('items', CHAT, 400),
+    ('create', PROFILE, 400), ('create', {**CHANGES['create'], 'route': 'r'}, 400), ('create', {**CHANGES['create'], 'policy': None}, 400),
+    ('update', {**CHAT, **PROFILE}, 400), ('update', {**CHANGES['update'], 'policy': []}, 400),
+    ('item', SELECTION, 400), ('item', {**MOVE, 'revision': '1'}, 400), ('item', {**MOVE, 'revision': True}, 400), ('item', {**MOVE, 'prompt': None}, 400),
+    ('item', {**MOVE, 'action': 'create'}, 400), ('item', {**MOVE, 'action': 'delete'}, 400), ('item', {**MOVE, 'action': ['move']}, 400), ('bots', {'bot': 'b'}, 400), ('history', {'route': 'r'}, 400), ('stream', {**TURN, 'seq': True}, 400),
     ('stream', {**TURN, 'seq': '1'}, 400), ('send', {**CHAT, 'id': 'one', 'text': 'x' * 9000}, 400), ('bots', [], 400)])
 def test_other_operations_and_bodies_do_not_reach_the_desk(gateway, desk, operation, body, status):
     assert post(gateway, operation, body).status_code == status
+    assert not desk.requests
+
+
+@pytest.mark.parametrize(('operation', 'body'), [*CHANGES.items(), ('options', {}), ('items', SELECTION), ('item', MOVE), ('item', {**MOVE, 'prompt': '现在?'})])
+def test_each_operation_is_forwarded_for_the_verified_account_only(gateway, desk, operation, body):
+    assert post(gateway, operation, body).status_code == 200
+    request, = desk.requests
+    assert request['line'] == f'POST /{USER}/{operation} HTTP/1.1' and request['body'] == body
+
+
+@pytest.mark.parametrize('operation', [*CHANGES, 'send', 'items'])
+def test_only_a_profile_with_its_picture_may_be_large(gateway, desk, operation):
+    body = {**CHANGES, 'send': {**CHAT, 'id': 'one', 'text': ''}, 'items': SELECTION}[operation]
+
+    def padded(size):
+        return json.dumps(body).encode().ljust(size)
+
+    limit = 32768 if operation in ('create', 'update') else 8192
+    for size, status in ((limit, {200, 202}), (limit + 1, {400})):
+        assert gateway.post('/api/extensions/bots/' + operation, content=padded(size), headers=HEADERS).status_code in status
+    assert len(desk.requests) == 1
+
+
+def test_a_policy_that_json_cannot_carry_is_refused(gateway, desk):
+    for value in ('NaN', '1e999', '"\\ud83d"'):
+        body = json.dumps(CHANGES['create']).replace('"default"', value)
+        assert gateway.post('/api/extensions/bots/create', content=body, headers=HEADERS).json() == {'code': 'invalid'}
     assert not desk.requests
 
 
@@ -136,12 +173,63 @@ def test_a_caller_without_a_real_account_does_not_reach_the_desk(gateway, desk, 
 
 @pytest.mark.parametrize(('answered', 'status', 'code'), [
     (400, 400, 'invalid'), (401, 403, 'session'), (403, 403, 'no_access'), (409, 409, 'conflict'), (302, 503, 'unavailable'), (307, 503, 'unavailable'), (500, 503, 'unavailable'), (503, 503, 'unavailable')])
-@pytest.mark.parametrize('operation', ['history', 'stream'])
+@pytest.mark.parametrize('operation', ['history', 'stream', 'options'])
 def test_refusals_of_the_desk_carry_a_code_and_no_detail(gateway, desk, operation, answered, status, code):
-    answer = post(gateway, operation, {**(TURN if operation == 'stream' else CHAT), 'bot': str(answered)})
+    if operation == 'options':
+        desk.prepared['options'] = answered, {'error': 'private detail'}
+    answer = post(gateway, operation, {} if operation == 'options' else {**(TURN if operation == 'stream' else CHAT), 'bot': str(answered)})
     assert (answer.status_code, answer.json()) == (status, {'code': code})
     assert len(desk.requests) == 1
     until(lambda: not desk.open)
+
+
+@pytest.mark.parametrize('operation', ['create', 'update', 'delete', 'retry'])
+def test_a_refused_change_says_which_kind_of_refusal_it_was(gateway, desk, operation):
+    for answered, status, code in ((400, 400, 'invalid'), (401, 403, 'session'), (403, 403, 'no_access'), (409, 409, 'conflict'), (412, 412, 'stale'),
+                                   (413, 400, 'invalid'), (503, 503, 'unavailable'), (504, 504, 'no_answer'), (500, 504, 'no_answer')):
+        desk.prepared[operation] = answered, {'error': 'private detail', 'outcome': 'unchanged', 'message': 'private detail'}
+        answer = post(gateway, operation, CHANGES[operation])
+        assert (answer.status_code, answer.json()) == (status, {'code': code})
+
+
+@pytest.mark.parametrize(('answered', 'error', 'outcome', 'status', 'code'), [
+    (400, 'invalid', 'unchanged', 400, 'invalid'), (401, 'session', 'unknown', 403, 'session'), (403, 'session', 'unchanged', 403, 'no_access'),
+    (403, 'owner', 'unknown', 403, 'no_access'), (404, 'refused', 'unchanged', 404, 'refused'), (409, 'refused', 'unchanged', 409, 'conflict'),
+    (409, 'unknown_bot', 'unknown', 409, 'conflict'), (422, 'refused', 'unchanged', 422, 'refused'), (412, 'stale_selection', 'unchanged', 412, 'stale'),
+    (503, 'unavailable', 'unchanged', 503, 'unavailable'), (503, 'session', 'unknown', 503, 'unavailable'), (504, 'no_answer', 'unknown', 504, 'no_answer')])
+def test_a_refused_item_keeps_its_reason_and_outcome_and_nothing_else(gateway, desk, answered, error, outcome, status, code):
+    desk.prepared['item'] = answered, {'error': error, 'outcome': outcome, 'message': 'stale revision: 2', 'registration_id': 'private'}
+    answer = post(gateway, 'item', MOVE)
+    expected = {'code': code, 'error': error, 'outcome': outcome, **({'message': 'stale revision: 2'} if error == 'refused' else {})}
+    assert (answer.status_code, answer.json()) == (status, expected)
+
+
+@pytest.mark.parametrize('body', [[], None, 'private', {'error': 'private', 'outcome': 'unchanged'}, {'error': 'refused', 'outcome': 'private'}, {'error': ['refused']},
+                                  {'error': 'refused', 'outcome': 'unchanged', 'message': 'x' * 9000}])
+def test_an_item_refusal_in_an_unknown_form_only_tells_what_its_status_proves(gateway, desk, body):
+    for operation, answered, outcome in (('item', 409, 'unchanged'), ('item', 503, 'unknown'), ('items', 503, 'unchanged')):
+        desk.prepared[operation] = answered, body
+        answer = post(gateway, operation, MOVE if operation == 'item' else SELECTION)
+        assert (answer.status_code, answer.json()) == (answered, {'code': 'conflict' if answered == 409 else 'unavailable', 'outcome': outcome})
+
+
+def test_the_reason_of_an_item_refusal_is_always_text_that_can_be_sent(gateway, desk):
+    for message, shown in (('\ud83d', {'message': '?'}), (7, {}), ({'private': 1}, {})):
+        desk.prepared['item'] = 409, {'error': 'refused', 'outcome': 'unchanged', 'message': message}
+        assert post(gateway, 'item', MOVE).json() == {'code': 'conflict', 'error': 'refused', 'outcome': 'unchanged', **shown}
+
+
+@pytest.mark.parametrize(('operation', 'body'), [*CHANGES.items(), ('items', SELECTION)])
+def test_a_lost_answer_is_not_the_same_as_a_desk_that_was_never_reached(gateway, desk, operation, body):
+    def expected(code, outcome):
+        return {'code': code, **({'error': code, 'outcome': outcome} if operation in ('item', 'items') else {})}
+
+    desk.prepared[operation] = None
+    lost = post(gateway, operation, body)
+    assert (lost.status_code, lost.json()) == (504, expected('no_answer', 'unknown' if operation == 'item' else 'unchanged'))
+    desk.__exit__()
+    absent = post(gateway, operation, body)
+    assert (absent.status_code, absent.json()) == (503, expected('unavailable', 'unchanged'))
 
 
 def test_an_answer_without_end_is_unavailable(gateway, desk, monkeypatch):
@@ -170,16 +258,31 @@ def test_an_absent_desk_is_unavailable(gateway, desk):
     assert (post(gateway, 'bots', {}).status_code, post(gateway, 'bots', {}).json()) == (503, {'code': 'unavailable'})
 
 
-def test_a_hanging_desk_is_given_up_and_blocks_nobody(gateway, desk, monkeypatch):
-    monkeypatch.setitem(router.ANSWER_WAIT, 'history', 1)
+@pytest.mark.parametrize(('operation', 'body', 'status'), [('history', CHAT, 503), ('item', MOVE, 504), ('update', CHANGES['update'], 504)])
+def test_a_hanging_desk_is_given_up_and_blocks_nobody(gateway, desk, monkeypatch, operation, body, status):
+    monkeypatch.setitem(router.ANSWER_WAIT, operation, 1)
     with ThreadPoolExecutor(8) as pool:
-        waiting = [pool.submit(post, gateway, 'history', {**CHAT, 'bot': 'hang'}) for _ in range(8)]
+        waiting = [pool.submit(post, gateway, operation, {**body, 'bot': 'hang'}) for _ in range(8)]
         until(lambda: desk.open == 8)
         started = time.monotonic()
         assert gateway.get('/me').status_code == 200
         assert time.monotonic() - started < .5
-        assert {job.result().status_code for job in waiting} == {503}
+        assert {job.result().status_code for job in waiting} == {status}
     until(lambda: not desk.open)
+
+
+def test_every_wait_has_an_end_and_fits_what_is_in_front_of_it():
+    assert router.ANSWER_WAIT.keys() == router.SHAPES.keys()
+    # 60 seconds: the page's own limit for Items. 30 seconds: the Next.js proxy, for everything else.
+    assert router.IDLE_LIMIT < router.ANSWER_WAIT['item'] == router.ANSWER_WAIT['items'] < 60
+    assert all(wait < 30 for operation, wait in router.ANSWER_WAIT.items() if operation not in router.ITEMS)
+
+
+def test_an_item_may_answer_later_than_an_idle_stream(gateway, desk, monkeypatch):
+    monkeypatch.setattr(router, 'IDLE_LIMIT', .2)
+    monkeypatch.setitem(router.ANSWER_WAIT, 'items', 2)
+    started = time.monotonic()
+    assert post(gateway, 'items', {**SELECTION, 'bot': 'hang'}).status_code == 504 and time.monotonic() - started > 1.5
 
 
 def test_a_stream_arrives_piece_by_piece(gateway, desk):

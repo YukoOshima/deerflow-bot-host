@@ -757,6 +757,9 @@ class Host:
             match desk_command:
                 case ['options'] | ['register', str(), str(), *_]:
                     pass
+                case ['create', str() as client_id, str() as name, str() as instructions, policy]:
+                    if self.store.created(client_id, name, instructions, policy, account=account):
+                        return None
                 case ['update', str() as bot, str(), _, _, _, str()] if self.store.account(bot) == account:
                     pass
                 case _:
@@ -770,6 +773,8 @@ class Host:
                 position = 5
             case ['register-for', str(), _, _, str(), str(), policy]:
                 position = 6
+            case ['create', _, _, _, policy] if prefix:
+                position = 4
             case ['update', str() as bot, _, _, _, policy, *version] if len(version) < 2:
                 position = 5
                 registration_id = self.registration_id(bot)
@@ -823,6 +828,16 @@ class Host:
         self.tick()
         return {'bot': bot, 'route': route}
 
+    def create(self, account, client_id, name, instructions, *policy):
+        """Register a Bot that a client named, once. A repeat skips the policy check: a tool or model can be gone since then."""
+        if len(policy) > 1 or not isinstance(name, str) or not isinstance(instructions, str):
+            raise ValueError('expected a client ID and a profile')
+        if policy and not self.store.created(client_id, name, instructions, *policy, account=account):
+            self.check_policy(*policy)
+        created = self.store.create(client_id, name, instructions, *policy, account=account)
+        self.tick()
+        return created
+
     def observed(self, row, pump):
         """A status row with what its worker holds in memory. It reads neither the store nor the disk."""
         return dict(row, phase=pump.phase, error=pump.error, drained=pump.drained, held=pump.held, sqlite=getattr(pump.runtime, 'sqlite', None),
@@ -842,6 +857,8 @@ class Host:
                 return [self.observed(row, pump) for row in self.store.desk_status(account) if (pump := self.pumps.get(row['bot']))]
             case ['register', str() as bot, str() as route, *profile]:
                 return self.register(account, bot, route, *profile)
+            case ['create', client_id, name, instructions, *policy]:
+                return self.create(account, client_id, name, instructions, *policy)
             case (['update' | 'delete' | 'retry' | 'stream', str() as bot, str(), *_] | ['history', str(), str() as bot]
                   | ['web', str(), str(), str(), str() as bot] | ['handoff', str(), str(), str(), str() as bot, str()]):
                 if self.store.account(bot) != account:
