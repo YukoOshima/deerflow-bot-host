@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "bots",
+  "category": "workspace",
+  "icon": "users",
+  "locales": {
+    "en-US": {
+      "title": "Bots",
+      "description": "Chat with your private Bots of a Bot Host. A trial.",
+      "usage": [{"title": "Open a Bot", "description": "Choose Bots in the sidebar, then choose a Bot."}]
+    },
+    "zh-CN": {
+      "title": "Bots",
+      "description": "与 Bot Host 上你自己的 Bot 对话。试验版本。",
+      "usage": [{"title": "打开 Bot", "description": "在侧边栏选择 Bots，然后选择一个 Bot。"}]
+    }
+  }
+}
