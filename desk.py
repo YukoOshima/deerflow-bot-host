@@ -139,6 +139,10 @@ class Desk(BaseHTTPRequestHandler):
         except owner.Unverified as error:
             return 401 if error.denied else 503
 
+    @staticmethod
+    def new_route():
+        return 'desk-' + secrets.token_hex(16)
+
     def ask(self, command):
         return ['desk', self.account, command]
 
@@ -293,15 +297,14 @@ class Desk(BaseHTTPRequestHandler):
                         return self.send_error(400)
                     command = ['options']
                 case '/create':
-                    route = 'desk-' + secrets.token_hex(16)
                     if 'id' in data:
                         if data.keys() - {'id', 'display_name', 'instructions', 'policy'} or not CLIENT_ID.fullmatch(data['id']):
                             return self.send_error(400)
                         command = ['create', data['id'], *profile(data)]
                     elif data.keys() == {'name'}:
-                        command = ['register', data['name'], route]
+                        command = ['register', data['name'], self.new_route()]
                     elif data.keys() <= {'display_name', 'instructions', 'policy'}:
-                        command = ['register', 'bot-' + secrets.token_hex(16), route, *profile(data)]
+                        command = ['register', 'bot-' + secrets.token_hex(16), self.new_route(), *profile(data)]
                     else:
                         return self.send_error(400)
                 case '/update' | '/delete':

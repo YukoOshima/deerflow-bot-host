@@ -899,7 +899,10 @@ class Host:
             case ['options']:
                 return self.execute(*command)
             case ['status']:
-                return [self.observed(row, pump) for row in self.store.desk_status(account) if (pump := self.pumps.get(row['bot']))]
+                # A stored Bot without a worker is listed too: a page takes one that is missing for deleted.
+                return [self.observed(row, pump) if (pump := self.pumps.get(row['bot']))
+                        else dict(row, phase='deleting' if row['deleting'] else 'starting', error=None, drained=None, held=None, sqlite=None)
+                        for row in self.store.desk_status(account)]
             case ['register', str() as bot, str() as route, *profile]:
                 return self.register(account, bot, route, *profile)
             case ['create', client_id, name, instructions, *policy]:
@@ -1247,7 +1250,8 @@ class Handler(socketserver.StreamRequestHandler):
             if not catalog_work:
                 return host.dispatch(command)
             creation = (command[1], command[2][1]) if command[0] == 'desk' and command[2][0] == 'create' else None
-            self.server.creating[creation] += 1
+            if creation:
+                self.server.creating[creation] += 1
         try:
             finish = catalog_work()
         except BaseException:
@@ -1261,7 +1265,7 @@ class Handler(socketserver.StreamRequestHandler):
             try:
                 return finish()
             except (ValueError, Unavailable, sqlite3.IntegrityError) as error:
-                if creation and creation in self.server.creating:  # the same creation is on its way and can still store the Bot
+                if creation in self.server.creating:  # the same creation is on its way and can still store the Bot
                     raise RuntimeError('the same creation is still running') from error
                 raise
 
@@ -1299,6 +1303,8 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         super().__init__(*args, **kwargs)
 
     def end_creation(self, creation):
+        if not creation:
+            return
         self.creating[creation] -= 1
         if not self.creating[creation]:
             del self.creating[creation]

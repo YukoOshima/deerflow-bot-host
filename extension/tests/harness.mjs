@@ -32,7 +32,7 @@ export function start() {
   const controller = surface.surfaces[0].mount(root, context);
   const visible = element => element.checkVisibility();
   const found = {
-    page, root, waiting, sent,
+    page, root, waiting, sent, controller,
     close() {
       abort.abort();
       controller.dispose();

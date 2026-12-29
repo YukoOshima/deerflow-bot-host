@@ -117,7 +117,7 @@ test('at the limit the form keeps its entries, says why, and the next try is a n
   page.field('Bot name').enter('Reader');
   await page.press('Get started');
   const {body} = await page.reply('create', {code: 'limit'}, 422);
-  assert.match(page.text(), /limit of Bots\. Delete one/);
+  assert.match(page.text(), /20 Bots, the most an account can have\. Delete one, wait until it is gone/);
   assert.equal(page.hasButton('Stop retrying'), false);
   assert.equal(page.field('Bot name').value, 'Reader');
   await page.reply('options', OPTIONS);

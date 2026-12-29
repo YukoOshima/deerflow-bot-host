@@ -3,7 +3,7 @@ import {botsOf, client, Refused} from './api.mjs';
 import {openChat} from './chat.mjs';
 import {openCreate} from './create.mjs';
 import {focused, node, show} from './dom.mjs';
-import {openList} from './list.mjs';
+import {keyOf, openList} from './list.mjs';
 import {openRemoval, openSettings} from './settings.mjs';
 import {STYLE} from './style.mjs';
 import {textFor} from './text.mjs';
@@ -16,7 +16,10 @@ const newSession = () => ({
   bots: null,
   creation: null, // the form for a new Bot, also after the page was left
   typed: new Map(), // the text field of each chat
-  unsent: new Map(), // the message of each Bot whose sending has no known end; the same ID is never stored twice
+  unsent: new Map(), // for each Bot, the ID of each message whose sending has no known end; the same ID is never stored twice
+  changes: new Map(), // the Item change of each Bot that has no sure result
+  retried: new Map(), // what became of each queue retry, by Bot and token. A token is offered once
+  edits: new Map(), // the unsaved settings of each Bot, with the version that they were opened with
 });
 
 export function mount(root, context) {
@@ -29,24 +32,28 @@ export function mount(root, context) {
   let session = newSession();
   let current = null;
   let first = true;
-  let stays = false;
+  let disposed = false;
   let asked = 0;
   let listTimer;
 
-  /** A notice goes away with the next good answer. One that `stay`s waits for the next click of the user. */
-  const say = (kind, stay = false) => {
-    show(notice, kind ? text[kind] : '');
-    stays = stay;
+  /** One notice for each source. That of `list` and `chat` goes away with the next good answer of the same kind, that of `page` with a click. */
+  const notices = {page: '', list: '', chat: ''};
+  const say = (kind, source) => {
+    notices[source] = kind;
+    const said = notices.page || notices.list || notices.chat;
+    show(notice, said ? text[said] : '');
   };
   const close = () => {
     current?.left.abort();
     current = null;
+    say('', 'chat');
   };
   /** Forget everything of the account that this page belonged to. */
   const forget = () => {
     close();
     session.ended.abort();
     session = newSession();
+    for (const source of Object.keys(notices)) say('', source);
     view.replaceChildren();
     show(status, '');
   };
@@ -54,11 +61,11 @@ export function mount(root, context) {
   const lost = (error, stay = false) => {
     if (!(error instanceof Refused) || !['changed', 'no_access'].includes(error.kind)) return false;
     forget();
-    say(error.kind, stay);
+    say(error.kind, stay ? 'page' : 'list');
     return true;
   };
   const report = error => {
-    if (!lost(error)) say(error instanceof Refused && error.kind === 'gone' ? 'gone' : 'unavailable');
+    if (!lost(error)) say(error instanceof Refused && error.kind === 'gone' ? 'gone' : 'unavailable', 'chat');
   };
 
   function open(build, byUser, ...details) {
@@ -76,7 +83,7 @@ export function mount(root, context) {
   }
   const home = (byUser, from) => session.bots.length ? open(openList, byUser, from) : open(openCreate, byUser);
   const byUser = act => (...details) => {
-    if (stays) say('');
+    say('', 'page');
     act(...details);
   };
   const go = {
@@ -87,7 +94,7 @@ export function mount(root, context) {
     removal: byUser(bot => open(openRemoval, true, bot)),
     gone() {
       home(false);
-      say('gone', true);
+      say('gone', 'page');
     },
   };
 
@@ -101,18 +108,20 @@ export function mount(root, context) {
       const bots = await ask('bots', {}, AbortSignal.any([context.signal, owner.ended.signal]), botsOf);
       if (mine === asked) {
         found = session.bots = bots;
-        if (!stays) say('');
+        // The authorization of a held Bot ended. A change from before that is not offered again.
+        for (const bot of bots) if (bot.held && session.changes.has(keyOf(bot))) session.changes.get(keyOf(bot)).ended = true;
+        say('', 'list');
         if (!current || (current.build === openList && !bots.length)) home(false);
         else current.update(bots);
       }
     } catch (error) {
       if (context.signal.aborted) return null;
       if (owner === session && !lost(error) && mine === asked) {
-        say('unavailable');
+        say('unavailable', 'list');
         if (!session.bots) show(status, '');
       }
     }
-    if (mine === asked && !context.signal.aborted) listTimer = setTimeout(refresh, LIST_EVERY);
+    if (mine === asked && !disposed && !context.signal.aborted) listTimer = setTimeout(refresh, LIST_EVERY);
     return found;
   }
 
@@ -123,6 +132,7 @@ export function mount(root, context) {
   void refresh();
   return {
     dispose() {
+      disposed = true;
       clearTimeout(listTimer);
       forget();
       root.onkeydown = null;

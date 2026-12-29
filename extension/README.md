@@ -242,7 +242,8 @@ Confirmed in DeerFlow `0995c4653`:
 Limits of the page itself:
 
 - **Language change.** The host mounts the surface again when the language changes (`frontend/src/components/workspace/plugin-surfaces.tsx`, the effect of `Surface`). The open Bot and every draft are lost.
-- **Drafts.** An unsent message and the form for a new Bot stay while the page is open. A draft in the settings is lost when the settings are left. A reload forgets all of them.
+- **Drafts.** Unsent messages, the form for a new Bot, unsaved settings and an Item change without a sure result stay while the page is open. Unsaved settings keep the version that they were opened with, so they cannot replace newer ones. A reload, or a change of the account, forgets all of them.
+- **Long chats.** The page shows the latest 50 turns. An older one disappears as soon as a new one arrives.
 - **Name in the frame.** The title of DeerFlow stays above every page, so a chat starts lower than in the core draft.
 
 What would need a core change: a supported address parameter for a surface, a full-height surface that sets its own title, a selection in the context of a chat action, and a place beside Chats. Nothing in the data path needs one.

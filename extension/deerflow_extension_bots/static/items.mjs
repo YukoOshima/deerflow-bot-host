@@ -1,6 +1,7 @@
 /** The Items of one Bot. Loading or changing them wakes the Bot, so nothing here starts without a click. */
 import {itemOf, itemsOf, Refused} from './api.mjs';
 import {arrange, button, focused, focusOn, icon, node, show} from './dom.mjs';
+import {keyOf} from './list.mjs';
 
 const PATIENCE = 60000;
 const TITLE_LIMIT = 200;
@@ -105,12 +106,13 @@ function itemGroup(title) {
   return {element, list};
 }
 
-export function itemsPanel({text, signal, ask, lost, refresh}, opened) {
+export function itemsPanel({text, session, signal, ask, lost, refresh}, opened) {
+  const owner = keyOf(opened);
   let bot = opened;
   let scope;
   let holds = 0;
   let items = null;
-  let pending = null; // {request, uncertain}: a change that is on its way, or that ended without a sure result
+  let pending = null; // {request, name, uncertain}: a change that is on its way, or that ended without a sure result
   let active = null;
   let notice = null;
   let loadFailed = false;
@@ -119,10 +121,11 @@ export function itemsPanel({text, signal, ask, lost, refresh}, opened) {
   const rows = new Map();
 
   const panel = node('div', {className: 'panel', hidden: true, id: 'items'});
-  const toggle = button(text.items, {className: 'plain', ariaExpanded: 'false', onclick() {
-    panel.hidden = !panel.hidden;
-    toggle.ariaExpanded = String(!panel.hidden);
-  }}, icon('items'), text.items);
+  const toggle = button(text.items, {className: 'plain', ariaExpanded: 'false', onclick: () => open(panel.hidden)}, icon('items'), text.items);
+  const open = shown => {
+    panel.hidden = !shown;
+    toggle.ariaExpanded = String(shown);
+  };
   toggle.setAttribute('aria-controls', panel.id);
   const reload = button(text.itemsLoad, {onclick() {
     loaded = true;
@@ -138,9 +141,9 @@ export function itemsPanel({text, signal, ask, lost, refresh}, opened) {
   const again = button(text.itemRetry, {onclick: () => void run(limit => change(pending, limit))});
   const dismiss = button(text.itemDismiss, {className: 'plain', onclick() {
     if (pending.uncertain && pending.request.action === 'create') title.value = '';
-    pending = null;
+    keep(null);
     draw();
-    focusOn(title);
+    focusOn(items ? title : reload);
   }});
   const question = node('div', {role: 'alert', className: 'pending'}, what, sure, node('div', {className: 'row'}, again, dismiss));
   const title = node('input', {maxLength: TITLE_LIMIT, autocomplete: 'off', oninput: () => draw()});
@@ -148,7 +151,7 @@ export function itemsPanel({text, signal, ask, lost, refresh}, opened) {
   const form = node('form', {className: 'row', onsubmit(event) {
     event.preventDefault();
     const words = title.value.trim();
-    if (!isLocked() && words) start({...scope.identity, action: 'create', key: crypto.randomUUID(), title: words});
+    if (!isLocked() && words) start({...scope.identity, action: 'create', key: crypto.randomUUID(), title: words}, words);
   }}, node('label', {className: 'field'}, text.itemTitle, title), create);
   const empty = node('p', {className: 'note'}, text.itemsEmpty);
   const groups = {asked: itemGroup(text.itemsAsked), open: itemGroup(text.itemsOpen), closed: itemGroup(text.itemsClosed)};
@@ -163,7 +166,13 @@ export function itemsPanel({text, signal, ask, lost, refresh}, opened) {
   const isBlocked = () => bot.phase === 'blocked';
   const isLocked = () => !!active || isBlocked() || !!pending;
   const move = (item, state, prompt) => start({...scope.identity, action: 'move', key: crypto.randomUUID(), id: item.id, revision: item.revision, state,
-    ...(state === 'needs_you' ? {prompt} : {})});
+    ...(state === 'needs_you' ? {prompt} : {})}, item.title);
+  /** The session has the change too, so that it is offered again after the chat was left. */
+  const keep = change => {
+    pending = change;
+    if (change) session.changes.set(owner, change);
+    else session.changes.delete(owner);
+  };
 
   function draw() {
     unsupported.hidden = !!scope.identity;
@@ -176,9 +185,8 @@ export function itemsPanel({text, signal, ask, lost, refresh}, opened) {
     show(outdated, loadFailed ? items ? text.itemsOutdated : text.itemsUnavailable : '');
     question.hidden = !pending || !!active;
     if (pending) {
-      const {request} = pending;
-      show(what, request.action === 'create' ? `${text.itemCreate}: ${request.title}`
-        : `${items?.find(({id}) => id === request.id)?.title ?? request.id} → ${text.itemStates[request.state]}`);
+      const {request, name} = pending;
+      show(what, request.action === 'create' ? `${text.itemCreate}: ${name}` : `${name} → ${text.itemStates[request.state]}`);
       show(sure, pending.uncertain ? text.itemUnknown : text.itemUnsent);
     }
     again.disabled = isBlocked();
@@ -251,8 +259,8 @@ export function itemsPanel({text, signal, ask, lost, refresh}, opened) {
       if (!ended.aborted && !endedBy(error)) loadFailed = true;
     }
   }
-  async function change({request: body, uncertain}, ended) {
-    pending = {request: body, uncertain};
+  async function change({request: body, name, uncertain}, ended) {
+    keep({request: body, name, uncertain: true}); // what the session has if the chat is left before the answer
     draw();
     try {
       const changed = await request('item', body, ended, answer => {
@@ -261,7 +269,7 @@ export function itemsPanel({text, signal, ask, lost, refresh}, opened) {
         return item;
       });
       if (ended.aborted) return;
-      pending = null;
+      keep(null);
       items = items && merge(items, changed);
       if (body.action === 'create') title.value = '';
       if (uncertain) await load(ended);
@@ -269,28 +277,38 @@ export function itemsPanel({text, signal, ask, lost, refresh}, opened) {
       if (ended.aborted || endedBy(error)) return;
       const failure = failureOf(error);
       if (failure.code === 'refused' || (failure.code === 'invalid' && !uncertain)) {
-        pending = null;
+        keep(null);
         notice = {kind: 'refused', reason: failure.reason};
         if (failure.status === 404 || failure.status === 409) await load(ended);
         return;
       }
-      pending = {request: body, uncertain: uncertain || failure.outcome !== 'unchanged'};
+      keep({request: body, name, uncertain: uncertain || failure.outcome !== 'unchanged'});
     }
   }
-  function start(body) {
-    if (!pending) void run(ended => change({request: Object.freeze(body), uncertain: false}, ended));
+  function start(body, name) {
+    if (!pending) void run(ended => change({request: Object.freeze(body), name, uncertain: false}, ended));
   }
   function clear() {
-    items = pending = null;
+    items = null;
+    keep(null);
     title.value = '';
     rows.clear();
   }
 
+  const scopeOf = key => ({key, identity: bot.config_version ? {bot: bot.bot, route: bot.route, config_version: bot.config_version} : null});
   function update(latest) {
     if (latest.held && !bot.held) holds += 1;
     bot = latest;
     const key = JSON.stringify([bot.config_version, holds]);
+    const left = scope ? null : session.changes.get(owner);
+    if (left && !left.ended && left.request.config_version === bot.config_version) {
+      pending = left;
+      loaded = true;
+      scope = scopeOf(key);
+      open(true);
+    }
     if (scope?.key !== key) {
+      if (left) open(discarded = true);
       active?.abort();
       active = null;
       clear();
@@ -298,7 +316,7 @@ export function itemsPanel({text, signal, ask, lost, refresh}, opened) {
       loadFailed = false;
       discarded ||= loaded;
       loaded = false;
-      scope = {key, identity: bot.config_version ? {bot: bot.bot, route: bot.route, config_version: bot.config_version} : null};
+      scope = scopeOf(key);
     }
     draw();
   }

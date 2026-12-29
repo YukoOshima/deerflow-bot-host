@@ -91,6 +91,7 @@ test('two reads of the frame are no crossing, and they are counted', () => {
   assert.deepEqual(frameReads(reads.slice(0, 2), network({calls: reads}), context), reads.slice(0, 2));
   assert.deepEqual(exemptReads(reads, context), []);
   assert.deepEqual(frameReads([call('classic', list, {})], [], context), []);
+  assert.deepEqual(frameReads(reads.slice(0, 1), [], context), [], 'its headers are not known');
 });
 for (const [name, entry, rule] of [
   ['the list with another method', call('bots', list, undefined, 'GET'), 'classic-call-from-bot-view'],
@@ -103,6 +104,10 @@ for (const [name, entry, rule] of [
   ['the list with a Bot in other letters', {...call('bots', list), body: 'q=bot%2Dalder%2D1'}, 'bot-data-to-classic'],
   ['the list with a chat in a header', {...call('bots', list, {}), headers: {'x-note': 'thread-1'}}, 'classic-call-from-bot-view'],
   ['the list with a Bot in a header', {...call('bots', list, {}), headers: {'x-note': alder.bot}}, 'bot-data-to-classic'],
+  ['the list with a free text', call('bots', list, {metadata: {x: 'any words'}}), 'classic-call-from-bot-view'],
+  ['the list with an empty filter', call('bots', list, {archived: false, metadata: {}}), 'classic-call-from-bot-view'],
+  ['the list with a status', call('bots', list, {status: 'busy'}), 'classic-call-from-bot-view'],
+  ['the list with a text as its limit', call('bots', list, {limit: 'any words'}), 'classic-call-from-bot-view'],
   ['the feed with another method', call('Alder', feed, {}), 'classic-call-from-bot-view'],
   ['the feed with another field', call('Alder', feed + '?thread=thread-1', undefined, 'GET'), 'classic-call-from-bot-view'],
   ['the feed with a body', {...call('Alder', feed, undefined, 'GET'), body: '{}'}, 'classic-call-from-bot-view'],

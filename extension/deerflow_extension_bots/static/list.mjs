@@ -14,7 +14,7 @@ export function topBar({text, go}, from) {
 export const backButton = ({text, go}, from) => iconButton('back', text.back, {onclick: () => go.home(from)});
 
 function stateOf(bot, text) {
-  if (bot.deleting) return bot.phase === 'blocked' ? ['blocked', text.cleanupFailed] : ['deleting', text.deleting];
+  if (bot.deleting) return bot.phase === 'blocked' ? ['blocked', text.cleanupShort] : ['deleting', text.deleting];
   if (bot.phase === 'stopped') return ['stopped', text.sleeping];
   return bot.phase === 'blocked' ? ['blocked', text.blocked] : ['active', text.active];
 }

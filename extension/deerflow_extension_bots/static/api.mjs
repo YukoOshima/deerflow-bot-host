@@ -100,6 +100,8 @@ export const optionsOf = answer => need(isObject(answer) && (answer.model === nu
 
 export const registeredOf = answer => need(isObject(answer) && isName(answer.bot) && isName(answer.route), {bot: answer.bot, route: answer.route});
 
+export const acceptedOf = bot => answer => need(isObject(answer) && answer.bot === bot && Number.isInteger(answer.seq) && answer.seq > 0, answer);
+
 const STATES = ['planned', 'in_progress', 'waiting', 'needs_you', 'done', 'canceled'];
 export const itemOf = value => need(isObject(value) && isName(value.id) && isText(value.title) && STATES.includes(value.state) && (value.prompt === null || isText(value.prompt))
   && Number.isInteger(value.revision) && value.revision > 0 && typeof value.created_at === 'number' && typeof value.updated_at === 'number', value);

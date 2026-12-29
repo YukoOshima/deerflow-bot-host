@@ -273,3 +273,100 @@ test('a retry that the Host could not take is offered again with the same token,
   assert.match(page.text(), /Could not confirm the retry/);
   assert.equal(page.hasButton('Retry queue'), false);
 });
+
+for (const odd of [{odd: true}, {bot: 'birch', seq: 1}, {bot: 'alder', seq: 0}, {bot: 'alder', seq: '1'}]) {
+  test(`${JSON.stringify(odd)} does not confirm a message`, async () => {
+    await page.openBot();
+    await page.say('hello');
+    const {id} = (await page.reply('send', odd)).body;
+    assert.equal(page.composer().value, 'hello');
+    assert.match(page.text(), /will not be stored twice/);
+    await page.press('Send');
+    assert.equal(page.next('send').body.id, id);
+  });
+}
+
+test('an earlier message without a known end keeps its ID, also after other words', async () => {
+  await page.openBot();
+  await page.say('one');
+  const {id} = (await page.reply('send', undefined, 500)).body;
+  await page.say('two');
+  await page.reply('send', undefined, 500);
+  await page.say('one');
+  assert.equal(page.next('send').body.id, id);
+});
+
+test('while a message is sent its text cannot change, and the field has the focus', async () => {
+  await page.openBot();
+  await page.say('hello');
+  assert.equal(page.composer().enter('hello and more'), false);
+  assert.equal(page.focused(), page.composer());
+});
+
+test('a turn that left the history is removed and no longer joined', async () => {
+  const later = {seq: 2, text: 'second', reply: 'done', run_id: 'run-2'};
+  await page.openBot(ALDER, OPEN, later);
+  const {signal} = page.next('stream');
+  await page.pass(2000);
+  await page.reply('history', [later]);
+  assert.equal(signal.aborted, true);
+  assert.doesNotMatch(page.text(), /first/);
+  assert.match(page.text(), /second/);
+  const joins = page.calls('stream');
+  for (let turn = 0; turn < 10; turn += 1) {
+    await page.pass(2000);
+    if (page.count('history')) await page.reply('history', [later]);
+  }
+  assert.equal(page.calls('stream'), joins);
+});
+
+test('replies are announced, and one that still grows is marked busy', async () => {
+  await page.openBot(ALDER, OPEN);
+  const [timeline] = page.all('div', element => element.className === 'timeline');
+  assert.deepEqual([timeline.ariaLive, timeline.ariaBusy], ['polite', 'true']);
+  await page.pass(2000);
+  await page.reply('history', [DONE]);
+  assert.equal(timeline.ariaBusy, 'false');
+});
+
+for (const [name, before, said] of [['has no answer yet', async () => undefined, /Could not confirm the retry/], ['was accepted', () => page.reply('retry', {retrying: 'alder'}), /accepted the retry/]]) {
+  test(`a retry of the queue that ${name} is not offered again after the chat was left`, async () => {
+    const stopped = {...ALDER, phase: 'blocked', editable_blocked: true, retry_token: 't1'};
+    const open = async bot => {
+      await page.poll([bot, BIRCH]);
+      page.bots()[0].press();
+      await page.reply('history', []);
+    };
+    await open(stopped);
+    await page.press('Retry queue');
+    await page.press('Confirm retry');
+    await before();
+    await page.press('All Bots');
+    await open(stopped);
+    assert.equal(page.hasButton('Retry queue'), false);
+    assert.match(page.text(), said);
+    await page.press('All Bots');
+    await open({...stopped, retry_token: 't2'});
+    assert.equal(page.hasButton('Retry queue'), true);
+  });
+}
+
+test('a late answer to an older retry does not free the newer one', async () => {
+  const stopped = token => ({...ALDER, phase: 'blocked', editable_blocked: true, retry_token: token});
+  await page.openBot(ALDER);
+  await page.poll([stopped('t1'), BIRCH]);
+  await page.press('Retry queue');
+  await page.press('Confirm retry');
+  const first = page.next('retry');
+  await page.poll([stopped('t2'), BIRCH]);
+  await page.press('Retry queue');
+  await page.press('Confirm retry');
+  await page.reply('retry', undefined, 504);
+  first.resolve(answer({retrying: 'alder'}));
+  await settle();
+  await page.press('All Bots');
+  await page.poll([stopped('t2'), BIRCH]);
+  page.bots()[0].press();
+  await page.reply('history', []);
+  assert.equal(page.hasButton('Retry queue'), false);
+});
