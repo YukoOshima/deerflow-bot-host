@@ -89,6 +89,15 @@ def test_only_what_the_desk_needs_is_forwarded(gateway, desk):
     assert headers['origin'] == ORIGIN and headers['x-csrf-token'] == 'guard'
 
 
+def test_text_is_passed_on_unchanged_and_half_a_surrogate_pair_is_refused(gateway, desk):
+    body = {**CHAT, 'id': 'one', 'text': '你好 😀'}
+    assert post(gateway, 'send', body).status_code == 202
+    assert [request['body'] for request in desk.requests] == [body]
+    broken = gateway.post('/api/extensions/bots/send', content=json.dumps({**body, 'text': '\ud83d'}), headers=HEADERS)
+    assert (broken.status_code, broken.json()) == (400, {'code': 'invalid'})
+    assert len(desk.requests) == 1
+
+
 def test_send_keeps_the_accepted_status(gateway, desk):
     answer = post(gateway, 'send', {**CHAT, 'id': 'one', 'text': 'hello'})
     assert (answer.status_code, answer.json()) == (202, {'bot': 'b', 'seq': 1})
@@ -186,4 +195,4 @@ def test_the_browser_module_keeps_no_state_outside_its_mount():
 
 
 def test_browser_module():
-    subprocess.run(['node', '--test', str(HERE / 'page.test.mjs')], check=True, timeout=60)
+    subprocess.run(['node', '--test', str(HERE / 'page.test.mjs'), str(HERE / 'mount.test.mjs')], check=True, timeout=60)

@@ -93,6 +93,8 @@ export function mount(root, context) {
   root.append(node('style', {textContent: STYLE}), notice, status, view);
   let chat = null;
   let bots = null;
+  let drawn;
+  let forgotten = 0;
   let listTimer;
 
   const post = async (operation, body, signal) => {
@@ -125,6 +127,7 @@ export function mount(root, context) {
   /** Forget everything of the account that this page belonged to. */
   const forget = () => {
     closeChat();
+    forgotten += 1;
     bots = null;
     view.replaceChildren();
     show(status, '');
@@ -141,28 +144,36 @@ export function mount(root, context) {
 
   function drawList() {
     show(status, bots.length ? '' : text.none);
+    const state = JSON.stringify(bots.map(bot => [bot.bot, bot.route, bot.display_name, phaseOf(bot), !!bot.deleting]));
+    if (view.firstChild?.className === 'bots' && drawn === state) return;
+    drawn = state;
     const items = bots.map(bot => {
       const button = node('button', {type: 'button', className: 'bot', disabled: !!bot.deleting, onclick: () => openChat(bot)},
         node('span', {}, bot.display_name || bot.bot), node('small', {}, phaseOf(bot)));
       return node('li', {}, button);
     });
-    const list = node('ul', {className: 'bots'}, ...items);
-    if (view.firstChild?.innerHTML !== list.innerHTML) view.replaceChildren(list);
+    view.replaceChildren(node('ul', {className: 'bots'}, ...items));
+  }
+
+  function accept(answer) {
+    bots = answer;
+    show(notice, '');
+    if (!chat) return drawList();
+    const latest = bots.find(bot => bot.bot === chat.bot.bot && !bot.deleting);
+    if (latest) return chat.describe(latest);
+    closeChat();
+    drawList();
+    show(notice, text.gone);
   }
 
   async function pollList() {
-    clearTimeout(listTimer);
+    const before = forgotten;
+    // Another request can be refused while this one is on its way. Its answer then belongs to the account before.
     try {
-      bots = await ask('bots', {}, context.signal);
-      show(notice, '');
-      if (!chat) drawList();
-      else if (!bots.some(bot => bot.bot === chat.bot.bot && !bot.deleting)) {
-        closeChat();
-        drawList();
-        show(notice, text.gone);
-      } else chat.describe(bots.find(bot => bot.bot === chat.bot.bot));
+      const answer = await ask('bots', {}, context.signal);
+      if (before === forgotten) accept(answer);
     } catch (error) {
-      fail(error);
+      if (before === forgotten) fail(error);
     }
     if (!context.signal.aborted) listTimer = setTimeout(pollList, LIST_EVERY);
   }
@@ -180,6 +191,8 @@ export function mount(root, context) {
     const button = node('button', {type: 'submit'}, text.send);
     const form = node('form', {}, box, button);
     let timer;
+    let retry;
+    let asked = 0;
     let unsent = null;
     show(status, '');
     view.replaceChildren(node('div', {className: 'head'}, node('button', {type: 'button', onclick: () => { closeChat(); drawList(); }}, text.back),
@@ -221,7 +234,7 @@ export function mount(root, context) {
           if (error instanceof Refused && ['changed', 'no_access'].includes(error.kind)) return fail(error);
         }
         failures = Date.now() - joined > STABLE ? 0 : failures + 1;
-        await new Promise(resolve => setTimeout(resolve, Math.min(500 * 2 ** failures, RETRY_AT_MOST)));
+        await new Promise(resolve => { retry = setTimeout(resolve, Math.min(500 * 2 ** failures, RETRY_AT_MOST)); });
       }
     }
 
@@ -248,18 +261,19 @@ export function mount(root, context) {
 
     async function pollHistory() {
       clearTimeout(timer);
+      const mine = asked += 1;
       let wait = HISTORY_EVERY;
       try {
         const entries = await ask('history', identity, signal);
+        if (mine !== asked) return;
         draw(entries);
         show(notice, '');
         describe();
         if (entries.some(turn => turn.reply === null && !turn.run_id)) wait = STARTING_EVERY;
       } catch (error) {
-        if (signal.aborted) return;
+        if (signal.aborted || mine !== asked) return;
         fail(error);
       }
-      clearTimeout(timer);
       if (!signal.aborted) timer = setTimeout(pollHistory, wait);
     }
 
@@ -288,7 +302,10 @@ export function mount(root, context) {
         form.requestSubmit();
       }
     };
-    signal.addEventListener('abort', () => clearTimeout(timer), {once: true});
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      clearTimeout(retry);
+    }, {once: true});
     void pollHistory();
   }
 

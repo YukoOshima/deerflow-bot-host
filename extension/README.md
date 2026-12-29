@@ -106,6 +106,13 @@ Confirmed in DeerFlow `0995c4653`:
 - **No notice of an account change.** The page has to ask. This trial asks every 2 to 3 seconds.
 - **Plain HTTP only.** The host refuses WebSocket routes (`backend/packages/harness/deerflow/extensions/gateway.py:283`). Streams are enough here.
 
+Work that the complete Bots page would add inside the extension, not tested here:
+
+- **Create and edit form.** The desk takes up to 32 KiB for these two operations, because of the picture. The route's 8 KiB limit must become a limit per operation.
+- **Items.** The desk answers 412 for a stale selection and 504 for an unknown outcome. The route turns both into 503 today, so the page could not tell them apart.
+- **Language change.** The host mounts the surface again when the language changes (`frontend/src/components/workspace/plugin-surfaces.tsx`, the effect of `Surface`). The open Bot and an unsent text are lost.
+- **Keyboard focus.** The list is drawn again when a Bot changes, and a focused Bot loses the focus. An unchanged list keeps it.
+
 What would need a core change: an address parameter for a surface, a full-height surface that sets its own title, a selection in the context of a chat action, and a place beside Chats. Nothing in the data path needs one.
 
 ## Also seen
