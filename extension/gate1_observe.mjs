@@ -45,3 +45,85 @@ export function watchBots(home) {
   window.gate = {view};
   window.requestAnimationFrame(watch);
 }
+
+/**
+ * Runs after `watchBots` and records what the other two do not see: storage that is written by assignment, cookies, the
+ * mutation cache, queries without data, and the text outside <main>, in its fields and in the title. Once per frame it
+ * compares with the frame before.
+ */
+export function watchRest() {
+  if (window.origin === 'null') return; // the empty document before the first page has no storage
+  const {recording} = window.nativeBrowser;
+  const {view} = window.gate;
+  const seen = new Set();
+  const once = (list, entry) => {
+    const key = JSON.stringify([list, view(), entry]);
+    if (!seen.has(key)) recording[list].push(entry);
+    seen.add(key);
+  };
+
+  const cookie = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
+  const pairOf = text => [text.split('=', 1)[0].trim(), text.slice(text.indexOf('=') + 1).trim()];
+  Object.defineProperty(document, 'cookie', {configurable: true, get: () => cookie.get.call(document), set(text) {
+    const [key, value] = pairOf(text.split(';', 1)[0]);
+    recording.storage.push({store: 'cookie', method: 'set', key, value});
+    cookie.set.call(document, text);
+  }});
+  const stores = {
+    local: () => Object.entries(window.localStorage), session: () => Object.entries(window.sessionStorage),
+    cookie: () => document.cookie.split('; ').filter(Boolean).map(pairOf),
+  };
+  const kept = {local: new Map(), session: new Map(), cookie: new Map()};
+  const compareStores = () => {
+    for (const [store, read] of Object.entries(stores)) {
+      const now = new Map(read());
+      for (const [key, value] of now) if (kept[store].get(key) !== value) recording.storage.push({store, method: 'found', key, value});
+      kept[store] = now;
+    }
+  };
+
+  const written = value => {
+    const parents = [];
+    return JSON.stringify(value, function(key, item) {
+      if (typeof item === 'bigint' || item instanceof Error) return String(item);
+      if (!item || typeof item !== 'object') return item;
+      while (parents.length && parents.at(-1) !== this) parents.pop();
+      if (parents.includes(item)) return 'again';
+      parents.push(item);
+      return item;
+    });
+  };
+  const rememberQuery = ({queryHash, state}) => {
+    if (state.data === undefined) once('cache', {key: queryHash, data: written({error: state.error ?? null}), state: 'query'});
+  };
+  const rememberMutation = ({options, state}) => once('cache', {key: JSON.stringify(['mutation', written(options.mutationKey ?? null)]),
+    data: written([state.variables, state.data, state.context, state.error, options.meta]), state: 'mutation'});
+  let client;
+  const watchClient = () => {
+    if (client === window.nativeBrowser.client) return;
+    client = window.nativeBrowser.client;
+    for (const [cache, name, remember] of [[client.getQueryCache(), 'query', rememberQuery], [client.getMutationCache(), 'mutation', rememberMutation]]) {
+      cache.getAll().forEach(remember);
+      cache.subscribe(event => { if (event[name]) remember(event[name]); });
+    }
+  };
+
+  const fieldsOf = root => [...root.querySelectorAll('textarea, input:not([type=password])')].map(field => field.value).join('\n');
+  const textOf = (node, skipped) => {
+    if (node.nodeType === Node.TEXT_NODE) return node.data;
+    if (node === skipped || !(node instanceof Element || node instanceof ShadowRoot) || (node instanceof Element && node.matches('script, style, template, noscript'))) return '';
+    const names = node instanceof Element ? ['aria-label', 'title', 'alt', 'placeholder'].filter(name => node.hasAttribute(name)).map(name => `\n${node.getAttribute(name)}\n`) : [];
+    const field = node instanceof Element && node.matches('textarea, input:not([type=password])') ? `\n${node.value}\n` : '';
+    return names.join('') + field + (node.shadowRoot ? textOf(node.shadowRoot, skipped) : '') + [...node.childNodes].map(child => textOf(child, skipped)).join('');
+  };
+  const watch = () => {
+    compareStores();
+    watchClient();
+    const main = document.querySelector('main');
+    if (main) once('screens', {place: 'main', text: fieldsOf(main)});
+    if (document.body) once('screens', {place: 'outside', text: textOf(document.body, main)});
+    once('screens', {place: 'title', text: document.title});
+    window.requestAnimationFrame(watch);
+  };
+  window.requestAnimationFrame(watch);
+}
