@@ -33,6 +33,7 @@ CHAT = {'bot': 'b', 'route': 'r'}
 TURN = {**CHAT, 'seq': 1, 'run_id': 'run-1'}
 PROFILE = {'display_name': 'Reader', 'instructions': '', 'policy': {'avatar': 'bot', 'model': 'default', 'skills': [], 'tools': []}}
 SELECTION = {**CHAT, 'config_version': 'v1'}
+FILE = {**CHAT, 'path': 'outputs/报告.md'}
 MOVE = {**SELECTION, 'action': 'move', 'key': 'k', 'id': 'i', 'revision': 1, 'state': 'needs_you'}
 CHANGES = {
     'create': {'id': '33333333-3333-4333-8333-333333333333', **PROFILE}, 'update': {**SELECTION, **PROFILE}, 'delete': CHAT,
@@ -113,6 +114,7 @@ def test_send_keeps_the_accepted_status(gateway, desk):
 
 @pytest.mark.parametrize(('operation', 'body', 'status'), [
     ('handoff', CHAT, 404), ('enroll-owner', {}, 404), ('options', CHAT, 400), ('delete', SELECTION, 400), ('retry', CHAT, 400), ('items', CHAT, 400),
+    ('files', FILE, 400), ('file', CHAT, 400), ('file', {**FILE, 'path': ['outputs/a']}, 400),
     ('create', PROFILE, 400), ('create', {**CHANGES['create'], 'route': 'r'}, 400), ('create', {**CHANGES['create'], 'policy': None}, 400),
     ('update', {**CHAT, **PROFILE}, 400), ('update', {**CHANGES['update'], 'policy': []}, 400),
     ('item', SELECTION, 400), ('item', {**MOVE, 'revision': '1'}, 400), ('item', {**MOVE, 'revision': True}, 400), ('item', {**MOVE, 'prompt': None}, 400),
@@ -123,7 +125,7 @@ def test_other_operations_and_bodies_do_not_reach_the_desk(gateway, desk, operat
     assert not desk.requests
 
 
-@pytest.mark.parametrize(('operation', 'body'), [*CHANGES.items(), ('options', {}), ('items', SELECTION), ('item', MOVE), ('item', {**MOVE, 'prompt': '现在?'})])
+@pytest.mark.parametrize(('operation', 'body'), [*CHANGES.items(), ('options', {}), ('files', CHAT), ('file', FILE), ('items', SELECTION), ('item', MOVE), ('item', {**MOVE, 'prompt': '现在?'})])
 def test_each_operation_is_forwarded_for_the_verified_account_only(gateway, desk, operation, body):
     assert post(gateway, operation, body).status_code == 200
     request, = desk.requests
@@ -177,6 +179,16 @@ def test_only_a_creation_can_meet_the_limit_of_bots(gateway, desk):
     full = post(gateway, 'create', CHANGES['create'])
     assert (full.status_code, full.json()) == (422, {'code': 'limit'})
     assert all(post(gateway, operation, CHANGES[operation]).json()['code'] != 'limit' for operation in CHANGES if operation != 'create')
+
+
+@pytest.mark.parametrize(('operation', 'body', 'known'), [
+    ('files', CHAT, {404: 'unsupported', 501: 'unsupported', 409: 'conflict'}),
+    ('file', FILE, {404: 'missing', 413: 'large', 501: 'unsupported', 409: 'conflict'})])
+def test_a_file_that_cannot_be_shown_has_a_reason(gateway, desk, operation, body, known):
+    for status, code in known.items():
+        answer = post(gateway, operation, {**body, 'bot': str(status)})
+        assert (answer.status_code, answer.json()) == (status, {'code': code})
+    assert post(gateway, 'history', {**CHAT, 'bot': '404'}).json() == {'code': 'unavailable'}
 
 
 def test_a_policy_that_json_cannot_carry_is_refused(gateway, desk):

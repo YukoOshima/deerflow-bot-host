@@ -1,4 +1,5 @@
 /** As much of the DOM as the page uses, with the parts of a real browser that can surprise it. */
+export const downloads = [];
 const FIELDS = ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'];
 
 class Element {
@@ -20,6 +21,7 @@ class Element {
   set textContent(value) { this.replaceChildren(...value ? [value] : []); }
   /** The text that a user sees, with the values of the fields. */
   get seen() {
+    if (this.tagName === 'DIALOG' && !this.open) return '';
     if (this.hidden || this.tagName === 'STYLE' || (this.tagName === 'DETAILS' && !this.open)) return this.tagName === 'DETAILS' && !this.hidden ? this.children[0].seen : '';
     const value = ['INPUT', 'TEXTAREA', 'SELECT'].includes(this.tagName) && this.type !== 'checkbox' ? [this.value] : [];
     return [...value, ...this.content.map(child => typeof child === 'string' ? child : child.seen)].join('\n');
@@ -73,7 +75,7 @@ class Element {
   querySelectorAll(tag) { return this.all(element => element.tagName === tag.toUpperCase()); }
   querySelector(tag) { return this.querySelectorAll(tag)[0] ?? null; }
   setAttribute(name, value) { this.attributes[name] = String(value); }
-  checkVisibility() { return this.isConnected && !this.hidden && (!this.parentNode || this.parentNode.isRoot || this.parentNode.checkVisibility()); }
+  checkVisibility() { return this.isConnected && !this.hidden && !(this.tagName === 'DIALOG' && !this.open) && (!this.parentNode || this.parentNode.isRoot || this.parentNode.checkVisibility()); }
   focus() {
     const able = FIELDS.includes(this.tagName) || this.tabIndex !== undefined;
     if (able && !this.inert && this.checkVisibility()) this.root().activeElement = this;
@@ -97,6 +99,17 @@ class Element {
   requestSubmit() { return this.onsubmit({preventDefault() {}}); }
   getBoundingClientRect() { return {top: this.top ?? 0}; }
   scrollIntoView() { this.scrolled = (this.scrolled ?? 0) + 1; }
+  showModal() {
+    if (this.open || !this.isConnected) throw new Error('InvalidStateError');
+    this.open = true;
+  }
+  close() {
+    if (!this.open) return;
+    this.open = false;
+    this.onclose?.({});
+  }
+  /** The page starts a download. */
+  click() { downloads.push({name: this.download, address: this.href}); }
   getContext() { return {fillRect() {}, drawImage() {}}; }
   toDataURL() { return 'data:image/jpeg;base64,cGljdHVyZQ=='; }
 }

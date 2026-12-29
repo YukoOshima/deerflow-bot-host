@@ -1,5 +1,5 @@
 /** The signed-in scenario of the trial. `drill.py run` starts it. */
-import {existsSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
 import {itemsPanel} from '../native_browser_items.mjs';
@@ -279,6 +279,31 @@ async function tell(page, who, text) {
   bots[who].sent.push(text);
 }
 
+/** Files as the Bot leaves them on its volume. The offline model writes to one fixed path only, so the drill writes them. */
+async function filesOfBot(page, who) {
+  const mark = NAMES[who].toLowerCase();
+  const {user} = await ask({op: 'unit-user', bot: bots[who].bot});
+  const thread = join(job.units, bots[who].bot, 'home/users', user, 'threads', 'bot-' + bots[who].bot, 'user-data');
+  mkdirSync(join(thread, 'outputs'), {recursive: true});
+  const report = `# ${NAMES[who]} report\n\n| a | b |\n| - | - |\n| **${mark}-cell** | 2 |\n\n<img src=x onerror="document.title='run'">\n`;
+  writeFileSync(join(thread, 'outputs', mark + '-report.md'), report);
+  await tell(page, who, `see /mnt/user-data/outputs/${mark}-report.md and **${mark}-strong**`);
+  await page.locator('.reply strong').getByText(mark + '-strong', {exact: true}).waitFor({timeout: 60000});
+  await page.locator('.reply .file').last().click();
+  const viewer = page.locator('dialog.viewer');
+  await viewer.locator('td strong').getByText(mark + '-cell', {exact: true}).waitFor();
+  const inert = await viewer.locator('img').count() === 0 && await page.title() !== 'run';
+  const [download] = await Promise.all([page.waitForEvent('download'), viewer.getByRole('button', {name: 'Download', exact: true}).click()]);
+  const exact = download.suggestedFilename() === mark + '-report.md' && readFileSync(await download.path(), 'utf8') === report;
+  if (job.screenshots) await page.screenshot({path: join(job.screenshots, 'file.png')});
+  await page.keyboard.press('Escape');
+  await viewer.waitFor({state: 'hidden'});
+  await press(page, 'Files');
+  const listed = await settles(page.locator('.files').getByText(mark + '-report.md', {exact: true}).waitFor());
+  await press(page, 'Files');
+  check(`${who} reads formatted replies, and opens and downloads a file of the Bot, whose HTML stays text`, inert && exact && listed, {inert, exact, listed});
+}
+
 const identity = who => ({bot: bots[who].bot, route: bots[who].route});
 const gate = (who, name) => join(job.units, bots[who].bot, name);
 const release = who => writeFileSync(gate(who, 'release'), '');
@@ -389,6 +414,9 @@ try {
   const words = frames.filter(frame => frame.page === 'first').map(frame => frame.text).filter(text => /Alder:\s*(\n|$)/.test(text)).length;
   check('the partial reply was visible text, not only a request', words > 0, {frames: words});
 
+  step = 'files';
+  await filesOfBot(first, 'A');
+
   step = 'unavailable';
   const sameDocument = await documentOf(first);
   await hold(first, 'A', 'hold-alder-desk');
@@ -480,7 +508,7 @@ try {
   const duringTurn = isHeld('A');
   const profileOfA = {config_version: 'x', display_name: 'intruder', instructions: '', policy: {avatar: 'pill:gray', model: 'default', skills: [], tools: []}};
   const targets = {history: identity('A'), send: {...identity('A'), id: 'intruder', text: 'intruder'}, stream: {...identity('A'), ...live}, items: {...identity('A'), config_version: 'x'},
-    item: {...identity('A'), config_version: 'x', action: 'create', key: crypto.randomUUID(), title: 'intruder'}, update: {...identity('A'), ...profileOfA}, delete: identity('A'), retry: {...identity('A'), retry_token: 'x'}};
+    files: identity('A'), file: {...identity('A'), path: 'outputs/alder-report.md'}, item: {...identity('A'), config_version: 'x', action: 'create', key: crypto.randomUUID(), title: 'intruder'}, update: {...identity('A'), ...profileOfA}, delete: identity('A'), retry: {...identity('A'), retry_token: 'x'}};
   let empty = true;
   for (const [operation, body] of Object.entries(targets)) {
     for (const [name, bot] of [['the Bot of A', bots.A.bot], ['its own Bot and the route of A', bots.B.bot]]) {

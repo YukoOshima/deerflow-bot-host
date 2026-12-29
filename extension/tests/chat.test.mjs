@@ -31,7 +31,7 @@ test('a live reply grows, survives a new join without going back, and ends with 
   const first = await page.join();
   assert.deepEqual(first.request.body, {bot: 'alder', route: 'r1', seq: 1, run_id: 'run-1'});
   await first.write('messages', part('one '));
-  assert.match(page.text(), /one /);
+  assert.match(page.text(), /one/);
   await first.write('messages', part('two'));
   assert.match(page.text(), /one two/);
   await page.pass(2000);

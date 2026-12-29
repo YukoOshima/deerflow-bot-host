@@ -41,6 +41,11 @@ ROUTES = '''(SELECT bot, route, registration_id, 'owner' AS audience FROM bots W
         JOIN bots USING(bot, registration_id) WHERE NOT deleting) AS routes'''
 
 
+def owner_thread(bot):
+    """The thread of the owner's own conversation inside the unit."""
+    return 'bot-' + bot
+
+
 def volume_identity_columns(db):
     """The identity columns that this ledger already has. One that no newer host opened has none."""
     present = {row[1] for row in db.execute('PRAGMA table_info(cloud_units)')}
@@ -953,7 +958,7 @@ class Control:
         A row without a known audience, for example one that an older host queued, gets a thread of its own.
         """
         if row['audience'] == OWNER:
-            return 'bot-' + row['bot']
+            return owner_thread(row['bot'])
         if row['audience'] and EXTERNAL_THREAD.fullmatch(row['audience']):
             return row['audience']
         return 'ext-' + hashlib.sha256(f'{row["registration_id"]}/{row["seq"]}'.encode()).hexdigest()[:32]

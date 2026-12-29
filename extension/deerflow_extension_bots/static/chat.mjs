@@ -2,8 +2,10 @@
 import {acceptedOf, didNothing, framesOf, Refused, turnsOf} from './api.mjs';
 import {avatar} from './avatar.mjs';
 import {button, focused, focusOn, icon, iconButton, node, show} from './dom.mjs';
+import {filesPanel} from './files.mjs';
 import {itemsPanel} from './items.mjs';
 import {backButton, keyOf, latestOf, nameOf} from './list.mjs';
+import {markdownView} from './markdown.mjs';
 
 const HISTORY_EVERY = 2000;
 const STARTING_EVERY = 500;
@@ -91,10 +93,11 @@ export function openChat(app, bot) {
   const send = iconButton('send', text.send, {type: 'submit', className: 'primary square'});
   const form = node('form', {}, box, send);
   const items = itemsPanel(app, bot);
+  const files = filesPanel(app, bot);
   const end = node('div');
-  const element = node('div', {className: 'chat'}, node('div', {className: 'head'}, backButton(app, bot), face, heading, items.toggle,
-    iconButton('settings', text.edit, {onclick: () => go.settings(latest)}), items.panel), welcome, timeline,
-  node('div', {className: 'composer'}, note, stopped, queue, problem, form), end);
+  const element = node('div', {className: 'chat'}, node('div', {className: 'head'}, backButton(app, bot), face, heading, files.toggle, items.toggle,
+    iconButton('settings', text.edit, {onclick: () => go.settings(latest)}), files.panel, items.panel), welcome, timeline,
+  node('div', {className: 'composer'}, note, stopped, queue, problem, form), end, files.viewer);
 
   const isBlocked = () => latest.phase === 'blocked';
   /** Change the messages, and stay at the end if the reader was there. */
@@ -162,7 +165,7 @@ export function openChat(app, bot) {
           reply += data[0].content;
           if (!turn.partial.hidden || !turn.live.startsWith(reply)) {
             turn.live = reply;
-            change(() => { turn.reply.textContent = reply; });
+            change(() => turn.reply.update(reply));
           }
         }
       } catch (error) {
@@ -175,6 +178,7 @@ export function openChat(app, bot) {
   }
 
   function draw(entries) {
+    let finished = false;
     // Only the latest turns are read. One that is not among them gets no news any more.
     for (const [seq, turn] of turns) {
       if (entries.some(entry => entry.seq === seq)) continue;
@@ -185,24 +189,28 @@ export function openChat(app, bot) {
     for (const {seq, text: words, reply, run_id: run} of entries) {
       let turn = turns.get(seq);
       if (!turn) {
-        turn = {seq, live: '', left: new AbortController(), reply: node('p', {className: 'reply'}, text.waiting), partial: node('p', {className: 'note', hidden: true}, text.partialReply)};
+        turn = {seq, live: '', left: new AbortController(), reply: markdownView('reply', files.view), partial: node('p', {className: 'note', hidden: true}, text.partialReply)};
+        turn.reply.plain(text.waiting);
         turns.set(seq, turn);
-        turn.element = node('div', {className: 'turn'}, node('p', {className: 'asked'}, words), turn.partial, turn.reply);
+        turn.element = node('div', {className: 'turn'}, node('p', {className: 'asked'}, words), turn.partial, turn.reply.element);
         timeline.append(turn.element);
       }
       if (reply !== null) {
         turn.run = null;
         turn.partial.hidden = true;
-        if (turn.reply.textContent !== reply) turn.reply.textContent = reply;
+        turn.reply.update(reply);
+        if (!turn.done) finished = true;
+        turn.done = true;
       } else if (isBlocked()) {
         turn.run = null;
       } else if (run && turn.run !== run) {
         Object.assign(turn, {run, live: ''});
         turn.partial.hidden = true;
-        turn.reply.textContent = text.waiting;
+        turn.reply.plain(text.waiting);
         void follow(turn, run);
       }
     }
+    if (finished) files.refresh(); // a finished turn can have written one
     limit.hidden = entries.length < HISTORY_LIMIT;
     welcome.hidden = turns.size > 0;
     timeline.hidden = !turns.size;

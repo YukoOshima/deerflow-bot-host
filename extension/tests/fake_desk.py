@@ -83,7 +83,7 @@ class FakeDesk:
             extra = f'Location: {self.url}/elsewhere/bots\r\n' if mode.startswith('3') else ''
             return await send(f'HTTP/1.1 {mode} X\r\nContent-Type: text/html\r\nConnection: close\r\n{extra}Content-Length: {len(page)}\r\n\r\n'.encode() + page)
         if operation != 'stream':
-            answer = json.dumps([] if operation != 'send' else {'bot': mode, 'seq': 1}).encode()
+            answer = json.dumps({'files': [], 'more': False} if operation == 'files' else [] if operation != 'send' else {'bot': mode, 'seq': 1}).encode()
             return await send(f'HTTP/1.1 {202 if operation == "send" else 200} OK\r\nContent-Type: application/json\r\nContent-Length: {len(answer)}\r\n\r\n'.encode() + answer)
         await send(b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n')
         await send(frame('metadata', {'run_id': body['run_id']}))

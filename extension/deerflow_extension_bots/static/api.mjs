@@ -13,7 +13,7 @@ export function kindOf(status, body) {
   const code = body?.code;
   if (status === 401 || code === 'session' || (status === 409 && !code)) return 'changed';
   if (status === 403) return code === 'no_access' ? 'no_access' : 'changed';
-  if (code === 'stale' || code === 'limit') return code;
+  if (['stale', 'limit', 'missing', 'large', 'unsupported'].includes(code)) return code;
   return code === 'conflict' || code === 'invalid' ? 'gone' : 'unavailable';
 }
 
@@ -101,6 +101,11 @@ export const optionsOf = answer => need(isObject(answer) && (answer.model === nu
 export const registeredOf = answer => need(isObject(answer) && isName(answer.bot) && isName(answer.route), {bot: answer.bot, route: answer.route});
 
 export const acceptedOf = bot => answer => need(isObject(answer) && answer.bot === bot && Number.isInteger(answer.seq) && answer.seq > 0, answer);
+
+export const filesOf = answer => need(isObject(answer) && typeof answer.more === 'boolean', {more: answer.more, files: list(answer.files, file => need(isObject(file)
+  && isName(file.path) && Number.isInteger(file.size) && typeof file.modified === 'number', {path: file.path, size: file.size, modified: file.modified}))});
+/** The bytes of one file. */
+export const contentOf = path => answer => need(isObject(answer) && answer.path === path && isText(answer.content), Uint8Array.from(atob(answer.content), byte => byte.charCodeAt(0)));
 
 const STATES = ['planned', 'in_progress', 'waiting', 'needs_you', 'done', 'canceled'];
 export const itemOf = value => need(isObject(value) && isName(value.id) && isText(value.title) && STATES.includes(value.state) && (value.prompt === null || isText(value.prompt))

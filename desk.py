@@ -11,8 +11,9 @@ import owner
 from control import CLIENT_ID, validate_policy
 from host import request_host
 
-ROUTES = ('/bots', '/options', '/create', '/update', '/delete', '/history', '/send', '/handoff', '/retry', '/stream', '/items', '/item')
+ROUTES = ('/bots', '/options', '/create', '/update', '/delete', '/history', '/send', '/handoff', '/retry', '/stream', '/items', '/item', '/files', '/file')
 REFUSALS = {'denied': 403, 'stale': 412, 'full': 422, 'unavailable': 503, 'unknown': 504}
+FILE_FAILURES = {'invalid': 400, 'missing': 404, 'unknown_bot': 409, 'large': 413, 'unsupported': 501, 'unavailable': 503}
 ITEM_DEADLINE = 120
 ITEM_ANSWER = 1024 * 1024
 ITEM_FIELDS = {'id': str, 'title': str, 'state': str, 'prompt': (str, type(None)), 'revision': int,
@@ -320,6 +321,11 @@ class Desk(BaseHTTPRequestHandler):
                     command = ['history', data['route']]
                 case '/retry':
                     command = ['retry', data['bot'], data['route'], data['retry_token']]
+                case '/files' | '/file':
+                    fields = ('bot', 'route') if self.path == '/files' else ('bot', 'route', 'path')
+                    if data.keys() != set(fields):
+                        return self.send_error(400)
+                    command = [self.path[1:], *(data[name] for name in fields)]
                 case '/handoff':
                     command = ['handoff', data['route'], data['id'], data['text'], data['bot'], data['display_name']]
                 case '/send':
@@ -340,6 +346,10 @@ class Desk(BaseHTTPRequestHandler):
             return self.send_error(504)
         if isinstance(result, dict) and 'error' in result:
             return self.send_error(next((status for mark, status in REFUSALS.items() if result.get(mark)), 409))
+        if self.path in ('/files', '/file'):
+            if 'answer' not in result:
+                return self.send_error(FILE_FAILURES.get(result.get('failure'), 503))
+            result = result['answer']
         if self.path == '/bots':
             catalog = []
             for row in result:
