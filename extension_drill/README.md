@@ -116,12 +116,12 @@ The report names the header, cookie or storage key of a finding and never its va
 
 ### Gate 1 results
 
-**Three runs in a row passed** on 2026-12-29 with commit `0aecc6e`: [gate1.json](evidence/gate1.json). Numbers with slashes are the three runs.
+**Three runs in a row passed** on 2026-12-30 with commit `0aecc6e`: [gate1.json](evidence/gate1.json). Numbers with slashes are the three runs.
 
 All other full runs with the new page, also the failed ones:
 
 - Two trial runs failed because of the drill itself. In the first, a new fault was placed before the click that its view needs. In the second, a fault put the ID of a Bot into a classic address, and the later check of the Gateway's log rightly found it. Both faults were corrected; no rule was loosened.
-- Six series of three runs passed, with commits `b644738`, `1f7f559`, `580cd4b`, `0677617`, `831ce1e` and `437cc50`. The Host and the page changed after them, so they are not the evidence.
+- Six series of three runs passed, with commits `b644738`, `1f7f559`, `580cd4b`, `0677617`, `831ce1e` and `437cc50`. They are not the evidence: the Host or the page changed after the first five, and the drills moved after the last one.
 
 | Question | Result |
 | --- | --- |
