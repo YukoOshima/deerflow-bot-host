@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from model_proxy import Unit
+from bot_host.units.model_proxy import Unit
 
 MCP_ERRORS = (AttributeError, ExceptionGroup, KeyError, OSError, RuntimeError, TypeError, ValueError, httpx.HTTPError)
 

@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from runtime import docker, remove_containers, remove_networks
+from bot_host.units.runtime import docker, remove_containers, remove_networks
 
 IMAGE = os.environ.get('CELL_IMAGE', 'enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:1.11.0')
 NAME = re.compile('[A-Za-z0-9][A-Za-z0-9_-]{0,127}')

@@ -18,7 +18,7 @@ import lark_oapi
 import lark_oapi.ws.client as sdk
 from lark_oapi.ws.model import ClientConfig
 
-from im_core import Channel, Outcome, quiet
+from bot_host.im.im_core import Channel, Outcome, quiet
 
 DOMAINS = ('https://open.feishu.cn', 'https://open.larksuite.com')
 APP = re.compile('cli_[A-Za-z0-9]{4,64}')

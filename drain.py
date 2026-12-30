@@ -4,10 +4,10 @@ import signal
 import tempfile
 from pathlib import Path
 
+from bot_host.edge.host import Host
+from bot_host.units.runtime import checked
 from demo import DrillPump
 from fixtures import ProbeRuntime, turn, until
-from host import Host
-from runtime import checked
 
 
 class PassiveRuntime(ProbeRuntime):

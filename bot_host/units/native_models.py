@@ -11,8 +11,9 @@ from multiprocessing import Pipe
 from multiprocessing.connection import Connection
 from pathlib import Path
 
-import model_proxy
-from runtime import SOURCE
+from bot_host import process
+from bot_host.units import model_proxy
+from bot_host.units.runtime import SOURCE
 
 REQUEST_TIMEOUT = 30
 
@@ -54,7 +55,7 @@ class Models:
         channel, child = Pipe()
         try:
             with child:
-                self.worker = subprocess.Popen([sys.executable, __file__, str(child.fileno())], env=env, cwd=root,
+                self.worker = subprocess.Popen(process.command('bot_host.units.native_models', str(child.fileno())), env=env, cwd=root,
                                                pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL, start_new_session=True)
         except OSError:
             channel.close()

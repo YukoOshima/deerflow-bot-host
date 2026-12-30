@@ -12,11 +12,11 @@ import httpx
 import pytest
 from sqlalchemy import create_engine, event
 
-import host
-import model_proxy
-import webhook
+from bot_host import webhook
+from bot_host.edge import host
+from bot_host.units import model_proxy
+from bot_host.units.runtime import ROOT, ProcessRuntime, checked
 from fixtures import until
-from runtime import ProcessRuntime, checked
 from test_webhook import SECRET, report
 from test_webhook import post as deliver
 from unit import items
@@ -269,7 +269,7 @@ def served(monkeypatch):
         thread.start()
 
         def bot(*command):
-            done = subprocess.run([sys.executable, host.ROOT / 'host.py', '--root', state, *command],
+            done = subprocess.run([sys.executable, ROOT / 'host.py', '--root', state, *command],
                                   capture_output=True, text=True, timeout=120, check=False)
             assert done.stdout, done.stderr
             answer = json.loads(done.stdout)

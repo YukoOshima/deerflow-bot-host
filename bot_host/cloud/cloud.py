@@ -8,7 +8,7 @@ import time
 
 import httpx
 
-from cloud_journal import (
+from bot_host.cloud.cloud_journal import (
     BootJournal,
     VolumeIdentity,
     WriterFence,
@@ -16,8 +16,8 @@ from cloud_journal import (
     is_name,
     stop_evidence,
 )
-from object_store import Snapshots
-from runtime import ProcessRuntime
+from bot_host.snapshots.object_store import Snapshots
+from bot_host.units.runtime import ProcessRuntime
 
 BOOT_LABEL = 'deerflow.io/boot'
 STOP_FINALIZER = 'deerflow.io/writer-stop'

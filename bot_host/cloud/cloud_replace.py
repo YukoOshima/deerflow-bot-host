@@ -13,10 +13,9 @@ from contextlib import closing, contextmanager
 
 import httpx
 
-import cloud
-import cloud_snapshot
-from cloud_journal import WriterFence, is_name
-from cloud_restore import (
+from bot_host.cloud import cloud, cloud_snapshot
+from bot_host.cloud.cloud_journal import WriterFence, is_name
+from bot_host.cloud.cloud_restore import (
     attached_nodes,
     cluster_blockers,
     identity_blockers,
@@ -27,10 +26,15 @@ from cloud_restore import (
     registered_unit,
     verified_archive,
 )
-from control import RESTORES, VOLUME_IDENTITY, add_volume_identity
-from runtime import checked
-from unit_recovery import host_file_blockers, locked_unit, read_ledger, storage_blockers
-from unit_snapshot import SnapshotRefused
+from bot_host.ledger.control import RESTORES, VOLUME_IDENTITY, add_volume_identity
+from bot_host.snapshots.unit_recovery import (
+    host_file_blockers,
+    locked_unit,
+    read_ledger,
+    storage_blockers,
+)
+from bot_host.snapshots.unit_snapshot import SnapshotRefused
+from bot_host.units.runtime import checked
 
 RESTORE = 'deerflow.io/restore'
 PROVISIONER = 'pv.kubernetes.io/provisioned-by'

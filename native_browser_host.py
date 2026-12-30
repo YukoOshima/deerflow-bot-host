@@ -1,5 +1,5 @@
 """The unmodified Bot Host command line, with units whose fixture model can hold a stream open."""
-import host
+from bot_host.edge import host
 from fixtures import ProbeRuntime
 
 if __name__ == '__main__':

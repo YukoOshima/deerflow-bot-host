@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from native_skills import Skills
+from bot_host.units.native_skills import Skills
 
 
 @pytest.fixture

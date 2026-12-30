@@ -7,10 +7,10 @@ import os
 import tempfile
 from pathlib import Path
 
+from bot_host.edge.host import BACKENDS, Host
+from bot_host.units.runtime import PLUGIN, SOURCE, checked
 from demo import DrillPump
 from fixtures import until
-from host import BACKENDS, Host
-from runtime import PLUGIN, SOURCE, checked
 
 LEVEL = ', sqlite_synchronous: full'
 MAGIC = b'SQLite format 3\0'

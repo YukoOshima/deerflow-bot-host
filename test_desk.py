@@ -19,11 +19,12 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-import control
-import desk
-import host
-import owner
-from control import Control, StaleProfile
+from bot_host import owner
+from bot_host.desk import desk
+from bot_host.edge import host
+from bot_host.ledger import control
+from bot_host.ledger.control import Control, StaleProfile
+from bot_host.units.runtime import ROOT
 from fake_classic import ALICE, BOB, FakeClassic, write_token
 from fake_provider import FakeProvider
 from fixtures import until
@@ -1300,5 +1301,5 @@ def test_the_desk_changes_items_of_a_real_unit(editor):
                                        ['--owner-gateway', 'https://gateway.example', '--workspace-origin', 'http://deerflow.example'],
                                        ['--workspace-origin', 'https://deerflow.example']])
 def test_a_broken_owner_setup_never_starts_a_local_desk(arguments):
-    done = subprocess.run([sys.executable, desk.__file__, '--port', '0', *arguments], capture_output=True, text=True, timeout=20, check=False)
+    done = subprocess.run([sys.executable, ROOT / 'desk.py', '--port', '0', *arguments], capture_output=True, text=True, timeout=20, check=False)
     assert done.returncode == 2 and not done.stdout

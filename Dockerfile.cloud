@@ -1,5 +1,7 @@
 ARG BASE=bot-gateway:86e0427
 FROM ${BASE}
 COPY unit/*.py unit/config.yaml unit/extensions.json /plugin/
-COPY unit_maintenance.py unit_snapshot.py object_store.py /maintenance/
+COPY unit_maintenance.py /maintenance/
+COPY bot_host/__init__.py /maintenance/bot_host/
+COPY bot_host/snapshots/__init__.py bot_host/snapshots/object_store.py bot_host/snapshots/unit_maintenance.py bot_host/snapshots/unit_snapshot.py /maintenance/bot_host/snapshots/
 USER 10001:10001

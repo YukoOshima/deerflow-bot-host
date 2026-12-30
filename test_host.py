@@ -20,16 +20,13 @@ import httpx
 import pytest
 import yaml
 
-import cells
-import host
-import model_proxy
-import runtime
-import sentinel
-from control import EXTERNAL_FAILURE, Control
+from bot_host.edge import host
+from bot_host.edge.host import Host
+from bot_host.ledger.control import EXTERNAL_FAILURE, Control
+from bot_host.units import cells, model_proxy, runtime, sentinel
+from bot_host.units.runtime import ProcessRuntime
 from fake_provider import FakeProvider
 from fixtures import ProbeRuntime, turn, until
-from host import Host
-from runtime import ProcessRuntime
 
 
 @pytest.fixture(autouse=True)
@@ -484,7 +481,7 @@ def test_terminal_interrupt_finishes_current_turn(monkeypatch):
     with tempfile.TemporaryDirectory(dir='/tmp') as state:
         root = Path(state)
         control = root / 'control.sock'
-        process = subprocess.Popen([sys.executable, host.__file__, '--root', state, 'serve'], start_new_session=True)
+        process = subprocess.Popen([sys.executable, runtime.ROOT / 'host.py', '--root', state, 'serve'], start_new_session=True)
         try:
             until(control.exists)
             host.request_host(str(control), ['register', 'heron', 'chat'])

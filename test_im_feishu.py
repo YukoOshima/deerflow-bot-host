@@ -11,9 +11,9 @@ from lark_oapi.ws.pb.pbbp2_pb2 import Frame
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 
-import im_feishu
+from bot_host.im import im_feishu
+from bot_host.im.im_core import quiet
 from fixtures import until
-from im_core import quiet
 from test_im_core import ledger, state
 
 SHARED = ledger, state
@@ -156,7 +156,7 @@ def test_the_sdk_acknowledges_an_event_only_after_its_commit(connected, platform
 
 
 def test_a_full_queue_is_no_success_until_a_place_is_free(connected, platform, ledger, monkeypatch):
-    monkeypatch.setattr('im_core.MAX_WAITING', 1)
+    monkeypatch.setattr('bot_host.im.im_core.MAX_WAITING', 1)
     assert platform.push(1, event(1)) == 200
     assert [platform.push(2, event(2, 'second')) for turn in range(2)] == [500, 500]
     assert platform.push(1, event(1)) == 200 and platform.push(3, event(3, sender='ou_stranger')) == 200

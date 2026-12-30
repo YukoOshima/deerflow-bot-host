@@ -10,10 +10,10 @@ import tempfile
 import time
 from pathlib import Path
 
-import cells
+from bot_host.edge.host import BACKENDS, Host
+from bot_host.units import cells
+from bot_host.units.runtime import ROOT, checked, docker
 from fixtures import ProbeRuntime, turn, until
-from host import BACKENDS, Host
-from runtime import ROOT, checked, docker
 
 
 def holders(root, marker):

@@ -8,9 +8,9 @@ from unittest import mock
 import httpx
 import pytest
 
-from cells import close_unit, docker, network, scope, thread_mounts
-from consumer import deliver
-from runtime import CellRuntime, checked
+from bot_host.edge.consumer import deliver
+from bot_host.units.cells import close_unit, docker, network, scope, thread_mounts
+from bot_host.units.runtime import CellRuntime, checked
 
 pytestmark = pytest.mark.skipif(not os.environ.get('CELL_TESTS'), reason='set CELL_TESTS=1; needs Docker and the AIO image')
 

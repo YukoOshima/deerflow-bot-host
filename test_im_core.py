@@ -12,9 +12,8 @@ from unittest.mock import Mock
 
 import pytest
 
-import im_bridge
-from fixtures import until
-from im_core import (
+from bot_host.im import im_bridge
+from bot_host.im.im_core import (
     Channel,
     Courier,
     Full,
@@ -26,6 +25,7 @@ from im_core import (
     read_secret,
     retire_deleted,
 )
+from fixtures import until
 
 
 class HostStandIn(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -183,7 +183,7 @@ def test_the_ledger_refuses_an_ack_when_it_cannot_commit(chat):
 
 
 def test_a_full_queue_refuses_the_ack_until_a_place_is_free(chat, monkeypatch, capsys):
-    monkeypatch.setattr('im_core.MAX_WAITING', 2)
+    monkeypatch.setattr('bot_host.im.im_core.MAX_WAITING', 2)
     later = time.time() + 1
     assert [chat.receive('secret words') for turn in range(2)] == ['stored', 'stored']
     for turn in range(2):
@@ -544,7 +544,7 @@ def test_a_deletion_during_a_request_sends_no_further_part(chat, bot_host, monke
 
 
 def test_a_deletion_frees_a_full_queue(chat, bot_host, monkeypatch):
-    monkeypatch.setattr('im_core.MAX_WAITING', 1)
+    monkeypatch.setattr('bot_host.im.im_core.MAX_WAITING', 1)
     chat.receive()
     with pytest.raises(Full):
         chat.receive()
@@ -587,7 +587,7 @@ def test_a_registration_without_a_record_is_shown_and_kept(chat, bot_host):
 
 
 def test_a_review_asks_for_many_bindings_in_batches(chat, bot_host, monkeypatch):
-    monkeypatch.setattr('im_core.REVIEW_BATCH', 2)
+    monkeypatch.setattr('bot_host.im.im_core.REVIEW_BATCH', 2)
     for number in range(4):
         chat.ledger.bind('telegram', '10001', f'7{number}', f'bot-{number}', 'chat', f'other-{number}')
     bot_host.deleted.update({'other-0', 'other-3'})

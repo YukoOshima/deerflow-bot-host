@@ -12,9 +12,10 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from object_store import Snapshots
-from runtime import ROOT, DockerRuntime, exclusive
-from unit_snapshot import check_archive, publish_unit
+from bot_host import process
+from bot_host.snapshots.object_store import Snapshots
+from bot_host.snapshots.unit_snapshot import check_archive, publish_unit
+from bot_host.units.runtime import DockerRuntime, exclusive
 
 TIMEOUT = 1800
 POLL = .1
@@ -216,7 +217,7 @@ class IdleSnapshots:
         """Do one task of `TASKS` in a child process. Returns its result, or None when it was cancelled."""
         job = {'task': task, 'root': str(unit.root), 'scratch': str(unit.scratch), 'unit': plan['unit'], 'epoch': plan['epoch'],
                'bucket': self.target[0], 'endpoint': self.target[1]}
-        child = subprocess.Popen([sys.executable, ROOT / 'idle_snapshot.py'], stdin=subprocess.PIPE,
+        child = subprocess.Popen(process.command('bot_host.snapshots.idle_snapshot'), stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, start_new_session=True, bufsize=0)
         try:
             return self._follow(child, job, cancelled)

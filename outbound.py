@@ -8,8 +8,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from bot_host.edge.host import BACKENDS
 from fixtures import until
-from host import BACKENDS
 from test_sentinel import TOKEN, Target
 
 

@@ -12,9 +12,9 @@ import pytest
 from fastapi import HTTPException
 from langchain.agents.middleware import ModelResponse
 
-import runtime
-from cloud import KubernetesRuntime
-from control import EXTERNAL_FAILURE
+from bot_host.cloud.cloud import KubernetesRuntime
+from bot_host.ledger.control import EXTERNAL_FAILURE
+from bot_host.units import runtime
 
 
 def load_unit(monkeypatch, tools):

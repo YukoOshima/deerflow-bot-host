@@ -17,11 +17,11 @@ import pytest
 from deerflow.persistence.sqlite_durability import apply_sqlite_synchronous
 from sqlalchemy import create_engine
 
-import object_store
-import unit_snapshot
-from object_store import SnapshotConflict, Snapshots
+from bot_host.snapshots import object_store, unit_snapshot
+from bot_host.snapshots.object_store import SnapshotConflict, Snapshots
+from bot_host.snapshots.unit_snapshot import SnapshotRefused, publish_unit, restore_unit
+from bot_host.units.runtime import ROOT
 from unit import items
-from unit_snapshot import SnapshotRefused, publish_unit, restore_unit
 
 
 @pytest.mark.parametrize('prefix', ['', '/', '/cell/', 'cell', 'cell//', 'cell/../', './', '  /'])
@@ -998,7 +998,7 @@ KILLED = '''
 import os, signal, sys
 source, archive, volume, scratch, unit, epoch, name, count = sys.argv[1:]
 sys.path.insert(0, source)
-import unit_snapshot
+from bot_host.snapshots import unit_snapshot
 original, calls = getattr(unit_snapshot, name), []
 def kill(*arguments):
     calls.append(arguments)
@@ -1017,8 +1017,7 @@ with unit_snapshot.fresh_volume(volume) as directory:
                                         ('_check_installed', 1), ('_write_marker', 2)])
 def test_a_killed_restore_leaves_a_refused_volume(packed, scratch, name, count):
     archive, volume = packed
-    source = Path(unit_snapshot.__file__).parent
-    result = subprocess.run([sys.executable, '-I', '-c', KILLED, source, archive, volume, scratch, UNIT, str(EPOCH), name, str(count)],
+    result = subprocess.run([sys.executable, '-I', '-c', KILLED, ROOT, archive, volume, scratch, UNIT, str(EPOCH), name, str(count)],
                             check=False, capture_output=True, timeout=60)
     assert result.returncode == -signal.SIGKILL and result.stdout == b''
     for left in scratch.iterdir():

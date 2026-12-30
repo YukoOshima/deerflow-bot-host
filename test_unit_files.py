@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-import unit_files
+from bot_host.edge import unit_files
 
 THREAD = 'bot-heron'
 

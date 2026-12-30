@@ -7,10 +7,10 @@ import tempfile
 import threading
 from pathlib import Path
 
-from control import Control
+from bot_host.edge.host import BACKENDS, Pump
+from bot_host.ledger.control import Control
+from bot_host.units.runtime import DockerRuntime, checked
 from fixtures import until
-from host import BACKENDS, Pump
-from runtime import DockerRuntime, checked
 
 RUNS = '/api/threads/bot-heron/runs'
 TURN = {'bot': 'heron', 'seq': 1, 'thread': 'bot-heron', 'text': 'remember cedar'}

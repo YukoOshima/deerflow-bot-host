@@ -6,10 +6,10 @@ from unittest.mock import Mock
 
 import pytest
 
-import im_bridge
+from bot_host.edge.host import Handler, Host, Server, request_host
+from bot_host.im import im_bridge
+from bot_host.im.im_core import Courier, HostError, Ledger, ask, retire_deleted
 from fixtures import until
-from host import Handler, Host, Server, request_host
-from im_core import Courier, HostError, Ledger, ask, retire_deleted
 from test_im_core import Recorder, ledger, state
 
 SHARED = ledger, state

@@ -9,8 +9,8 @@ import threading
 import time
 from pathlib import Path
 
-from host import BACKENDS, Host, Pump
-from runtime import checked
+from bot_host.edge.host import BACKENDS, Host, Pump
+from bot_host.units.runtime import checked
 
 
 class DrillPump(Pump):

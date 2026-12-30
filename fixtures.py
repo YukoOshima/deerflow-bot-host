@@ -1,6 +1,6 @@
 import time
 
-from runtime import PLUGIN, ProcessRuntime
+from bot_host.units.runtime import PLUGIN, ProcessRuntime
 
 
 def until(read, timeout=15):

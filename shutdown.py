@@ -11,10 +11,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
-import runtime
+from bot_host.edge.host import BACKENDS
+from bot_host.units import runtime
+from bot_host.units.runtime import PLUGIN, checked
 from fixtures import turn, until
-from host import BACKENDS
-from runtime import PLUGIN, checked
 
 RUNS = '/api/threads/target/runs'
 HEARTBEAT = 'Run lease heartbeat stopped'

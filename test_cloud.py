@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -20,30 +21,38 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-import cloud
-import cloud_acceptance
-import cloud_recovery
-import cloud_replace
-import cloud_restore
-import cloud_snapshot
 import fake_classic
-import unit_maintenance
-import unit_snapshot
-from cloud_journal import (
+from bot_host.cloud import (
+    cloud,
+    cloud_acceptance,
+    cloud_recovery,
+    cloud_replace,
+    cloud_restore,
+    cloud_snapshot,
+)
+from bot_host.cloud.cloud_journal import (
     NEVER_SCHEDULED,
     TERMINATED,
     WriterFence,
     attestation,
     stop_evidence,
 )
-from control import VOLUME_IDENTITY, Control
+from bot_host.edge.host import Host, Pump
+from bot_host.ledger.control import VOLUME_IDENTITY, Control
+from bot_host.snapshots import unit_maintenance, unit_snapshot
+from bot_host.snapshots.object_store import SnapshotConflict, Snapshots
+from bot_host.snapshots.unit_snapshot import SnapshotRefused, restore_unit
+from bot_host.units.runtime import (
+    PLUGIN,
+    ROOT,
+    SOURCE,
+    ProcessRuntime,
+    checked,
+    exclusive,
+)
 from fixtures import until
-from host import Host, Pump
-from object_store import SnapshotConflict, Snapshots
-from runtime import PLUGIN, SOURCE, ProcessRuntime, checked, exclusive
 from test_idle_snapshot import Bridge
 from unit.launch import advance
-from unit_snapshot import SnapshotRefused, restore_unit
 
 
 class Api(BaseHTTPRequestHandler):
@@ -1099,7 +1108,7 @@ def test_a_retry_verifies_the_owner_before_it_provisions(cluster, denied, monkey
     unit = denied.pumps['heron'].runtime
     provision = Mock(wraps=unit.provision)
     monkeypatch.setattr(unit, 'provision', provision)
-    monkeypatch.setattr('host.HELD_RETRY', .05)
+    monkeypatch.setattr('bot_host.edge.host.HELD_RETRY', .05)
     owners = Mock(check=Mock(return_value='suspended'))
     monkeypatch.setattr(denied, 'owners', owners)
     cluster.forbidden = set()
@@ -1611,7 +1620,7 @@ class MaintenanceNode:
             if mode:
                 self.volume = self.spare / str(len(self.forwards))
                 (self.volume / 'lost+found').mkdir(parents=True)
-            program = Path(cloud_snapshot.__file__).with_name(Path(cloud_snapshot.PROGRAM).name)
+            program = ROOT / Path(cloud_snapshot.PROGRAM).name
             with self.log.open('a') as output:
                 self.process = subprocess.Popen(
                     [sys.executable, '-E', '-s', program, *mode, self.volume, self.scratch, self.permit, str(self.port)],
@@ -1643,7 +1652,7 @@ def classic(request, monkeypatch):
         yield None
         return
     monkeypatch.delenv('BOT_DEERFLOW_ROOT', raising=False)
-    monkeypatch.setattr('host.HELD_RETRY', .05)
+    monkeypatch.setattr('bot_host.edge.host.HELD_RETRY', .05)
     with closing(fake_classic.FakeClassic()) as gateway:
         yield gateway
 
@@ -1655,7 +1664,7 @@ def slept(cluster, rehearsed, classic, tmp_path, monkeypatch):
     for key, value in {'AWS_DEFAULT_REGION': 'us-east-1', 'AWS_IGNORE_CONFIGURED_ENDPOINT_URLS': 'true',
                        'BOT_SNAPSHOT_BUCKET': BUCKET}.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setattr('idle_snapshot.SETTLE', 0)
+    monkeypatch.setattr('bot_host.snapshots.idle_snapshot.SETTLE', 0)
     monkeypatch.setattr(cloud_snapshot, 'POLL', .02)
     wait_for = cloud.wait_for
     monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=0))
@@ -2105,12 +2114,11 @@ class RestorePod:
     TOKEN, UNIT, EPOCH = 'restore-token', 'a1' * 16, 3
 
     def __init__(self, root):
-        source = Path(cloud_snapshot.__file__).parent
         self.program = root / 'maintenance'
-        self.program.mkdir()
-        copied = next(line for line in (source / 'Dockerfile.cloud').read_text().splitlines() if line.endswith(' /maintenance/'))
-        for name in copied.split()[1:-1]:
-            shutil.copy(source / name, self.program)
+        for sources, target in re.findall('^COPY (.+) /(maintenance/.*)$', (ROOT / 'Dockerfile.cloud').read_text(), re.MULTILINE):
+            (root / target).mkdir()
+            for name in sources.split():
+                shutil.copy(ROOT / name, root / target)
         origin = MaintenanceNode(Mock(), root)
         origin.fill(self.UNIT, self.EPOCH)
         with unit_snapshot.archived_unit(origin.volume, self.UNIT, self.EPOCH, origin.scratch) as archive:
@@ -3387,8 +3395,8 @@ def publishing(cluster, monkeypatch):
 @pytest.fixture
 def idling(cluster, publishing, tmp_path, monkeypatch):
     """A host with snapshots at idle, whose Gateway conversation, drain and exit code are chosen by the test."""
-    for name, value in {'idle_snapshot.SETTLE': 0, 'idle_snapshot.SWEEP_POLL': .02, 'idle_snapshot.SWEEP_FIRST': .1,
-                        'idle_snapshot.SWEEP_LAST': .4, 'owner.INTERVAL': .1, 'host.HELD_RETRY': .05, 'host.REVOKE_GRACE': .1}.items():
+    for name, value in {'bot_host.snapshots.idle_snapshot.SETTLE': 0, 'bot_host.snapshots.idle_snapshot.SWEEP_POLL': .02, 'bot_host.snapshots.idle_snapshot.SWEEP_FIRST': .1,
+                        'bot_host.snapshots.idle_snapshot.SWEEP_LAST': .4, 'bot_host.owner.INTERVAL': .1, 'bot_host.edge.host.HELD_RETRY': .05, 'bot_host.edge.host.REVOKE_GRACE': .1}.items():
         monkeypatch.setattr(name, value)
     monkeypatch.setattr(cloud_snapshot, 'POLL', .02)
     wait_for, nodes = cloud.wait_for, IdleNodes(cluster, tmp_path / 'nodes')
@@ -3579,7 +3587,7 @@ def test_a_refused_owner_gets_no_cloud_snapshot(cluster, idling, monkeypatch, st
     refusals = []
     idling.pump.refusal = lambda: refusals[0] if refusals else None
     if stage == 'admission':
-        monkeypatch.setattr('owner.INTERVAL', 60)
+        monkeypatch.setattr('bot_host.owner.INTERVAL', 60)
         idling.nodes.before_stop = lambda: refusals.append('revoked')
         ask(idling, 1)
         reaches(idling, 'skipped', None)

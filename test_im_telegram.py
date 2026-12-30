@@ -13,10 +13,9 @@ import time
 import httpx
 import pytest
 
-import im_bridge
-import im_telegram
+from bot_host.im import im_bridge, im_telegram
+from bot_host.im.im_core import Full, quiet
 from fixtures import until
-from im_core import Full, quiet
 from test_im_core import HostStandIn, bot_host, ledger, state
 
 SHARED = HostStandIn, bot_host, ledger, state
@@ -114,7 +113,7 @@ def test_an_update_is_confirmed_only_after_its_commit(api, telegram, ledger):
 
 
 def test_a_full_queue_holds_the_offset_until_a_place_is_free(api, telegram, ledger, monkeypatch):
-    monkeypatch.setattr('im_core.MAX_WAITING', 1)
+    monkeypatch.setattr('bot_host.im.im_core.MAX_WAITING', 1)
     ledger.bind('telegram', '10001', '43', 'crane', 'other', 'reg-2')
     api.put(1)
     api.put(2, 'second')
@@ -130,7 +129,7 @@ def test_a_full_queue_holds_the_offset_until_a_place_is_free(api, telegram, ledg
 
 
 def test_the_listener_survives_a_full_queue(api, telegram, ledger, monkeypatch):
-    monkeypatch.setattr('im_core.MAX_WAITING', 1)
+    monkeypatch.setattr('bot_host.im.im_core.MAX_WAITING', 1)
     monkeypatch.setattr(im_telegram, 'FULL_SECONDS', .02)
     stop = threading.Event()
     api.put(1)
@@ -250,8 +249,7 @@ def test_the_listener_reports_a_conflict_and_never_logs_the_token(api, telegram,
 
 PROGRAM = '''
 import sys
-import im_bridge
-import im_telegram
+from bot_host.im import im_bridge, im_telegram
 create = im_telegram.Telegram.__init__
 im_telegram.Telegram.__init__ = lambda self, ledger, token: create(self, ledger, token, sys.argv[1])
 im_bridge.main(sys.argv[2:])

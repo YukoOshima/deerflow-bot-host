@@ -11,7 +11,7 @@ import uvicorn
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-from native_mcp import MCP
+from bot_host.units.native_mcp import MCP
 from unit.native_tools import tools
 
 
@@ -121,7 +121,7 @@ def test_mcp_discovery_outage_is_not_an_empty_catalog(tmp_path, monkeypatch):
     async def offline(server):
         raise OSError('offline')
 
-    monkeypatch.setattr('native_mcp.discover', offline)
+    monkeypatch.setattr('bot_host.units.native_mcp.discover', offline)
     config = {'notes': {'type': 'http', 'url': 'https://example.org'}}
     (tmp_path / 'extensions_config.json').write_text(json.dumps({'mcpServers': config}))
     with closing(MCP(tmp_path)) as broker:

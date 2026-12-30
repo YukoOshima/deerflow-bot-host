@@ -15,19 +15,17 @@ from pathlib import Path
 import httpx
 import pytest
 
-import cells
-import host
-import idle_snapshot
-import model_proxy
-import owner
-import unit_recovery
-from control import EXTERNAL_FAILURE, Control
+from bot_host import owner, process
+from bot_host.edge import host
+from bot_host.edge.host import Host
+from bot_host.ledger.control import EXTERNAL_FAILURE, Control
+from bot_host.snapshots import idle_snapshot, unit_recovery
+from bot_host.snapshots.object_store import Snapshots
+from bot_host.snapshots.unit_snapshot import SnapshotRefused, restore_unit
+from bot_host.units import cells, model_proxy
+from bot_host.units.runtime import ROOT, SOURCE, ProcessRuntime, exclusive
 from fixtures import until
-from host import Host
-from object_store import Snapshots
-from runtime import SOURCE, ProcessRuntime, exclusive
 from unit.launch import advance
-from unit_snapshot import SnapshotRefused, restore_unit
 
 BUCKET = 'snapshots'
 GATEWAY = '''
@@ -62,7 +60,7 @@ class Unit(ProcessRuntime):
     def resume(self):
         self.ended = None
         permit = self.generations.issue_generation(self.root.name)
-        self.child = subprocess.Popen([sys.executable, '-c', GATEWAY, str(host.ROOT / 'unit'), json.dumps(permit), self.behavior],
+        self.child = subprocess.Popen([sys.executable, '-c', GATEWAY, str(ROOT / 'unit'), json.dumps(permit), self.behavior],
                                       cwd=self.root, stdout=subprocess.PIPE, text=True, start_new_session=True)
         assert self.child.stdout.readline() == 'ready\n'
         self.client = httpx.Client()
@@ -732,7 +730,7 @@ def test_a_publisher_ends_with_its_host_and_the_next_host_waits_for_it(service, 
     unit.scratch.mkdir(mode=0o700)
     job = {'task': 'unit', 'root': str(unit.root), 'scratch': str(unit.scratch), 'unit': identity_of(root), 'epoch': 1,
            'bucket': BUCKET, 'endpoint': bridge.url}
-    orphan = subprocess.Popen([sys.executable, host.ROOT / 'idle_snapshot.py'], stdin=subprocess.PIPE, text=True)
+    orphan = subprocess.Popen(process.command('bot_host.snapshots.idle_snapshot'), stdin=subprocess.PIPE, text=True)
     orphan.stdin.write(json.dumps(job) + '\n')
     orphan.stdin.flush()
     assert arrived.wait(15) and list(unit.scratch.iterdir())
@@ -1022,7 +1020,7 @@ class Lost:
                 for path in self.root.rglob('*') if not path.name.startswith('control.db')}
 
     def command(self, *arguments):
-        return [sys.executable, host.ROOT / 'unit_recovery.py', '--root', self.root, *arguments]
+        return [sys.executable, ROOT / 'unit_recovery.py', '--root', self.root, *arguments]
 
 
 @pytest.fixture

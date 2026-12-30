@@ -12,9 +12,9 @@ def needs_catalog(policy):
 
 class Catalog:
     def __init__(self, root):
-        from native_mcp import MCP
-        from native_models import Models
-        from native_skills import Skills
+        from bot_host.units.native_mcp import MCP
+        from bot_host.units.native_models import Models
+        from bot_host.units.native_skills import Skills
 
         with ExitStack() as stack:
             self.skills = Skills(root)

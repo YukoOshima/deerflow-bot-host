@@ -13,10 +13,10 @@ from langchain_core.messages import (
     message_chunk_to_message,
 )
 
-import native_models
+from bot_host.units import native_models
+from bot_host.units.native_models import Models, encode_answer, stream_frames
 from fake_provider import FakeProvider
 from fixtures import until
-from native_models import Models, encode_answer, stream_frames
 from unit.native_model import NativeModel
 
 
@@ -223,7 +223,7 @@ def test_stream_frame_budget_fallback_and_split_tool_calls(monkeypatch):
     final = message_chunk_to_message(first + rest)
     assert final.tool_calls[0]['args'] == {'key': 'value'}
     assert final.response_metadata == {'finish_reason': 'content_filter'}
-    monkeypatch.setattr('model_proxy.LIMIT', sum(map(len, frames)) - 1)
+    monkeypatch.setattr('bot_host.units.model_proxy.LIMIT', sum(map(len, frames)) - 1)
     with pytest.raises(ValueError, match='response budget'):
         list(stream_frames(Model(), chunks, None))
 

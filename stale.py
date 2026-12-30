@@ -16,9 +16,9 @@ from pathlib import Path
 
 import httpx
 
+from bot_host.edge.host import Host
+from bot_host.units.runtime import ProcessRuntime
 from fixtures import until
-from host import Host
-from runtime import ProcessRuntime
 from test_sentinel import TOKEN, Target
 
 

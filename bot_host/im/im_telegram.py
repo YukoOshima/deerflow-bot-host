@@ -9,7 +9,7 @@ import sqlite3
 
 import httpx
 
-from im_core import Channel, Full, Outcome
+from bot_host.im.im_core import Channel, Full, Outcome
 
 TOKEN = re.compile(r'([1-9][0-9]{4,15}):[A-Za-z0-9_-]{30,64}')
 SENDER = re.compile('[1-9][0-9]{0,15}')

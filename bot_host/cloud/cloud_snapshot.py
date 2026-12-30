@@ -16,13 +16,13 @@ from functools import partial
 
 import httpx
 
-import cloud
-from cloud_journal import WriterFence
-from idle_snapshot import ARCHIVE, IdleSnapshots
-from object_store import CHUNK, MAX_ARCHIVE
-from runtime import checked
-from unit_maintenance import PORT
-from unit_snapshot import SnapshotRefused, check_archive
+from bot_host.cloud import cloud
+from bot_host.cloud.cloud_journal import WriterFence
+from bot_host.snapshots.idle_snapshot import ARCHIVE, IdleSnapshots
+from bot_host.snapshots.object_store import CHUNK, MAX_ARCHIVE
+from bot_host.snapshots.unit_maintenance import PORT
+from bot_host.snapshots.unit_snapshot import SnapshotRefused, check_archive
+from bot_host.units.runtime import checked
 
 PYTHON = '/srv/backend/.venv/bin/python'
 PROGRAM = '/maintenance/unit_maintenance.py'

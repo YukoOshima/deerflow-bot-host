@@ -8,10 +8,10 @@ import threading
 import httpx
 import pytest
 
-import sentinel
-from control import Control
+from bot_host.edge.host import Host
+from bot_host.ledger.control import Control
+from bot_host.units import sentinel
 from fixtures import until
-from host import Host
 from test_host import Answers, FakeUnit, no_shared_services  # noqa: F401 - the fixture applies here as well
 
 TOKEN = 'token-rmqd-8830217745'

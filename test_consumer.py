@@ -4,8 +4,8 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-import consumer
-from control import Control
+from bot_host.edge import consumer
+from bot_host.ledger.control import Control
 
 
 def run_job(monkeypatch, statuses, times, content, run=None, page=None, event=None, **options):

@@ -8,9 +8,9 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+from bot_host.edge.host import BACKENDS, Host, Pump
 from cuts import answer, keep, runs, serve
 from demo import DrillPump
-from host import BACKENDS, Host, Pump
 
 
 class Paused(Pump):

@@ -7,9 +7,9 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
-from control import Control
+from bot_host.ledger.control import Control
+from bot_host.units.runtime import ROOT, checked
 from fixtures import ProbeRuntime, turn, until
-from runtime import ROOT, checked
 
 
 def ready(port):

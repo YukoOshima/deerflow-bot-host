@@ -5,8 +5,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from bot_host.units.runtime import checked
 from fixtures import ProbeRuntime, turn, until
-from runtime import checked
 
 
 def exercise(root, kill):

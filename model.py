@@ -9,11 +9,11 @@ from pathlib import Path
 
 import httpx
 
-import model_proxy
+from bot_host.edge.host import BACKENDS, Host
+from bot_host.units import model_proxy
+from bot_host.units.runtime import checked
 from fake_provider import FakeProvider
 from fixtures import until
-from host import BACKENDS, Host
-from runtime import checked
 
 
 def passive(backend):

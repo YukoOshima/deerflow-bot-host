@@ -19,10 +19,10 @@ from typing import Protocol
 
 import httpx
 
-import model_proxy
-from catalog import needs_catalog
+from bot_host.units import model_proxy
+from bot_host.units.catalog import needs_catalog
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / 'unit'
 SOURCE = ROOT / os.environ.get('DEERFLOW_RUNTIME', '.runtime') / 'backend'
 HOST_FILES = ('.login', '.log', '.lock')
@@ -576,7 +576,7 @@ class CellRuntime(DockerRuntime):
 
     @property
     def broker(self):
-        import cells
+        from bot_host.units import cells
 
         return cells.shared()
 
@@ -585,7 +585,7 @@ class CellRuntime(DockerRuntime):
         return (*super()._brokered(env), *CELL_CONFIG)
 
     def resume(self):
-        from cells import network
+        from bot_host.units.cells import network
 
         super().resume()
         # Joined after start: the Gateway already listens on its first interface only.
@@ -598,7 +598,7 @@ class CellRuntime(DockerRuntime):
             self.broker.revoke(self.root)
 
     def _evict(self):
-        from cells import close_unit
+        from bot_host.units.cells import close_unit
 
         super()._evict()
         close_unit(self.root)  # raises when a cell or its network remains

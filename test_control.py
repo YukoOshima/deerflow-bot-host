@@ -14,8 +14,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-import cron
-from control import (
+from bot_host.edge.host import Pump
+from bot_host.ledger import cron
+from bot_host.ledger.control import (
     EXTERNAL_FAILURE,
     EXTERNAL_THREAD,
     MAX_ATTEMPTS,
@@ -32,8 +33,13 @@ from control import (
     InvalidReceipt,
     StaleProfile,
 )
-from host import Pump
-from runtime import ROOT, CellRuntime, DockerRuntime, ProcessRuntime, exclusive
+from bot_host.units.runtime import (
+    ROOT,
+    CellRuntime,
+    DockerRuntime,
+    ProcessRuntime,
+    exclusive,
+)
 
 
 @pytest.fixture
@@ -795,7 +801,7 @@ def test_a_killed_host_keeps_a_receipt_from_its_commit_on(tmp_path, cut):
     program = '''
 import json, os, signal, sys
 from pathlib import Path
-from control import Control
+from bot_host.ledger.control import Control
 def die():
     os.kill(os.getpid(), signal.SIGKILL)
 root, cut, command = sys.argv[1:]

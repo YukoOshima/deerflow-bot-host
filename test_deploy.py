@@ -121,16 +121,20 @@ def test_release_has_the_runtime_and_nothing_else(repository, tmp_path):
     result = release.build(repository, tmp_path / 'out')
     found = members(result['archive'])
     assert not result['dirty'] and all(member.isreg() for member in found.values())
-    assert {'host.py', 'consumer.py', 'sentinel.py', 'cloud.py', 'object_store.py', 'stream_events.py', 'native_models.py',
-            'desk.html', 'im_feishu.py', 'unit/launch.py', 'RELEASE.json'} <= found.keys()
+    assert {'host.py', 'bot_host/__init__.py', 'bot_host/process.py', 'bot_host/edge/consumer.py', 'bot_host/units/sentinel.py', 'bot_host/cloud/cloud.py',
+            'bot_host/snapshots/object_store.py', 'bot_host/edge/stream_events.py', 'bot_host/units/native_models.py',
+            'bot_host/desk/desk.html', 'bot_host/im/im_feishu.py', 'unit/launch.py', 'RELEASE.json'} <= found.keys()
     assert not [name for name in found if name.startswith(('test_', '.', 'evidence')) or 'fixture' in name or 'pycache' in name]
     assert not {'private.pem', 'notes.py', 'demo.py', 'crash.py', 'fake_provider.py', 'unit/shutdown_model.py'} & found.keys()
 
 
 def test_release_has_every_optional_part_and_guide(repository, tmp_path):
     found = members(release.build(repository, tmp_path)['archive']).keys()
-    assert {'owner.py', 'cloud.py', 'cloud_journal.py', 'cloud_recovery.py', 'cloud_acceptance.py', 'object_store.py',
-            'cloud_snapshot.py', 'cloud_restore.py', 'cloud_replace.py', 'unit_maintenance.py', 'unit_snapshot.py', 'unit_recovery.py', 'im_bridge.py', 'im_core.py', 'im_feishu.py', 'im_telegram.py', 'requirements-im.txt', 'webhook.py'} <= found
+    commands = {'cloud_recovery.py', 'cloud_acceptance.py', 'unit_maintenance.py', 'unit_snapshot.py', 'unit_recovery.py', 'im_bridge.py', 'webhook.py'}
+    assert commands | {'requirements-im.txt', 'bot_host/owner.py', 'bot_host/webhook.py'} <= found
+    for area, modules in (('cloud', 'cloud cloud_acceptance cloud_journal cloud_recovery cloud_replace cloud_restore cloud_snapshot'),
+                          ('snapshots', 'object_store unit_maintenance unit_recovery unit_snapshot'), ('im', 'im_bridge im_core im_feishu im_telegram')):
+        assert {f'bot_host/{area}/{module}.py' for module in modules.split()} <= found
     guides = {name for name in found if name.endswith('.md')}
     assert {'README.md', 'DEPLOY.md', 'OWNER.md', 'IM.md', 'WEBHOOK.md', 'CLOUD.md'} <= guides
     for guide in guides - {'RESULTS.md'}:
@@ -146,7 +150,7 @@ def test_release_has_every_optional_part_and_guide(repository, tmp_path):
 
 
 def test_the_cloud_image_holds_the_whole_maintenance_program(repository):
-    import cloud_snapshot
+    from bot_host.cloud import cloud_snapshot
 
     recipe = (repository / 'Dockerfile.cloud').read_text()
     pending, needed = ['unit_maintenance.py'], set()
@@ -155,8 +159,8 @@ def test_the_cloud_image_holds_the_whole_maintenance_program(repository):
         if name not in needed:
             needed.add(name)
             pending.extend(release.references(repository, name))
-    copied, = re.findall('COPY (.+) /maintenance/', recipe)
-    assert set(copied.split()) == needed and cloud_snapshot.PROGRAM == '/maintenance/unit_maintenance.py'
+    copied = {name: target + Path(name).name for names, target in re.findall('^COPY (.+) (/maintenance/.*)$', recipe, re.MULTILINE) for name in names.split()}
+    assert copied == {name: f'/maintenance/{name}' for name in needed} and cloud_snapshot.PROGRAM == '/maintenance/unit_maintenance.py'
     assert f'ENTRYPOINT ["{cloud_snapshot.PYTHON}"' in (repository / 'Dockerfile').read_text()
 
 
@@ -182,10 +186,11 @@ def test_uncommitted_files_need_consent_and_mark_the_version(repository, tmp_pat
 
 
 def test_build_fails_closed(repository, tmp_path):
-    (repository / 'unit/surprise.py').write_text('')
-    with pytest.raises(release.ReleaseError, match='surprise'):
-        release.build(repository, tmp_path)
-    (repository / 'unit/surprise.py').unlink()
+    for name in ('unit/surprise.py', 'bot_host/surprise.py', 'bot_host/desk/surprise.html'):
+        (repository / name).write_text('')
+        with pytest.raises(release.ReleaseError, match=name):
+            release.build(repository, tmp_path)
+        (repository / name).unlink()
     (repository / 'fixtures.py').write_text('')
     original = (repository / 'desk.py').read_text()
     (repository / 'desk.py').write_text(original + '\nimport fixtures\n')
@@ -195,6 +200,21 @@ def test_build_fails_closed(repository, tmp_path):
     (tmp_path / 'outside').write_text(original)
     (repository / 'desk.py').symlink_to(tmp_path / 'outside')
     with pytest.raises(release.ReleaseError, match='link'):
+        release.build(repository, tmp_path, allow_dirty=True)
+
+
+@pytest.mark.parametrize('text', [
+    'from bot_host.desk import extra', 'import bot_host.desk.extra', 'from bot_host.desk.extra import name', 'from . import extra', 'from .extra import name',
+    'from ..desk.extra import name', 'def later():\n    from bot_host.desk import extra', "command('bot_host.desk.extra')", "ROOT / 'bot_host/desk/extra.py'", "'extra.py'",
+])
+def test_release_follows_every_way_to_a_module(repository, tmp_path, text):
+    (repository / 'bot_host/desk/extra.py').write_text("PAGE = 'extra.css'\nfrom unit import fixture\n")
+    (repository / 'bot_host/desk/extra.css').write_text('')
+    page = repository / 'bot_host/desk/desk.py'
+    page.write_text(page.read_text() + '\n' + text + '\n')
+    assert {'bot_host/desk/extra.py', 'bot_host/desk/extra.css'} <= members(release.build(repository, tmp_path, allow_dirty=True)['archive']).keys()
+    (repository / 'unit/fixture.py').write_text('')
+    with pytest.raises(release.ReleaseError, match='development file unit/fixture.py'):
         release.build(repository, tmp_path, allow_dirty=True)
 
 
@@ -279,7 +299,7 @@ def test_install_upgrade_and_rollback(repository, upstream, tmp_path):
     with pytest.raises(release.ReleaseError, match='--cloud'):
         release.install(Path(first['archive']), prefix, str(upstream), cloud=True)
 
-    (repository / 'desk.html').write_text('next')
+    (repository / 'bot_host/desk/desk.html').write_text('next')
     commit(repository)
     second = release.build(repository, tmp_path / 'out')
     release.install(Path(second['archive']), prefix, str(upstream), cloud=True)
@@ -570,7 +590,7 @@ def test_examples_of_the_guide_match_the_commands(short):
     root, seen = create(short / 'instance', edge='owner_gateway = "https://deerflow.example"'), set()
     (root / 'im.json').write_text('{}')
     (root / 'im.json').chmod(0o600)
-    host = (SOURCE / 'host.py').read_text()
+    host = (SOURCE / 'bot_host/edge/host.py').read_text()
     for arguments in examples('DEPLOY.md', 'botctl'):
         parsed = botctl.command_line().parse_args(['--instance', str(root), *arguments])
         seen.add(parsed.command if parsed.command != 'call' else parsed.tool)

@@ -9,11 +9,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-import cloud
-from cloud import Cluster, KubernetesRuntime
-from cloud_journal import VolumeIdentity, is_name
-from control import VOLUME_IDENTITY, volume_identity_columns
-from unit_recovery import (
+from bot_host.cloud import cloud
+from bot_host.cloud.cloud import Cluster, KubernetesRuntime
+from bot_host.cloud.cloud_journal import VolumeIdentity, is_name
+from bot_host.ledger.control import VOLUME_IDENTITY, volume_identity_columns
+from bot_host.snapshots.unit_recovery import (
     continuity_blockers,
     host_file_blockers,
     locked_unit,
@@ -21,7 +21,7 @@ from unit_recovery import (
     private_work,
     storage_blockers,
 )
-from unit_snapshot import UNIT, SnapshotRefused, check_archive
+from bot_host.snapshots.unit_snapshot import UNIT, SnapshotRefused, check_archive
 
 NUMBERS = ('deleting', 'tail', 'imported', 'ack', 'issued', 'confirmed', 'epoch', 'stored_tail', 'waiting')
 MEANING = ('These checks held while this command ran, and nothing records that. They do not authorize a new claim or volume, a boot '

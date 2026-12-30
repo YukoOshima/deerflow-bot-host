@@ -14,15 +14,15 @@ import httpx
 import jwt
 import pytest
 
-import host
-import model_proxy
-import owner
-from control import Control
+from bot_host import owner
+from bot_host.edge import host
+from bot_host.edge.host import Host
+from bot_host.ledger.control import Control
+from bot_host.units import model_proxy
+from bot_host.units.runtime import SOURCE
 from fake_classic import ALICE, BOB, FakeClassic, token, write_token
 from fake_provider import FakeProvider
 from fixtures import until
-from host import Host
-from runtime import SOURCE
 
 
 @pytest.fixture(autouse=True)

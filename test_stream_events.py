@@ -3,9 +3,9 @@ import json
 import httpx
 import pytest
 
-import model_proxy
-from runtime import ProcessRuntime, checked
-from stream_events import MAX_FRAME, encode, follow
+from bot_host.edge.stream_events import MAX_FRAME, encode, follow
+from bot_host.units import model_proxy
+from bot_host.units.runtime import ProcessRuntime, checked
 
 IDENTITY = {'thread_id': 'bot-heron', 'run_id': 'run-1'}
 CONTEXT = {'langgraph_node': 'model', 'ls_model_type': 'chat', 'checkpoint_ns': 'model:private', 'owner': 'private'}

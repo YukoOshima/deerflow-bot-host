@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from model_proxy import Unit
+from bot_host.units.model_proxy import Unit
 
 LIMIT = 64 * 1024
 RESOURCE = re.compile(r'[a-z][a-z0-9-]{0,39}(/[\w.:-]{1,100})?')  # <grant>[/<key>]; the whole text is the fence

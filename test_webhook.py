@@ -12,17 +12,17 @@ import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-import webhook
+from bot_host import webhook
+from bot_host.edge.host import Handler, Host
+from bot_host.edge.host import Server as HostServer
+from bot_host.im.im_core import HostError, ask
+from bot_host.units.runtime import ROOT
 from fixtures import until
-from host import Handler, Host
-from host import Server as HostServer
-from im_core import HostError, ask
 from test_host import Answers, FakeUnit
 from test_im_core import state
 from test_im_host import Idle
@@ -509,7 +509,7 @@ def test_a_receipt_that_a_killed_host_accepted_is_delivered_once(state, adapter,
     program = '''
 import sys
 from pathlib import Path
-from host import Handler, Host, Server
+from bot_host.edge.host import Handler, Host, Server
 from test_im_host import Idle
 root = Path(sys.argv[1])
 with Server(str(root / 'control.sock'), Handler) as server:
@@ -518,7 +518,7 @@ with Server(str(root / 'control.sock'), Handler) as server:
     server.serve_forever(.02)
 '''
     environment = {name: value for name, value in os.environ.items() if not name.startswith('BOT_')}
-    with subprocess.Popen([sys.executable, '-c', program, state], cwd=Path(webhook.__file__).parent, env=environment,
+    with subprocess.Popen([sys.executable, '-c', program, state], cwd=ROOT, env=environment,
                           stdout=subprocess.PIPE, text=True) as first:
         try:
             assert first.stdout.readline() == 'ready\n'
@@ -546,7 +546,7 @@ with Server(str(root / 'control.sock'), Handler) as server:
 
 
 def test_the_example_sender_works_and_the_program_listens_on_loopback_only(hook, tmp_path):
-    program = Path(webhook.__file__)
+    program = ROOT / 'webhook.py'
     example, = re.findall(r'^```python\n(.*?)^```', program.with_name('WEBHOOK.md').read_text(), re.MULTILINE | re.DOTALL)
     sender = tmp_path / 'send.py'
     sender.write_text(example)
