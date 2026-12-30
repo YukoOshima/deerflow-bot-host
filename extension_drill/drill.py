@@ -21,7 +21,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-sys.path[:0] = [str(ROOT), str(HERE / 'tests')]
+sys.path[:0] = [str(ROOT), str(ROOT / 'extension/tests')]
 
 from fake_desk import FakeDesk
 
@@ -29,10 +29,11 @@ import native_browser as native
 import owner_browser as owned
 
 WORK = ROOT / '.state-bots-extension'
-PACKAGE = HERE / 'deerflow_extension_bots'
+PACKAGE = ROOT / 'extension/deerflow_extension_bots'
 NGINX_IMAGE = 'nginx:1.31.2-alpine'
 TIME_LIMIT = 1200
-DRILL = ('drill.py', 'drill.mjs', 'hop.mjs', 'browser.mjs', 'drill_control.py', 'tests/fake_desk.py', '../native_browser_items.mjs')
+DRILL = (*(f'extension_drill/{name}' for name in ('drill.py', 'drill.mjs', 'hop.mjs', 'browser.mjs', 'drill_control.py')),
+         'extension/tests/fake_desk.py', 'native_browser_items.mjs', 'owner_browser_audit.mjs')
 NAMES = {'A': 'Alder', 'B': 'Birch'}
 
 
@@ -229,9 +230,9 @@ def record(services, source, name, report, people, extra, passed):
     status = native.git(source, 'status', '--porcelain')
     evidence = {'passed': passed and not leaked and not built['tested']['deerflow']['uncommitted'], 'tested': built['tested'], 'changed_since_build': owned.drift(built, source),
                 'deerflow_checkout_is_unmodified': not status,
-                'package': {str(path.relative_to(HERE)): owned.digest(path.read_bytes()) for path in sorted(PACKAGE.rglob('*'))
+                'package': {str(path.relative_to(PACKAGE.parent)): owned.digest(path.read_bytes()) for path in sorted(PACKAGE.rglob('*'))
                             if path.is_file() and '__pycache__' not in path.parts},
-                'drill': {file: owned.digest((HERE / file).read_bytes()) for file in DRILL if (HERE / file).exists()},
+                'drill': {file: owned.digest((ROOT / file).read_bytes()) for file in DRILL},
                 'platform': f'{platform.system()} {platform.machine()}', **extra, 'files_with_credentials': leaked}
     known = {'ids': report['ids'], 'threads': {}, 'runs': report.get('runs', {'A': [], 'B': []}), 'bots': {who: report.get('bots', {}).get(who, {}) for who in ('A', 'B')}}
     text = owned.sanitized(evidence, services, known, people)

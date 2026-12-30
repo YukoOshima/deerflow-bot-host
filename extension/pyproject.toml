@@ -1,7 +1,8 @@
 [project]
 name = "deerflow-extension-bots"
 version = "0.0.1"
-description = "Trial: the Bots page of DeerFlow RFC 9332 as an extension, in front of a Bot Host"
+description = "A Bots page for the DeerFlow workspace, in front of a Bot Host"
+readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]

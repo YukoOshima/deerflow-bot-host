@@ -4,7 +4,7 @@ RFC #9332, Key Verification Gate 1: Classic behaves the same with Bots off and o
 
 This drill uses the native DeerFlow frontend in a real Chromium, a real Classic Gateway process, and the real `host.py` and `desk.py` processes with one native Gateway per Bot. Only the model provider is a fixture. No request is intercepted or answered by the test.
 
-For the Bots page as a DeerFlow extension, the same gate has its own drill: [extension/README.md](https://github.com/YukoOshima/deerflow-bot-host/blob/main/extension/README.md#gate-1-classic-chats-and-quick-switching).
+For the Bots page as a DeerFlow extension, the same gate has its own drill: [extension_drill/README.md](https://github.com/YukoOshima/deerflow-bot-host/blob/main/extension_drill/README.md#gate-1-classic-chats-and-quick-switching).
 
 The `enabled` variant also drives the native Items panel. Account changes need signed-in users, so [OWNER_BROWSER.md](OWNER_BROWSER.md) covers Items there.
 

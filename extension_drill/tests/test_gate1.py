@@ -1,5 +1,6 @@
 """The verdict of the Gate 1 drill must fail when the scenario did not happen or a fault was not found."""
 import copy
+import subprocess
 import sys
 from pathlib import Path
 
@@ -58,6 +59,10 @@ GONE = object()
 
 def failed(reports):
     return [name for name, passed in gate1.verdict_of(reports).items() if not passed]
+
+
+def test_gate1_browser_audit():
+    subprocess.run(['node', '--test', Path(__file__).with_name('gate1.test.mjs')], check=True, timeout=120)
 
 
 def test_a_complete_scenario_is_accepted():
