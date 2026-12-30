@@ -1,7 +1,7 @@
 """The workspace chooses neither the account nor a token, and learns only its access state."""
 import pytest
 import test_extension
-from test_extension import HEADERS, USER, post
+from test_extension import HEADERS, USER, post, router
 
 desk, gateway = test_extension.desk, test_extension.gateway
 
@@ -22,15 +22,35 @@ def test_only_the_session_account_and_an_empty_body_reach_the_desk(gateway, desk
     assert result.headers['cache-control'] == 'no-store'
 
 
-@pytest.mark.parametrize('operation', ['access', 'connect'])
-def test_no_private_details_in_errors_or_unknown_states(gateway, desk, operation):
-    for status in (200, 403, 503):
+@pytest.mark.parametrize(('operation', 'unknown'), [
+    ('access', (503, {'code': 'unavailable'})),
+    ('connect', (504, {'code': 'no_answer'})),
+])
+def test_no_private_details_in_errors_or_unknown_states(gateway, desk, operation, unknown):
+    for status, expected in [
+        (200, unknown), (403, (403, {'code': 'no_access'})),
+        (404, (501, {'code': 'unsupported'})), (501, (501, {'code': 'unsupported'})),
+        (500, unknown), (502, unknown), (503, (503, {'code': 'unavailable'})), (504, unknown),
+    ]:
         desk.prepared[operation] = status, {'state': 'private-value', 'detail': 'private-value'}
         result = post(gateway, operation, {})
-        assert result.is_error and 'private-value' not in result.text
-    desk.prepared[operation] = 404, {}
+        assert (result.status_code, result.json()) == expected, status
+
+
+@pytest.mark.parametrize(('operation', 'status', 'code'), [('access', 503, 'unavailable'), ('connect', 504, 'no_answer')])
+def test_an_oversized_answer_is_not_a_grant(gateway, desk, monkeypatch, operation, status, code):
+    monkeypatch.setattr(router, 'ANSWER_LIMIT', 64)
+    desk.prepared[operation] = 200, {'state': 'ready', 'extra': 'x' * 64}
     result = post(gateway, operation, {})
-    assert (result.status_code, result.json()) == (501, {'code': 'unsupported'})
+    assert (result.status_code, result.json()) == (status, {'code': code})
+
+
+def test_a_connect_timeout_does_not_retry_or_promise_nothing_changed(gateway, desk, monkeypatch):
+    monkeypatch.setitem(router.ANSWER_WAIT, 'connect', 1)
+    desk.held.add('connect')
+    result = post(gateway, 'connect', {})
+    assert (result.status_code, result.json()) == (504, {'code': 'no_answer'})
+    assert len(desk.requests) == 1
 
 
 def test_a_lost_connect_reply_is_not_reported_as_an_unchanged_request(gateway, desk):

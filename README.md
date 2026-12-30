@@ -1,8 +1,8 @@
 # A sleeping DeerFlow Bot, with no core patch
 
-Local experiment for [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332). The controller, not the Gateway, stays awake. One managed route is the private conversation of the owner with one Bot. Groups and other people get [routes of their own](#owner-and-external-conversations). The fixture replaces the model provider and IM network only: the native Gateway, `lead_agent`, LangGraph execution, tools, checkpoints, run journal, local auth and DeerMem are real. No model or IM key required. **Use synthetic data on a trusted single-user development machine only.**
+Local experiment for [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332). The controller, not the Gateway, stays awake. One managed route is the private conversation of the owner with one Bot. Groups and other people get [routes of their own](#owner-and-external-conversations). The fixture replaces the model provider and IM network only: the native Gateway, `lead_agent`, LangGraph execution, tools, checkpoints, run journal, local auth and DeerMem are real. The demos and tests need no model or IM key. **Use synthetic data on a trusted single-user development machine only.**
 
-**Quickstart:** [DEPLOY.md](DEPLOY.md) builds, installs and runs a packaged Host.
+**Quickstart:** `deploy/quickstart ~/deer-flow` sets up a Host and the Bots page for a DeerFlow checkout on a Mac. [DEPLOY.md](DEPLOY.md) describes this command, and how to build, install and run a packaged Host by hand.
 
 **In the DeerFlow workspace:** [extension/](https://github.com/YukoOshima/deerflow-bot-host/blob/main/extension/README.md) is the Bots page as a DeerFlow extension, with no change to DeerFlow. Its browser drills are in [extension_drill/](https://github.com/YukoOshima/deerflow-bot-host/blob/main/extension_drill/README.md).
 

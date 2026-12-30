@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+command -v uv >/dev/null || { echo 'quickstart: uv is not installed; see https://docs.astral.sh/uv/' >&2; exit 1; }
+exec uv run --quiet --no-project --python 3.12 --with pyyaml==6.0.3 python -I "$(dirname "$0")/quickstart.py" "$@"

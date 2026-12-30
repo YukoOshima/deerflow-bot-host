@@ -31,6 +31,22 @@ There is no command to start a unit or Sentinel. `botctl status` shows both, fro
 
 Secrets in `[secret_files]` reach only the edge and the `recover` tool. The desk, the bridge and the webhook adapter do not get them. A component starts with an empty environment plus `PATH`, `HOME`, locale and Docker settings, and the names in `config.toml`. Exported variables of your shell have no effect.
 
+## Quickstart
+
+One command sets up a Host for one DeerFlow checkout on a Mac, with Docker Bots, the desk and the [Bots page](https://github.com/deer-flow/deerflow-extension-bots). Run it in a clone of this repository; it is not in the release archive. It needs `git`, `uv` and a running Docker:
+
+```sh
+deploy/quickstart "$HOME/deer-flow"
+```
+
+- **First it only looks and asks.** It checks the computer, the checkout and the port, tries your model with one short request, and shows what it will change. Before you agree, no Host, instance or DeerFlow file is changed. The provider can charge for the test request.
+- **Then it does the steps of this guide:** build, install, image, `botctl init`, settings, `check`, `activate` and `start`. The defaults are `~/bot-host` for the releases and `~/bot` for the instance; `--help` lists the options.
+- **Last it changes DeerFlow.** DeerFlow's own extension manager installs the page, and the script adds the address of the desk to `config.yaml`. The manager writes the whole `plugins:` block again, so comments inside it are lost. You restart DeerFlow yourself.
+- **The key** goes to `secrets/model-key` of the instance, readable by your account only. The test request sends it to the address that you gave, and to no other.
+- **Run it again** after an error or to upgrade. It needs the network each time, because it asks GitHub for the newest commit of the page and installs exactly that one; `--extension git+https://…@COMMIT` or a local directory pins it. It keeps `config.toml`, the key and all Bots. For a new release it checks that release first, stops the Host, writes a [backup](#back-up-upgrade-and-roll-back) beside the instance, and starts again. Delete old backups yourself: they hold conversations.
+
+The rest of this guide is for other setups: Kubernetes, IM, webhooks, a service manager, or a Host on its own.
+
 ## Build
 
 You need Git. Any Python 3.12 runs the script; `uv` can provide it.
