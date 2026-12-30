@@ -135,7 +135,7 @@ export function openChat(app, bot) {
     }
     show(heading, nameOf(latest));
     show(greeting, text.greeting(nameOf(latest)));
-    show(note, latest.held && !isBlocked() ? text.held : loaded ? '' : text.loading);
+    show(note, latest.held && !isBlocked() ? session.access === 'needed' ? text.heldAllow : text.held : loaded ? '' : text.loading);
     show(stopped, isBlocked() ? text.blocked : '');
     const offered = isBlocked() && latest.editable_blocked ? latest.retry_token : undefined;
     if (offered !== token) queue.replaceChildren(...offered ? [retryQueue(app, latest)] : []);
