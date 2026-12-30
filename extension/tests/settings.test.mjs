@@ -51,11 +51,16 @@ test('only a stopped Bot, or a blocked one that the Host lets go, can be saved',
 
 test('a poll keeps the draft, the focus and the open part', async () => {
   await page.openSettings();
+  const picker = page.root.querySelector('.picker');
+  assert.equal(picker.querySelectorAll('svg.face.still').length, 6);
+  const preview = picker.querySelector('svg.face:not(.still)');
+  assert.ok(preview);
   const name = page.field('Bot name');
   name.focus();
   name.enter('Draft');
   page.all('details')[0].open = true;
   await page.poll([{...ALDER, phase: 'active'}, BIRCH]);
+  assert.equal(page.root.querySelector('svg.face:not(.still)'), preview);
   assert.equal(name.value, 'Draft');
   assert.equal(page.focused(), name);
   assert.ok(advanced());

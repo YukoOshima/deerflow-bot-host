@@ -3,6 +3,7 @@ import {acceptedOf, didNothing, framesOf, Refused, turnsOf} from './api.mjs';
 import {avatar} from './avatar.mjs';
 import {button, focused, focusOn, icon, iconButton, node, show} from './dom.mjs';
 import {filesPanel} from './files.mjs';
+import {setMood} from './face.mjs';
 import {itemsPanel} from './items.mjs';
 import {backButton, keyOf, latestOf, nameOf} from './list.mjs';
 import {markdownView} from './markdown.mjs';
@@ -13,6 +14,7 @@ const STARTING_FOR = 10000;
 const HISTORY_LIMIT = 50;
 const STABLE = 15000;
 const RETRY_AT_MOST = 8000;
+const GLAD_FOR = 1400;
 
 /** Let a stopped queue run again. Each token allows one attempt. */
 function retryQueue({text, session, signal, ask, lost, refresh}, bot) {
@@ -72,6 +74,7 @@ export function openChat(app, bot) {
   let asked = 0;
   let sentAt = -Infinity;
   let token;
+  let glad;
 
   const face = node('span');
   const large = node('div');
@@ -126,8 +129,8 @@ export function openChat(app, bot) {
     }
     const look = latest.policy?.avatar;
     if (face.look !== look || !face.firstChild) {
-      face.replaceChildren(avatar(look, 36));
-      large.replaceChildren(avatar(look, 96));
+      face.replaceChildren(avatar(look, 44));
+      large.replaceChildren(avatar(look, 120));
       face.look = look;
     }
     show(heading, nameOf(latest));
@@ -138,7 +141,21 @@ export function openChat(app, bot) {
     if (offered !== token) queue.replaceChildren(...offered ? [retryQueue(app, latest)] : []);
     token = offered;
     items.update(latest);
+    feel();
     update();
+  }
+  /** Show on the face what the Bot does. A message that waits wakes a sleeping Bot, so it counts before the sleep. */
+  function feel() {
+    const waits = !latest.held && [...turns.values()].some(turn => !turn.done);
+    const mood = isBlocked() ? '' : waits ? 'think' : glad ? 'happy' : latest.phase === 'stopped' ? 'sleep' : '';
+    for (const place of [face, large]) setMood(place.firstChild, mood);
+  }
+  function cheer() {
+    clearTimeout(glad);
+    glad = setTimeout(() => {
+      glad = undefined;
+      feel();
+    }, GLAD_FOR);
   }
 
   /** Join the Run of one turn. A lost connection joins the same Run again; it never sends the message. */
@@ -200,8 +217,13 @@ export function openChat(app, bot) {
         turn.partial.hidden = true;
         turn.reply.update(reply);
         if (!turn.done) finished = true;
+        if (turn.waited) cheer(); // not for the replies of an old chat
         turn.done = true;
-      } else if (isBlocked()) {
+        turn.waited = false;
+        continue;
+      }
+      turn.waited = true;
+      if (isBlocked()) {
         turn.run = null;
       } else if (run && turn.run !== run) {
         Object.assign(turn, {run, live: ''});
@@ -270,7 +292,10 @@ export function openChat(app, bot) {
     event.preventDefault();
     form.requestSubmit();
   };
-  signal.addEventListener('abort', () => clearTimeout(timer), {once: true});
+  signal.addEventListener('abort', () => {
+    clearTimeout(timer);
+    clearTimeout(glad);
+  }, {once: true});
   if (box.value && session.unsent.get(draft)?.has(box.value.trim())) trouble = 'sendUnknown';
   timeline.hidden = true;
   describe();

@@ -49,6 +49,45 @@ export const STYLE = `
   img.avatar { border-radius: 50%; }
   span.avatar { display: grid; place-items: center; line-height: 1; }
 
+  .face { display: block; overflow: visible; }
+  .face * { transform-box: view-box; }
+  .face :is(.shut, .glad, .dream, .dots) { display: none; }
+  .face .look { transform: translate(var(--lx, 0), var(--ly, 0)); transition: transform .18s ease-out; }
+  .face .all { transform-origin: 50px 88px; animation: breathe 3.6s var(--d) ease-in-out infinite; }
+  .face .glance { animation: glance 7s var(--d) ease-in-out infinite; }
+  .face .eyes { transform-origin: 50px 54px; animation: blink 4.6s var(--d) infinite; }
+  .face .left { transform-origin: 38px 30px; animation: sway 3.6s var(--d) ease-in-out infinite; }
+  .face .right { transform-origin: 62px 30px; animation: sway 3.6s var(--d) ease-in-out infinite reverse; }
+  .face[data-mood=think] .all { animation: tilt 2.6s ease-in-out infinite; }
+  .face[data-mood=think] .glance { animation: ponder 2.6s ease-in-out infinite; }
+  .face[data-mood=think] .dots, .face[data-mood=sleep] :is(.shut, .dream), .face[data-mood=happy] .glad { display: block; }
+  .face .dots > * { opacity: .7; animation: dot 1.2s ease-in-out infinite; }
+  .face .dots > :nth-child(2) { animation-delay: .16s; }
+  .face .dots > :nth-child(3) { animation-delay: .32s; }
+  .face:is([data-mood=sleep], [data-mood=happy]) .eyes { display: none; }
+  .face:is([data-mood=sleep], [data-mood=happy]) .glance { animation: none; }
+  .face[data-mood=sleep] .look { transform: none; }
+  .face[data-mood=sleep] .all { animation: snooze 4.8s ease-in-out infinite; }
+  .face .dream > * { opacity: 0; animation: dream 3.6s ease-out infinite; }
+  .face .dream > :nth-child(2) { animation-delay: 1.8s; }
+  .face[data-mood=happy] .all { animation: hop .9s cubic-bezier(.3, 0, .4, 1); }
+  .face.still * { animation: none; transition: none; }
+  @keyframes breathe { 50% { transform: scale(1.025, .965); } }
+  @keyframes glance { 0%, 30%, 68%, 100% { transform: none; } 36%, 46% { transform: translate(-5px, 0); } 52%, 62% { transform: translate(5px, -1px); } }
+  @keyframes blink { 0%, 92%, 100% { transform: none; } 95.5% { transform: scaleY(.08); } }
+  @keyframes sway { 50% { transform: rotate(5deg); } }
+  @keyframes tilt { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(4deg); } }
+  @keyframes ponder { 0%, 100% { transform: translate(-4px, -5px); } 50% { transform: translate(4px, -5px); } }
+  @keyframes dot { 0%, 60%, 100% { transform: none; opacity: .45; } 30% { transform: translateY(-5px); opacity: 1; } }
+  @keyframes snooze { 50% { transform: scale(1.05, .92); } }
+  @keyframes dream { 0% { opacity: 0; transform: none; } 20%, 45% { opacity: .9; } 80%, 100% { opacity: 0; transform: translate(12px, -26px); } }
+  @keyframes hop { 0%, 100% { transform: none; } 15% { transform: scale(1.09, .9); } 50% { transform: translateY(-11px) scale(.96, 1.05); } 82% { transform: scale(1.07, .93); } }
+  @media (prefers-reduced-motion: reduce) {
+    .face .dream > :nth-child(2) { opacity: .9; }
+    .face, .face * { animation: none !important; transition: none !important; }
+    .face .look { transform: none; }
+  }
+
   .bots { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 12px; margin-top: 24px; }
   .bots + .owner { margin-top: 16px; }
   .between > button { flex: none; }
@@ -72,7 +111,7 @@ export const STYLE = `
   .colors button:hover { transform: scale(1.1); }
   .colors [aria-pressed=true] { box-shadow: 0 0 0 2px var(--background, Canvas), 0 0 0 4px var(--ring, #58f); }
   .colors :focus-visible { outline-offset: 5px; }
-  .shapes button { width: 42px; height: 42px; min-height: 42px; padding: 4px; border: 2px solid transparent; }
+  .shapes button { width: 46px; height: 46px; min-height: 46px; padding: 4px; border: 2px solid transparent; }
   .shapes [aria-pressed=true] { border-color: var(--ring, #58f); }
   .shapes .own { background: var(--accent, #8882); }
 

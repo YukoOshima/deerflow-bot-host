@@ -21,6 +21,16 @@ test('without a Bot the form is the first page, and everything that it does not 
   assert.deepEqual({...body, id: ''}, {id: '', display_name: 'New Bot', instructions: '', policy: {avatar: 'cloud:purple', model: 'default', skills: [], tools: ['read_file', 'write_file']}});
 });
 
+test('creation offers six still shapes and nine colors, with a live preview and live suggestions', async () => {
+  await page.openCreate();
+  const picker = page.root.querySelector('.picker');
+  assert.equal(picker.querySelectorAll('svg.face.still').length, 6);
+  assert.equal(picker.querySelector('.colors').querySelectorAll('button').length, 9);
+  assert.equal(picker.querySelectorAll('svg.face:not(.still)').length, 1);
+  const suggestions = page.root.querySelectorAll('.suggestion');
+  assert.ok(suggestions.length && suggestions.every(card => card.querySelector('svg.face:not(.still)')));
+});
+
 test('a suggestion fills the form and sends nothing', async () => {
   await page.openCreate();
   page.all('button', element => element.className === 'suggestion')[3].press();

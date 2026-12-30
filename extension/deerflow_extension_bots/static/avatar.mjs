@@ -1,17 +1,8 @@
 /** The face of a Bot, and the field to choose one. */
-import {button, icon, node, shape, show} from './dom.mjs';
+import {button, icon, node, show} from './dom.mjs';
+import {BODIES, COLORS, face, setMood} from './face.mjs';
 
 const EMOJI = {bot: '🤖', fox: '🦊', cat: '🐱', panda: '🐼', owl: '🦉', rocket: '🚀', star: '⭐', leaf: '🌿'}; // of Bots from earlier versions
-const COLORS = {red: '#e5594f', orange: '#ee7f3a', yellow: '#e8b12f', green: '#52b36b', teal: '#3aada4', blue: '#4a8df0', purple: '#8a6cf0', pink: '#e667a3', gray: '#7b8089'};
-/** Bodies in a 64 by 64 box. The antlers leave the top 16 units free. */
-const BODIES = {
-  circle: 'M32 16a22 22 0 1 0 0 44a22 22 0 1 0 0-44z',
-  square: 'M22 17h20a11 11 0 0 1 11 11v20a11 11 0 0 1-11 11H22a11 11 0 0 1-11-11V28a11 11 0 0 1 11-11z',
-  hexagon: 'M29 16.7a6 6 0 0 1 6 0l14 8.1a6 6 0 0 1 3 5.2v16a6 6 0 0 1-3 5.2l-14 8.1a6 6 0 0 1-6 0l-14-8.1a6 6 0 0 1-3-5.2V30a6 6 0 0 1 3-5.2z',
-  drop: 'M35.5 17.5C44 25 52 32 52 41a20 20 0 0 1-40 0c0-9 8-16 16.5-23.5a5.2 5.2 0 0 1 7 0z',
-  cloud: 'M32 17a12 12 0 0 1 11.4 8.2A11 11 0 0 1 52 45a11 11 0 0 1-12.5 12.5a13 13 0 0 1-15 0A11 11 0 0 1 12 45a11 11 0 0 1 8.6-19.8A12 12 0 0 1 32 17z',
-  pill: 'M20 20h24a18 18 0 0 1 0 36H20a18 18 0 0 1 0-36z',
-};
 const PHOTO = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/;
 const PHOTO_LIMIT = 16407;
 
@@ -23,22 +14,18 @@ function figureOf(value) {
   return Object.hasOwn(BODIES, body) && Object.hasOwn(COLORS, color) && !rest.length ? {body, color} : null;
 }
 
-function figure({body, color}, size) {
-  const fill = COLORS[color];
-  return shape('svg', {'aria-hidden': 'true', class: 'avatar', viewBox: '0 0 64 64', width: size, height: size, fill},
-    shape('g', {fill: 'none', stroke: fill, 'stroke-width': 3.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'},
-      shape('path', {d: 'M25 21C23 15 19 14 17.5 6M20.3 13.5C17 14 14.5 13 12.5 10.5'}), shape('path', {d: 'M39 21C41 15 45 14 46.5 6M43.7 13.5C47 14 49.5 13 51.5 10.5'})),
-    shape('path', {d: BODIES[body]}),
-    shape('g', {fill: 'white'}, shape('circle', {cx: 25, cy: 37, r: 3.6}), shape('circle', {cx: 39, cy: 37, r: 3.6}), shape('ellipse', {cx: 32, cy: 45.5, rx: 3, ry: 2})));
-}
-
-export function avatar(value = 'bot', size = 40) {
+/** Only a drawn face shows a mood. A picture and an emoji stay as they are. */
+export function avatar(value = 'bot', size = 40, mood = '') {
   const drawn = figureOf(value);
-  if (drawn) return figure(drawn, size);
+  if (drawn) {
+    const element = face(drawn, size);
+    setMood(element, mood);
+    return element;
+  }
   if (PHOTO.test(value)) return node('img', {className: 'avatar', src: value, alt: '', width: size, height: size});
-  const face = node('span', {className: 'avatar', ariaHidden: 'true'}, EMOJI[value] ?? EMOJI.bot);
-  Object.assign(face.style, {width: size + 'px', height: size + 'px', fontSize: size * .64 + 'px'});
-  return face;
+  const emoji = node('span', {className: 'avatar', ariaHidden: 'true'}, EMOJI[Object.hasOwn(EMOJI, value) ? value : 'bot']);
+  Object.assign(emoji.style, {width: size + 'px', height: size + 'px', fontSize: size * .64 + 'px'});
+  return emoji;
 }
 
 /** The middle of a picture as a JPEG of 96 by 96 pixels. */
@@ -75,7 +62,7 @@ export function avatarPicker({text, signal}, {choose, reading}) {
   };
   const colors = Object.keys(COLORS).map(color => {
     const swatch = button('', {ariaLabel: text.avatarColors[color], onclick: () => pickOne(`${current().body}:${color}`)}, '');
-    swatch.style.backgroundColor = COLORS[color];
+    swatch.style.backgroundColor = COLORS[color][1];
     return [color, swatch];
   });
   const shapes = Object.keys(BODIES).map(body => [body, button('', {ariaLabel: text.avatarShapes[body], onclick: () => pickOne(`${body}:${current().color}`)}, '')]);
@@ -85,11 +72,11 @@ export function avatarPicker({text, signal}, {choose, reading}) {
   function draw(next) {
     value = next;
     const chosen = figureOf(value);
-    large.replaceChildren(avatar(value, 104));
+    large.replaceChildren(avatar(value, 128));
     for (const [color, swatch] of colors) swatch.ariaPressed = String(chosen?.color === color);
     for (const [body, choice] of shapes) {
       choice.ariaPressed = String(chosen?.body === body);
-      choice.replaceChildren(figure({body, color: current().color}, 30));
+      choice.replaceChildren(face({body, color: current().color}, 34, {still: true}));
     }
     own.className = chosen ? 'plain' : 'plain own';
   }

@@ -6,7 +6,7 @@ class Element {
   children = [];
   parentNode = null;
   attributes = {};
-  style = {};
+  style = {setProperty(key, value) { this[key] = String(value); }};
   hidden = false;
   value = '';
   constructor(tagName, svg = false) {
@@ -72,9 +72,19 @@ class Element {
   }
   contains(other) { return !!other && (other === this || this.contains(other.parentNode)); }
   all(found = () => true) { return this.children.flatMap(child => [...found(child) ? [child] : [], ...child.all(found)]); }
-  querySelectorAll(tag) { return this.all(element => element.tagName === tag.toUpperCase()); }
+  querySelectorAll(selector) {
+    const [positive, exclude] = selector.split(':not(.');
+    const [tag, ...classes] = positive.split('.');
+    return this.all(element => {
+      if (tag && element.tagName.toLowerCase() !== tag.toLowerCase()) return false;
+      const names = String(element.attributes.class ?? element.className).split(' ');
+      return classes.every(name => names.includes(name)) && !(exclude && names.includes(exclude.slice(0, -1)));
+    });
+  }
   querySelector(tag) { return this.querySelectorAll(tag)[0] ?? null; }
+  getAttribute(name) { return this.attributes[name] ?? null; }
   setAttribute(name, value) { this.attributes[name] = String(value); }
+  removeAttribute(name) { delete this.attributes[name]; }
   checkVisibility() { return this.isConnected && !this.hidden && !(this.tagName === 'DIALOG' && !this.open) && (!this.parentNode || this.parentNode.isRoot || this.parentNode.checkVisibility()); }
   focus() {
     const able = FIELDS.includes(this.tagName) || this.tabIndex !== undefined;
@@ -97,7 +107,12 @@ class Element {
   }
   form() { return this.tagName === 'FORM' ? this : this.parentNode.form(); }
   requestSubmit() { return this.onsubmit({preventDefault() {}}); }
-  getBoundingClientRect() { return {top: this.top ?? 0}; }
+  getBoundingClientRect() {
+    const width = this.checkVisibility() ? Number(this.attributes.width ?? 0) : 0;
+    const height = this.checkVisibility() ? Number(this.attributes.height ?? 0) : 0;
+    const top = this.top ?? 0;
+    return {top, left: 0, bottom: top + height, right: width, width, height};
+  }
   scrollIntoView() { this.scrolled = (this.scrolled ?? 0) + 1; }
   showModal() {
     if (this.open || !this.isConnected) throw new Error('InvalidStateError');
@@ -117,7 +132,20 @@ class Element {
 /** An empty page with one element for the extension, as the host gives it. */
 export function newPage() {
   const page = Object.assign(new Element('ROOT'), {isRoot: true, activeElement: null});
-  globalThis.document = {createElement: tag => new Element(tag.toUpperCase()), createElementNS: (_, tag) => new Element(tag, true)};
+  globalThis.document = Object.assign(new EventTarget(), {
+    createElement: tag => new Element(tag.toUpperCase()),
+    createElementNS: (_, tag) => new Element(tag, true),
+  });
+  const frames = page.frames = new Map();
+  let id = 0;
+  globalThis.requestAnimationFrame = callback => { frames.set(++id, callback); return id; };
+  globalThis.cancelAnimationFrame = key => frames.delete(key);
+  page.paint = () => {
+    const callbacks = [...frames.values()];
+    frames.clear();
+    for (const callback of callbacks) callback(Date.now());
+  };
+  globalThis.innerWidth = 1200;
   globalThis.innerHeight = 900;
   const root = new Element('DIV');
   page.append(root);
@@ -125,5 +153,8 @@ export function newPage() {
 }
 export function closePage() {
   delete globalThis.document;
+  delete globalThis.requestAnimationFrame;
+  delete globalThis.cancelAnimationFrame;
+  delete globalThis.innerWidth;
   delete globalThis.innerHeight;
 }

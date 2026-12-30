@@ -8,6 +8,7 @@
     "static/chat.mjs",
     "static/create.mjs",
     "static/dom.mjs",
+    "static/face.mjs",
     "static/files.mjs",
     "static/items.mjs",
     "static/list.mjs",

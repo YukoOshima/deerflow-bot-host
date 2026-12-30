@@ -11,6 +11,88 @@ beforeEach(() => { page = start(); });
 afterEach(() => stop(page));
 const bottom = () => page.root.all(element => element.scrolled !== undefined || element.top !== undefined)[0];
 
+const headFace = () => page.root.querySelector('.head').querySelector('svg.avatar');
+const mood = () => headFace().getAttribute('data-mood') ?? '';
+
+test('only a previously pending reply earns a jump, once, not the opening history or a refresh', async () => {
+  await page.openBot(BIRCH, DONE);
+  const face = headFace();
+  assert.equal(mood(), '');
+  const next = {...OPEN, seq: 2, text: 'second', run_id: 'run-2'};
+  await page.pass(2000);
+  await page.reply('history', [DONE, {...next, run_id: null}]);
+  assert.equal(mood(), 'think', 'queued without a Run');
+  await page.pass(2000);
+  await page.reply('history', [DONE, next]);
+  const {write} = await page.join();
+  await write('messages', part('still growing'));
+  await write('end', null);
+  assert.equal(mood(), 'think', 'the stream ended but no stored reply yet');
+  const complete = [DONE, {...next, reply: 'final'}];
+  await page.reply('history', complete);
+  assert.equal(mood(), 'happy');
+  await page.pass(2000);
+  assert.equal(mood(), '');
+  await page.reply('history', complete);
+  assert.equal(mood(), '');
+  assert.equal(headFace(), face);
+});
+
+test('a queued message wakes a sleeping Bot and interrupts a celebration immediately', async () => {
+  await page.openBot(ALDER, OPEN);
+  assert.equal(mood(), 'think');
+  await page.pass(2000);
+  await page.reply('history', [DONE]);
+  assert.equal(mood(), 'happy');
+  await page.say('again');
+  await page.reply('send', {bot: 'alder', seq: 2}, 202);
+  await page.reply('history', [DONE, {seq: 2, text: 'again', reply: null}]);
+  assert.equal(mood(), 'think');
+  await page.pass(2000);
+  assert.equal(mood(), 'think');
+});
+
+test('leaving the chat cancels the timer that would reset its happy face', async () => {
+  await page.openBot(BIRCH, OPEN);
+  await page.pass(2000);
+  await page.reply('history', [DONE]);
+  const face = headFace();
+  assert.equal(mood(), 'happy');
+  await page.press('All Bots');
+  await page.pass(3000);
+  assert.equal(face.getAttribute('data-mood'), 'happy', 'no late change to the detached face');
+});
+
+test('pending turns respect queue holds and blocking; losing a turn is not completing it', async () => {
+  await page.openBot(BIRCH, OPEN);
+  assert.equal(mood(), 'think');
+  await page.poll([{...BIRCH, held: true}]);
+  assert.notEqual(mood(), 'think');
+  await page.poll([BIRCH]);
+  assert.equal(mood(), 'think');
+  await page.poll([{...BIRCH, phase: 'blocked'}]);
+  assert.notEqual(mood(), 'think');
+  await page.poll([{...BIRCH, policy: {...BIRCH.policy, avatar: 'circle:blue'}}]);
+  assert.equal(mood(), 'think');
+  await page.reply('history', [{...DONE, seq: 2}]);
+  assert.equal(mood(), '');
+});
+
+test('the header and welcome face wake in place when the Bot wakes', async () => {
+  await page.openBot(ALDER);
+  const welcome = () => page.root.querySelector('.welcome').querySelector('svg.avatar');
+  const large = welcome();
+  const small = headFace();
+  assert.ok(large.checkVisibility() && small.checkVisibility());
+  assert.equal(mood(), 'sleep');
+  assert.equal(large.getAttribute('data-mood'), 'sleep');
+  await page.poll([{...ALDER, phase: 'active'}]);
+  assert.equal(headFace(), small);
+  assert.equal(welcome(), large);
+  assert.equal(mood(), '');
+  assert.equal(large.getAttribute('data-mood') ?? '', '');
+});
+
 test('an older history cannot replace a newer one', async () => {
   await page.openBot(ALDER, {...DONE});
   await page.pass(2000);

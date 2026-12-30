@@ -1,6 +1,7 @@
 /** The list of Bots. */
 import {avatar} from './avatar.mjs';
 import {arrange, button, icon, iconButton, node, show} from './dom.mjs';
+import {setMood} from './face.mjs';
 
 export const nameOf = bot => bot.display_name || bot.bot;
 export const keyOf = ({bot, route}) => JSON.stringify([bot, route]);
@@ -19,6 +20,8 @@ function stateOf(bot, text) {
   return bot.phase === 'blocked' ? ['blocked', text.blocked] : ['active', text.active];
 }
 
+const moodOf = bot => bot.deleting ? '' : bot.phase === 'stopped' ? 'sleep' : bot.phase === 'busy' && !bot.held ? 'think' : '';
+
 function card({text, go}) {
   let bot;
   let look;
@@ -35,7 +38,8 @@ function card({text, go}) {
       bot = latest;
       const [kind, label] = stateOf(bot, text);
       const {avatar: chosen = 'bot'} = bot.policy ?? {};
-      if (look !== chosen) face.replaceChildren(avatar(chosen, 52));
+      if (look !== chosen) face.replaceChildren(avatar(chosen, 60));
+      setMood(face.firstChild, moodOf(bot));
       look = chosen;
       show(name, nameOf(bot));
       show(state, label);
