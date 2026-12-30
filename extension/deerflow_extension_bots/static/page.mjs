@@ -17,7 +17,7 @@ const newSession = () => ({
   ended: new AbortController(),
   bots: null,
   access: null, // see `accessOf`, or `unsupported`; null while nobody knows
-  accessAfter: 0, // when to ask again after no answer
+  accessAfter: 0, // when to ask again
   creation: null, // the form for a new Bot, also after the page was left
   typed: new Map(), // the text field of each chat
   unsent: new Map(), // for each Bot, the ID of each message whose sending has no known end; the same ID is never stored twice
@@ -119,16 +119,19 @@ export function mount(root, context) {
     say(outside && access === 'closed' ? 'no_access' : '', 'list');
     return outside;
   }
-  /** Ask about the access once, when there is no Bot or when one is on hold. */
+  /** Ask about the access once, when there is no Bot or when one is on hold. A Bot on hold in spite of `ready` is a reason to ask again. */
   async function readAccess(owner) {
-    if (owner.bots.length && !owner.bots.some(bot => bot.held)) owner.access = null;
-    else if (!owner.access && Date.now() >= owner.accessAfter) {
+    const held = owner.bots.some(bot => bot.held);
+    if (owner.bots.length && !held) {
+      owner.access = null;
+      owner.accessAfter = 0;
+    } else if ((!owner.access || (held && owner.access === 'ready')) && Date.now() >= owner.accessAfter) {
+      owner.accessAfter = Date.now() + ACCESS_AGAIN;
       try {
         owner.access = await ask('access', {}, AbortSignal.any([context.signal, owner.ended.signal]), accessOf);
       } catch (error) {
         if (!(error instanceof Refused) || ['changed', 'no_access'].includes(error.kind)) throw error;
         if (error.kind === 'unsupported') owner.access = 'unsupported';
-        else owner.accessAfter = Date.now() + ACCESS_AGAIN;
       }
     }
   }
@@ -164,7 +167,7 @@ export function mount(root, context) {
     let found = null;
     try {
       const bots = await ask('bots', {}, AbortSignal.any([context.signal, owner.ended.signal]), botsOf);
-      if (mine === asked) {
+      if (mine === asked && owner === session) {
         found = session.bots = bots;
         // The authorization of a held Bot ended. A change from before that is not offered again.
         for (const bot of bots) if (bot.held && session.changes.has(keyOf(bot))) session.changes.get(keyOf(bot)).ended = true;
