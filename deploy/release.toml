@@ -37,6 +37,7 @@ development = [
     "drills/",
     "extension/",
     "extension_drill/",
+    "tests/",
     "unit/fixture.py",
     "unit/shutdown_model.py",
 ]

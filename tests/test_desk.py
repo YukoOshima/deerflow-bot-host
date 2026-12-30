@@ -18,6 +18,8 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from test_items import Store
+from test_owner import Answers, FakeUnit
 
 from bot_host import owner
 from bot_host.desk import desk
@@ -28,8 +30,6 @@ from bot_host.units.runtime import ROOT
 from drills.fake_classic import ALICE, BOB, FakeClassic, write_token
 from drills.fake_provider import FakeProvider
 from drills.fixtures import until
-from test_items import Store
-from test_owner import Answers, FakeUnit
 from unit import items
 
 WORKSPACE = 'http://localhost:2026'

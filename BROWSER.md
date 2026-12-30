@@ -11,9 +11,9 @@ The `enabled` variant also drives the native Items panel. Account changes need s
 ## Run
 
 ```sh
-.venv/bin/python -u native_browser.py prepare --source /path/to/deer-flow   # snapshots and three builds, a few minutes
-.venv/bin/python -u native_browser.py run                                   # three variants side by side, under three minutes
-node --test native_browser_audit.test.mjs                                   # the detector rules alone
+.venv/bin/python -u -m drills.native_browser prepare --source /path/to/deer-flow   # snapshots and three builds, a few minutes
+.venv/bin/python -u -m drills.native_browser run                                   # three variants side by side, under three minutes
+node --test drills/native_browser_audit.test.mjs                                   # the detector rules alone
 ```
 
 `prepare` needs `setup.sh` to have run, the frontend packages installed in the source checkout, and Playwright's Chromium. It reads both repositories with `git archive` at a fixed commit, so uncommitted edits are not tested. `--revision` selects the frontend and Classic commit. `enabled` needs one with the Items panel, `aa03b842e` or later. Delete `/tmp/native-browser` (or the `--work` directory) before another `prepare`.
@@ -54,7 +54,7 @@ A run also fails when the network list has a request that the observer missed, o
 
 This covers the requests to the Classic API and to the desk. They are taken from the network list in order of time. Each is paired with the closest call of the page that is still free and has the same method, address and body, at most 250 ms away. That is less than the fastest poll of the page. `observed_but_not_in_network` lists calls without a request. They fail the drill, except for calls aborted before sending and one more case. While the drill opens a page, the old document can still issue a call that the browser drops. Such a call is listed in `lost_with_replaced_document` with its timing, and is tolerated only if it belongs to a document older than the load, was issued during the load and never got an answer. It is still audited for its scope. `largest_pairing_gap` is the longest distance in milliseconds between a call and its request.
 
-Each variant also writes `browser-recording.json` to its `/tmp/nb-*` directory. It contains the observed page calls, network requests and storage operations of the audited part, and the distinct cache entries and screen texts per document and view. Network headers retain names only. `node native_browser_replay.mjs <file>…` checks a changed rule against it without a browser.
+Each variant also writes `browser-recording.json` to its `/tmp/nb-*` directory. It contains the observed page calls, network requests and storage operations of the audited part, and the distinct cache entries and screen texts per document and view. Network headers retain names only. `node drills/native_browser_replay.mjs <file>…` checks a changed rule against it without a browser.
 
 The verdict `items_and_bot_switching` covers the `enabled` run without the rule on late Classic calls (see Limits). It does not replace `enabled`, which fails on such a call.
 

@@ -12,11 +12,11 @@ import time
 
 import httpx
 import pytest
+from test_im_core import HostStandIn, bot_host, ledger, state
 
 from bot_host.im import im_bridge, im_telegram
 from bot_host.im.im_core import Full, quiet
 from drills.fixtures import until
-from test_im_core import HostStandIn, bot_host, ledger, state
 
 SHARED = HostStandIn, bot_host, ledger, state
 SECRET = 'AAF' + 'k' * 32

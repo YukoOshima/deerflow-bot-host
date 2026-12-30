@@ -111,7 +111,7 @@ The older operator command `send ROUTE EVENT_ID TEXT` still queues a message for
 ## Test
 
 ```sh
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_owner.py test_desk.py test_control.py
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q tests/test_owner.py tests/test_desk.py tests/test_control.py
 ```
 
-`test_owner.py` also starts the pinned classic Gateway with synthetic accounts, to check revocation, suspension and auth-disabled mode against the real routes.
+`tests/test_owner.py` also starts the pinned classic Gateway with synthetic accounts, to check revocation, suspension and auth-disabled mode against the real routes.

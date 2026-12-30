@@ -6,13 +6,13 @@ import threading
 
 import httpx
 import pytest
+from test_host import Answers, FakeUnit, no_shared_services  # noqa: F401 - the fixture applies here as well
 
 from bot_host.edge.host import Host
 from bot_host.ledger.control import Control
 from bot_host.units import sentinel
 from drills.fake_target import TOKEN, Target
 from drills.fixtures import until
-from test_host import Answers, FakeUnit, no_shared_services  # noqa: F401 - the fixture applies here as well
 
 
 @pytest.fixture

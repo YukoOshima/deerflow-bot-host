@@ -12,7 +12,7 @@ import pytest
 @pytest.fixture
 def source(tmp_path):
     # Use tracked paths but working copies so the check also works before commit.
-    root = Path(__file__).resolve().parent / 'extension'
+    root = Path(__file__).resolve().parent.parent / 'extension'
     paths = subprocess.check_output(['git', 'ls-files', '-z'], cwd=root, text=True)
     for name in paths.rstrip('\0').split('\0'):
         target = tmp_path / name

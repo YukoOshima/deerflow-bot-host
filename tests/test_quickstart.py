@@ -10,9 +10,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-import yaml
-
 import test_deploy
+import yaml
 from test_deploy import botctl, load
 
 short = test_deploy.short

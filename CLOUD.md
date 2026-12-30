@@ -229,7 +229,7 @@ These need changes outside the cloud modules:
 
 - **`cloud_recovery.py`, release beside a running host:** the tool needs the lock on the ledger, so a release still costs a host restart. `cloud-retry` can continue the Bot once a release is possible without one.
 - **`deploy/botctl.py`, status:** its field list does not include `cloud_boot`. Use `host.py status`.
-- **`host.py` and `runtime.py`, model:** let the cloud runtime supply a remote broker, and send the unit config with the boot Secret.
+- **`host.py` and `bot_host/units/runtime.py`, model:** let the cloud runtime supply a remote broker, and send the unit config with the boot Secret.
 
 ## Limits
 
@@ -248,5 +248,5 @@ These need changes outside the cloud modules:
 ## Offline tests
 
 ```sh
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_cloud.py test_object_store.py
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q tests/test_cloud.py tests/test_object_store.py
 ```

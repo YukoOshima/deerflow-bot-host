@@ -8,13 +8,13 @@ import time
 
 import pytest
 from lark_oapi.ws.pb.pbbp2_pb2 import Frame
+from test_im_core import ledger, state
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 
 from bot_host.im import im_feishu
 from bot_host.im.im_core import quiet
 from drills.fixtures import until
-from test_im_core import ledger, state
 
 SHARED = ledger, state
 SECRET = 'feishu-private-value-4471'

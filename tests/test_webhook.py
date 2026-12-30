@@ -16,6 +16,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from test_host import Answers, FakeUnit
+from test_im_core import state
+from test_im_host import Idle
 
 from bot_host import webhook
 from bot_host.edge.host import Handler, Host
@@ -23,9 +26,6 @@ from bot_host.edge.host import Server as HostServer
 from bot_host.im.im_core import HostError, ask
 from bot_host.units.runtime import ROOT
 from drills.fixtures import until
-from test_host import Answers, FakeUnit
-from test_im_core import state
-from test_im_host import Idle
 
 SHARED = state
 SECRET = 'synthetic-secret-' + 's' * 32
@@ -509,6 +509,7 @@ def test_a_receipt_that_a_killed_host_accepted_is_delivered_once(state, adapter,
     program = '''
 import sys
 from pathlib import Path
+sys.path.append('tests')
 from bot_host.edge.host import Handler, Host, Server
 from test_im_host import Idle
 root = Path(sys.argv[1])

@@ -238,7 +238,7 @@ To uninstall, stop the instance and delete Bots first if they have resources out
 ## Test
 
 ```sh
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test_deploy.py
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q tests/test_deploy.py
 ```
 
 The suite is offline and uses temporary directories. With the snapshot of `setup.sh` it also runs one real Bot from two packaged releases, through a stop, a backup, an upgrade and a restore.

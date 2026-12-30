@@ -179,7 +179,7 @@ For `bot wait` the Host also reads the rule file, to take the Bot, route and reg
 ## Tests
 
 ```sh
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -I -m pytest -q test_webhook.py
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -I -m pytest -q tests/test_webhook.py
 ```
 
-The suite is offline. It uses the real Host socket, `control.db` and loopback HTTP, with synthetic secrets and without a unit. One test kills a Host between the 202 and the delivery. `test_items.py` sends a Worker receipt to a real unit and counts its Runs.
+The suite is offline. It uses the real Host socket, `control.db` and loopback HTTP, with synthetic secrets and without a unit. One test kills a Host between the 202 and the delivery. `tests/test_items.py` sends a Worker receipt to a real unit and counts its Runs.

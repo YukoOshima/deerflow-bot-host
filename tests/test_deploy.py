@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 from packaging.requirements import Requirement
 
-SOURCE = Path(__file__).resolve().parent
+SOURCE = Path(__file__).resolve().parent.parent
 REVISION = tomllib.loads((SOURCE / 'deploy/release.toml').read_text())['deerflow']['revision']
 STUB_HOST = '''
 import json, os, signal, socket, sys, time

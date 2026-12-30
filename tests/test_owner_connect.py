@@ -9,18 +9,18 @@ from contextlib import contextmanager
 from http.cookies import SimpleCookie
 
 import pytest
-
 import test_deploy
 import test_desk
 import test_owner
+from test_deploy import botctl, configure, create
+from test_desk import browser
+from test_owner import Answers, FakeUnit, reply
+
 from bot_host import owner
 from bot_host.desk import desk
 from bot_host.edge import host
 from drills.fake_classic import ALICE, BOB, FakeClassic, Handler, token, write_token
 from drills.fixtures import until
-from test_deploy import botctl, configure, create
-from test_desk import browser
-from test_owner import Answers, FakeUnit, reply
 
 short, api, quick = test_deploy.short, test_desk.api, test_owner.quick
 

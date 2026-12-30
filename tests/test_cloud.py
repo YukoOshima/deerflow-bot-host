@@ -20,6 +20,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from test_idle_snapshot import Bridge
 
 from bot_host.cloud import (
     cloud,
@@ -51,7 +52,6 @@ from bot_host.units.runtime import (
 )
 from drills import fake_classic
 from drills.fixtures import until
-from test_idle_snapshot import Bridge
 from unit.launch import advance
 
 
@@ -2951,8 +2951,8 @@ def kill_before_commit(cluster, state, unit):
     before = [ledger(state, query) for query in queries]
     settings = {name: value for name, value in os.environ.items()
                 if name.startswith('BOT_KUBE_') or name in ('PATH', 'BOT_SNAPSHOT_BUCKET', 'AWS_DEFAULT_REGION', *CREDENTIALS)}
-    program = 'import sys; sys.path.insert(0, sys.argv.pop(1)); import test_cloud; test_cloud.operator()'
-    with subprocess.Popen([sys.executable, '-I', '-c', program, str(Path(__file__).parent), str(bucket), str(cluster.server_port),
+    program = 'import sys; sys.path[:0] = [sys.argv.pop(1), sys.argv.pop(1)]; import test_cloud; test_cloud.operator()'
+    with subprocess.Popen([sys.executable, '-I', '-c', program, str(ROOT), str(ROOT / 'tests'), str(bucket), str(cluster.server_port),
                            '--root', str(state), *confirmed_restore(unit)],
                           env={**settings, 'HOME': str(state.parent)}, stdout=subprocess.PIPE, text=True) as child:
         try:

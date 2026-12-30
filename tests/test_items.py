@@ -11,14 +11,14 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from sqlalchemy import create_engine, event
+from test_webhook import SECRET, report
+from test_webhook import post as deliver
 
 from bot_host import webhook
 from bot_host.edge import host
 from bot_host.units import model_proxy
 from bot_host.units.runtime import ROOT, ProcessRuntime, checked
 from drills.fixtures import until
-from test_webhook import SECRET, report
-from test_webhook import post as deliver
 from unit import items
 
 STATES = tuple(items.TRANSITIONS)

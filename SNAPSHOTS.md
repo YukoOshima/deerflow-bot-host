@@ -1,6 +1,6 @@
 # Epoch snapshots in object storage
 
-`object_store.py` stores one archive file per epoch under the S3 prefix of one Bot registration. `unit_snapshot.py` makes that archive from a stopped unit and restores it into a new staging directory. `idle_snapshot.py` lets the host do the first part after an idle stop. `unit_recovery.py` puts a missing unit back from such a snapshot, by hand. `cloud_recovery.py snapshot` archives the volume of a stopped Kubernetes unit through a maintenance Pod, and `cloud_recovery.py verify-restore` checks such a snapshot after the volume was lost. `cloud_recovery.py restore` [installs it in a new volume](#restore-a-lost-kubernetes-volume) and registers that one, by hand. Together they cover the storage part of the "verified epoch-scoped snapshot" and "`MANIFEST`-last" clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332).
+`bot_host/snapshots/object_store.py` stores one archive file per epoch under the S3 prefix of one Bot registration. `unit_snapshot.py` makes that archive from a stopped unit and restores it into a new staging directory. `bot_host/snapshots/idle_snapshot.py` lets the host do the first part after an idle stop. `unit_recovery.py` puts a missing unit back from such a snapshot, by hand. `cloud_recovery.py snapshot` archives the volume of a stopped Kubernetes unit through a maintenance Pod, and `cloud_recovery.py verify-restore` checks such a snapshot after the volume was lost. `cloud_recovery.py restore` [installs it in a new volume](#restore-a-lost-kubernetes-volume) and registers that one, by hand. Together they cover the storage part of the "verified epoch-scoped snapshot" and "`MANIFEST`-last" clauses of [DeerFlow #9332](https://github.com/bytedance/deer-flow/issues/9332).
 
 **Status:** a library, manual operator commands and an opt-in for the `process` and `kubernetes` backends. **By default no Bot is backed up automatically**, and no unit is ever restored automatically. The code was tested offline against a simulated S3 and a simulated Kubernetes API, never against a real bucket or cluster, and never on a mounted cloud volume.
 
@@ -609,19 +609,19 @@ Beyond the rights for [cleanup](README.md#kubernetes-sandbox), the credentials n
 ## Test
 
 ```sh
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -I -m pytest -q test_object_store.py test_idle_snapshot.py test_cloud.py
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -I -m pytest -q tests/test_object_store.py tests/test_idle_snapshot.py tests/test_cloud.py
 ```
 
-`test_idle_snapshot.py` starts the real publisher process, which reaches the simulated S3 over loopback. With the snapshot of `setup.sh` it also backs up one native Gateway, and wakes another one on a recovered unit.
+`tests/test_idle_snapshot.py` starts the real publisher process, which reaches the simulated S3 over loopback. With the snapshot of `setup.sh` it also backs up one native Gateway, and wakes another one on a recovered unit.
 
 ### Native Gateway in the cloud path
 
-One test of `test_cloud.py` runs real Gateways through the whole [idle path on Kubernetes](#idle-snapshots-on-kubernetes) and the [restore of a lost volume](#restore-a-lost-kubernetes-volume). It needs a DeerFlow with the drain API, which the default revision does not have, so it is skipped unless `DEERFLOW_RUNTIME` names one:
+One test of `tests/test_cloud.py` runs real Gateways through the whole [idle path on Kubernetes](#idle-snapshots-on-kubernetes) and the [restore of a lost volume](#restore-a-lost-kubernetes-volume). It needs a DeerFlow with the drain API, which the default revision does not have, so it is skipped unless `DEERFLOW_RUNTIME` names one:
 
 ```sh
 DEERFLOW_RUNTIME=.runtime-s3-f9eb28d DEERFLOW_REV=f9eb28dd961fd91c006f0fa269e6cb0d63c55195 sh setup.sh
 DEERFLOW_RUNTIME=.runtime-s3-f9eb28d PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
-  .venv/bin/python -I -m pytest -q -rs test_cloud.py -k native_cloud
+  .venv/bin/python -I -m pytest -q -rs tests/test_cloud.py -k native_cloud
 ```
 
 Expect `1 passed`. `1 skipped` means that the runtime was not set or has no `/api/lifecycle`. The absolute path of a DeerFlow checkout works too. It is only read, but then its uncommitted changes are tested as well.
