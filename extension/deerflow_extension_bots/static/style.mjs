@@ -45,6 +45,7 @@ export const STYLE = `
   .bar .note { margin-left: auto; }
   h2 { font-size: 24px; font-weight: 600; line-height: 1.3; }
   .notice { margin-bottom: 16px; font-size: 14px; }
+  .gate { display: grid; justify-items: start; gap: 12px; max-width: 560px; margin-bottom: 24px; font-size: 14px; line-height: 1.5; }
   svg.avatar, img.avatar, span.avatar { flex: none; }
   img.avatar { border-radius: 50%; }
   span.avatar { display: grid; place-items: center; line-height: 1; }

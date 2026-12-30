@@ -387,7 +387,7 @@ def test_config_of_an_earlier_release_gets_the_new_defaults(short):
     config = root / 'config.toml'
     config.write_text('[edge]\nbackend = "process"\nidle_seconds = 7\n[environment]\n')
     instance = botctl.Instance(root)
-    assert instance.edge == {'backend': 'process', 'idle_seconds': 7, 'owner_gateway': ''} and instance.enabled() == ['edge']
+    assert instance.edge == {'backend': 'process', 'idle_seconds': 7, 'owner_gateway': '', 'self_enroll': False} and instance.enabled() == ['edge']
     config.write_text('[edge]\nidle_seconds = 7\n')
     with pytest.raises(botctl.DeployError, match='backend'):
         botctl.Instance(root)

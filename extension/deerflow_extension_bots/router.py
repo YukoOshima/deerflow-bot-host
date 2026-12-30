@@ -24,6 +24,8 @@ SHAPES = {
     'send': [{**CHAT, 'id': str, 'text': str}],
     'stream': [{**CHAT, 'seq': int, 'run_id': str}],
     'options': [{}],
+    'access': [{}],
+    'connect': [{}],
     'create': [{'id': str, **PROFILE}],
     'update': [{**SELECTION, **PROFILE}],
     'delete': [CHAT],
@@ -39,7 +41,7 @@ ANSWER_LIMIT = 8 * 1024 * 1024
 # The page asks for the list and the history again and again. A desk that hangs must not hide a changed account for long.
 # The Next.js proxy gives up after 30 silent seconds, so the catalog has less. An Item can wait behind a running turn;
 # the page waits 60 seconds for it, and this route ends a little earlier, so that the page still gets an answer.
-ANSWER_WAIT = {'bots': 6, 'history': 6, 'send': 15, 'stream': 15, 'options': 25, 'create': 25, 'update': 25, 'delete': 15, 'retry': 15,
+ANSWER_WAIT = {'bots': 6, 'history': 6, 'send': 15, 'stream': 15, 'options': 25, 'access': 15, 'connect': 25, 'create': 25, 'update': 25, 'delete': 15, 'retry': 15,
                'files': 15, 'file': 25,
                'items': 55, 'item': 55}
 IDLE_LIMIT = 50
@@ -47,11 +49,14 @@ CREDENTIALS = ('access_token', 'csrf_token')
 # The desk's 401 becomes 403: the page's fetch leaves for /login on every 401, and the Gateway has just accepted this session.
 REFUSALS = {400: (400, 'invalid'), 401: (403, 'session'), 403: (403, 'no_access'), 409: (409, 'conflict'), 412: (412, 'stale'),
             413: (400, 'invalid')}
-# A desk from before this operation answers 404 for `files`.
-FILES = {'files': {404: 'unsupported', 501: 'unsupported'}, 'file': {404: 'missing', 413: 'large', 501: 'unsupported'}}
+# A desk from before one of these operations answers 404.
+OWN_REFUSALS = {'files': {404: 'unsupported', 501: 'unsupported'}, 'file': {404: 'missing', 413: 'large', 501: 'unsupported'},
+                'access': {404: 'unsupported'}, 'connect': {404: 'unsupported'}}
+ACCESS = ('access', 'connect')
+STATES = ('ready', 'needed', 'closed')
 ITEMS = ('items', 'item')
 # After these were sent, a missing answer is 504 and not 503: the desk can have done the work.
-LOST = ('create', 'update', 'delete', 'retry', *ITEMS)
+LOST = ('connect', 'create', 'update', 'delete', 'retry', *ITEMS)
 FAILURE_LIMIT = 8192
 ITEM_ERRORS = ('invalid', 'session', 'owner', 'refused', 'unknown_bot', 'stale_selection', 'unavailable', 'no_answer')
 # Without no-transform the Next.js proxy compresses the stream and holds it back.
@@ -95,8 +100,8 @@ async def refused(operation, upstream):
         known = status, 'refused'
     elif operation == 'create' and status == 422:
         known = status, 'limit'
-    elif status in FILES.get(operation, ()):
-        known = status, FILES[operation][status]
+    elif status in OWN_REFUSALS.get(operation, ()):
+        known = 501 if operation in ACCESS else status, OWN_REFUSALS[operation][status]
     else:
         known = REFUSALS.get(status) or ((504, 'no_answer') if operation in LOST and status != 503 else (503, 'unavailable'))
     if operation not in ITEMS:
@@ -164,6 +169,15 @@ class Relay(StreamingResponse):
             await asyncio.shield(self.close())
 
 
+def access_state(answer):
+    """The state only: whatever else a desk answers here stays out of the browser."""
+    try:
+        state = json.loads(answer)['state']
+    except (KeyError, RecursionError, TypeError, ValueError):
+        return None
+    return state if state in STATES else None
+
+
 async def forward(desk, account, operation, body, headers):
     try:
         async with AsyncExitStack() as stack, asyncio.timeout(ANSWER_WAIT[operation]):
@@ -184,6 +198,9 @@ async def forward(desk, account, operation, body, headers):
                 answer += chunk
                 if len(answer) > ANSWER_LIMIT:
                     return unanswered(operation, sent=True)
+            if operation in ACCESS:
+                state = access_state(answer)
+                return JSONResponse({'state': state}, headers={'Cache-Control': 'no-store'}) if state else unanswered(operation, sent=True)
             return Response(bytes(answer), upstream.status_code, media_type='application/json', headers={'Cache-Control': 'no-store'})
     except (httpx.ConnectError, httpx.ConnectTimeout):
         return unanswered(operation, sent=False)

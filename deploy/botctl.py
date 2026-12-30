@@ -33,12 +33,13 @@ VARIABLE = re.compile('[A-Z][A-Z0-9_]*')
 LOADER = re.compile('(PYTHON|LD_|DYLD_).*|DEERFLOW_RUNTIME')
 CREDENTIAL = re.compile('.*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL).*')
 PLAIN_PATH = re.compile(r'/[A-Za-z0-9/._+-]*')
-SCHEMA = {'edge': {'backend': str, 'idle_seconds': int, 'owner_gateway': str}, 'desk': {'enabled': bool, 'port': int, 'workspace_origin': str},
+SCHEMA = {'edge': {'backend': str, 'idle_seconds': int, 'owner_gateway': str, 'self_enroll': bool}, 'desk': {'enabled': bool, 'port': int, 'workspace_origin': str},
           'im': {'enabled': bool, 'config': str}, 'webhook': {'enabled': bool, 'port': int}, 'environment': None, 'secret_files': None}
 TEMPLATE = '''[edge]
 backend = "{backend}"
 idle_seconds = 300
 owner_gateway = ""
+self_enroll = false
 
 [desk]
 enabled = false
@@ -100,6 +101,8 @@ class Instance:
     def check(self):
         if self.edge['backend'] not in BACKENDS or self.edge['idle_seconds'] <= 0:
             raise DeployError(f'[edge] needs a backend of {", ".join(BACKENDS)} and a positive idle_seconds')
+        if self.edge['self_enroll'] and not self.edge['owner_gateway']:
+            raise DeployError('self_enroll needs an owner_gateway')
         if not 0 < self.desk['port'] < 65536:
             raise DeployError('[desk] port must be between 1 and 65535')
         if not 0 < self.webhook['port'] < 65536:
@@ -322,7 +325,8 @@ def serve(instance, component):
         arguments += ['--owner-gateway', instance.edge['owner_gateway']]
     if component == 'edge':
         script = 'host.py'
-        arguments += ['--backend', instance.edge['backend'], '--idle', instance.edge['idle_seconds'], 'serve']
+        arguments += ['--backend', instance.edge['backend'], '--idle', instance.edge['idle_seconds']]
+        arguments += ['--self-enroll', 'serve'] if instance.edge['self_enroll'] else ['serve']
     elif component == 'desk':
         script = 'desk.py'
         arguments += ['--port', instance.desk['port']]
@@ -435,7 +439,8 @@ def backup(instance, target):
                     bundle.add(instance.root / 'config.toml', 'config.toml')
                     if instance.im['enabled']:
                         bundle.add(instance.bridge_config(), instance.im['config'])
-                    bundle.add(instance.state, 'state')
+                    # Tokens that owners brought themselves are credentials, like `secrets`.
+                    bundle.add(instance.state, 'state', filter=lambda entry: None if entry.name == 'state/owners' else entry)
                 output.flush()
                 os.fsync(output.fileno())
         except BaseException:
