@@ -14,7 +14,7 @@ from pathlib import Path
 from bot_host.edge.host import BACKENDS
 from bot_host.units import runtime
 from bot_host.units.runtime import PLUGIN, checked
-from fixtures import turn, until
+from drills.fixtures import turn, until
 
 RUNS = '/api/threads/target/runs'
 HEARTBEAT = 'Run lease heartbeat stopped'

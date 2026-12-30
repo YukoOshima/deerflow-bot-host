@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from bot_host.units.runtime import checked
-from fixtures import ProbeRuntime, turn, until
+from drills.fixtures import ProbeRuntime, turn, until
 
 
 def exercise(root, kill):

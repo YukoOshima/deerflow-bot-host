@@ -25,7 +25,7 @@ from bot_host.im.im_core import (
     read_secret,
     retire_deleted,
 )
-from fixtures import until
+from drills.fixtures import until
 
 
 class HostStandIn(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):

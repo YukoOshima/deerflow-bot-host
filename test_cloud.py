@@ -21,7 +21,6 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-import fake_classic
 from bot_host.cloud import (
     cloud,
     cloud_acceptance,
@@ -50,7 +49,8 @@ from bot_host.units.runtime import (
     checked,
     exclusive,
 )
-from fixtures import until
+from drills import fake_classic
+from drills.fixtures import until
 from test_idle_snapshot import Bridge
 from unit.launch import advance
 

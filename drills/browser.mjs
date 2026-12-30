@@ -3,10 +3,10 @@ import {readFileSync, writeFileSync, rmSync, mkdirSync} from 'node:fs';
 import {createServer, request} from 'node:http';
 import {createRequire} from 'node:module';
 
-const require = createRequire(new URL('./.runtime/frontend/package.json', import.meta.url));
+const require = createRequire(new URL('../.runtime/frontend/package.json', import.meta.url));
 const {chromium} = require('@playwright/test');
 const esbuild = require('./node_modules/.pnpm/esbuild@0.27.7/node_modules/esbuild');
-const bundle = esbuild.buildSync({entryPoints: ['hosted.js'], nodePaths: ['.runtime/frontend/node_modules'],
+const bundle = esbuild.buildSync({entryPoints: ['drills/hosted.js'], nodePaths: ['.runtime/frontend/node_modules'],
   bundle: true, write: false, format: 'esm'}).outputFiles[0].text;
 const {targets, port, receipt} = JSON.parse(readFileSync(0, 'utf8'));
 const servers = [];
@@ -17,7 +17,7 @@ async function ingress(name, target) {
     const path = incoming.url;
     if (name === 'unit' && ['/viewer', '/viewer.js', '/receipt'].includes(path)) {
       const [type, value] = {
-        '/viewer': ['text/html', readFileSync('hosted.html')],
+        '/viewer': ['text/html', readFileSync('drills/hosted.html')],
         '/viewer.js': ['text/javascript', bundle],
         '/receipt': ['application/json', JSON.stringify(receipt)],
       }[path];

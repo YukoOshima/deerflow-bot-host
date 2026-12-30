@@ -13,7 +13,7 @@ from websockets.sync.server import serve
 
 from bot_host.im import im_feishu
 from bot_host.im.im_core import quiet
-from fixtures import until
+from drills.fixtures import until
 from test_im_core import ledger, state
 
 SHARED = ledger, state

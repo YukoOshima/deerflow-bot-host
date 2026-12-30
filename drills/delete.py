@@ -13,7 +13,7 @@ from pathlib import Path
 from bot_host.edge.host import BACKENDS, Host
 from bot_host.units import cells
 from bot_host.units.runtime import ROOT, checked, docker
-from fixtures import ProbeRuntime, turn, until
+from drills.fixtures import ProbeRuntime, turn, until
 
 
 def holders(root, marker):
@@ -121,7 +121,7 @@ def delete_cases(root, backend, classic):
         host.close()
 
     # The host dies and leaves the Gateway behind.
-    script = ("import sys, time; from pathlib import Path; import delete\n"
+    script = ("import sys, time; from pathlib import Path; from drills import delete\n"
               "host = delete.Host(Path(sys.argv[1]), sys.argv[2], idle=600)\n"
               "host.execute('register', 'heron', 'chat'); host.execute('send', 'chat', '1', sys.argv[3])\n"
               "print(delete.answered(host, 'heron', 1), host.pumps['heron'].runtime.child.pid, flush=True); time.sleep(600)")

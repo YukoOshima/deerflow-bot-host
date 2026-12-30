@@ -124,8 +124,8 @@ def test_release_has_the_runtime_and_nothing_else(repository, tmp_path):
     assert {'host.py', 'bot_host/__init__.py', 'bot_host/process.py', 'bot_host/edge/consumer.py', 'bot_host/units/sentinel.py', 'bot_host/cloud/cloud.py',
             'bot_host/snapshots/object_store.py', 'bot_host/edge/stream_events.py', 'bot_host/units/native_models.py',
             'bot_host/desk/desk.html', 'bot_host/im/im_feishu.py', 'unit/launch.py', 'RELEASE.json'} <= found.keys()
-    assert not [name for name in found if name.startswith(('test_', '.', 'evidence')) or 'fixture' in name or 'pycache' in name]
-    assert not {'private.pem', 'notes.py', 'demo.py', 'crash.py', 'fake_provider.py', 'unit/shutdown_model.py'} & found.keys()
+    assert not [name for name in found if name.startswith(('test_', '.', 'evidence', 'drills', 'extension')) or 'fixture' in name or 'pycache' in name]
+    assert not {'private.pem', 'notes.py', 'unit/shutdown_model.py'} & found.keys()
 
 
 def test_release_has_every_optional_part_and_guide(repository, tmp_path):
@@ -191,10 +191,11 @@ def test_build_fails_closed(repository, tmp_path):
         with pytest.raises(release.ReleaseError, match=name):
             release.build(repository, tmp_path)
         (repository / name).unlink()
-    (repository / 'fixtures.py').write_text('')
+    (repository / 'drills').mkdir()
+    (repository / 'drills/fixtures.py').write_text('')
     original = (repository / 'desk.py').read_text()
-    (repository / 'desk.py').write_text(original + '\nimport fixtures\n')
-    with pytest.raises(release.ReleaseError, match='development file fixtures.py'):
+    (repository / 'desk.py').write_text(original + '\nfrom drills import fixtures\n')
+    with pytest.raises(release.ReleaseError, match='development file drills/fixtures.py'):
         release.build(repository, tmp_path, allow_dirty=True)
     (repository / 'desk.py').unlink()
     (tmp_path / 'outside').write_text(original)

@@ -6,8 +6,8 @@ from pathlib import Path
 
 from bot_host.edge.host import Host
 from bot_host.units.runtime import ProcessRuntime, checked
-from demo import DrillPump
-from fixtures import ProbeRuntime, turn, until
+from drills.demo import DrillPump
+from drills.fixtures import ProbeRuntime, turn, until
 
 
 def admissions(worker):

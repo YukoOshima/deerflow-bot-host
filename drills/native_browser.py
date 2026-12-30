@@ -18,7 +18,8 @@ from pathlib import Path
 import httpx
 
 HERE = Path(__file__).resolve().parent
-EVIDENCE = HERE / 'evidence'
+ROOT = HERE.parent
+EVIDENCE = ROOT / 'evidence'
 OWN = ('native_browser_host.py', 'native_browser_model.py')
 VARIANTS = ('disabled', 'enabled', 'crossed')
 CROSSING = (
@@ -101,11 +102,11 @@ def prepare(work, source, revision):
     ports = free_ports(3 * len(VARIANTS))
     facts = {'ports': {variant: dict(zip(('gateway', 'frontend', 'desk'), ports[index * 3:], strict=False))
                        for index, variant in enumerate(VARIANTS)},
-             'frontend_revision': git(source, 'rev-parse', revision), 'host_revision': git(HERE, 'rev-parse', 'HEAD'),
-             'unit_revision': (HERE / '.runtime/revision').read_text().strip()}
+             'frontend_revision': git(source, 'rev-parse', revision), 'host_revision': git(ROOT, 'rev-parse', 'HEAD'),
+             'unit_revision': (ROOT / '.runtime/revision').read_text().strip()}
     snapshot(source, revision, work / 'deerflow', 'frontend', 'backend', 'examples', 'contracts')
-    snapshot(HERE, 'HEAD', work / 'host')
-    (work / 'host/.runtime').symlink_to(HERE / '.runtime')
+    snapshot(ROOT, 'HEAD', work / 'host')
+    (work / 'host/.runtime').symlink_to(ROOT / '.runtime')
     tree = work / 'deerflow/frontend'
     if (tree / 'pnpm-lock.yaml').read_bytes() != (source / 'frontend/pnpm-lock.yaml').read_bytes():
         raise RuntimeError('the installed frontend packages belong to another lock file')
@@ -238,7 +239,7 @@ def run(work, variant, rounds, headed):
     ports = facts['ports'][variant]
     tree = work / variant / 'frontend'
     backend = work / 'deerflow/backend'
-    python = str(HERE / '.venv/bin/python')
+    python = str(ROOT / '.venv/bin/python')
     root = Path(tempfile.mkdtemp(prefix=f'nb-{variant}-', dir='/tmp')).resolve()
     home = root / 'classic'
     for path in (home / 'gates', home / 'skills/public', home / 'skills/custom'):
@@ -262,7 +263,7 @@ def run(work, variant, rounds, headed):
                'frontend': str(tree), 'output': str(root / 'browser.json')}
         if variant != 'disabled':
             state = root / 'state'
-            host = spawn(stack, 'host', [python, '-u', 'native_browser_host.py', '--root', str(state), '--idle', '600', 'serve'], root,
+            host = spawn(stack, 'host', [python, '-u', '-m', 'drills.native_browser_host', '--root', str(state), '--idle', '600', 'serve'], root,
                          cwd=work / 'host', env=clean_env(HOME=str(root)))
             ready(host, (state / 'control.sock').exists)
             desk = spawn(stack, 'desk', [python, '-u', 'desk.py', '--root', str(state), '--port', str(ports['desk']),
@@ -338,7 +339,7 @@ def main():
         return prepare(args.work.resolve(), args.source.resolve(), args.revision)
     work = args.work.resolve()
     for name in OWN:
-        shutil.copy(HERE / name, work / 'host')
+        shutil.copy(HERE / name, work / 'host/drills')
     chosen = [args.only] if args.only else VARIANTS
     with ThreadPoolExecutor() as pool:
         reports = dict(zip(chosen, pool.map(lambda variant: run(work, variant, args.rounds, args.headed), chosen), strict=True))

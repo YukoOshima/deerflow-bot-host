@@ -2,7 +2,7 @@
 import {existsSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
-import {observe} from '../native_browser_observe.mjs';
+import {observe} from '../drills/native_browser_observe.mjs';
 import {ask, browser, call, finish, job, options, settles, shareSecrets, sleep, until} from './browser.mjs';
 import {described, exemptReads, frameReads, judge, lateClassicCalls, operationOf, pair, ROUTE, RULES} from './gate1_audit.mjs';
 import {watchBots, watchRest} from './gate1_observe.mjs';

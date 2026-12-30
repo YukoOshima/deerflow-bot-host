@@ -22,7 +22,7 @@ from bot_host.edge.host import Handler, Host
 from bot_host.edge.host import Server as HostServer
 from bot_host.im.im_core import HostError, ask
 from bot_host.units.runtime import ROOT
-from fixtures import until
+from drills.fixtures import until
 from test_host import Answers, FakeUnit
 from test_im_core import state
 from test_im_host import Idle

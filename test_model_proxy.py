@@ -6,7 +6,7 @@ import pytest
 
 from bot_host.units import model_proxy
 from bot_host.units.model_proxy import ModelProxy
-from fake_provider import FakeProvider
+from drills.fake_provider import FakeProvider
 
 SECRET = 'provider-key-for-tests'
 UNIT = Path('/units/heron')

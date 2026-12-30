@@ -9,7 +9,7 @@ from pathlib import Path
 
 from bot_host.ledger.control import Control
 from bot_host.units.runtime import ROOT, checked
-from fixtures import ProbeRuntime, turn, until
+from drills.fixtures import ProbeRuntime, turn, until
 
 
 def ready(port):
@@ -50,7 +50,7 @@ def browser(root):
         store.record_import('heron', event['seq'], run['run_id'])
         receipt = {'thread_id': thread, 'run_id': store.receipt('heron', event['seq'])['run_id']}
         try:
-            subprocess.run(['node', 'browser.mjs'], check=True, text=True, timeout=150,
+            subprocess.run(['node', 'drills/browser.mjs'], check=True, text=True, timeout=150,
                            input=json.dumps({'port': port, 'targets': targets, 'receipt': receipt}))
         finally:
             for target in targets.values():

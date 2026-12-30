@@ -25,9 +25,9 @@ from bot_host.edge import host
 from bot_host.ledger import control
 from bot_host.ledger.control import Control, StaleProfile
 from bot_host.units.runtime import ROOT
-from fake_classic import ALICE, BOB, FakeClassic, write_token
-from fake_provider import FakeProvider
-from fixtures import until
+from drills.fake_classic import ALICE, BOB, FakeClassic, write_token
+from drills.fake_provider import FakeProvider
+from drills.fixtures import until
 from test_items import Store
 from test_owner import Answers, FakeUnit
 from unit import items

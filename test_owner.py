@@ -20,9 +20,9 @@ from bot_host.edge.host import Host
 from bot_host.ledger.control import Control
 from bot_host.units import model_proxy
 from bot_host.units.runtime import SOURCE
-from fake_classic import ALICE, BOB, FakeClassic, token, write_token
-from fake_provider import FakeProvider
-from fixtures import until
+from drills.fake_classic import ALICE, BOB, FakeClassic, token, write_token
+from drills.fake_provider import FakeProvider
+from drills.fixtures import until
 
 
 @pytest.fixture(autouse=True)

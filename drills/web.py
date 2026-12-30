@@ -9,8 +9,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from bot_host.edge.host import BACKENDS, Host, Pump
-from cuts import answer, keep, runs, serve
-from demo import DrillPump
+from drills.cuts import answer, keep, runs, serve
+from drills.demo import DrillPump
 
 
 class Paused(Pump):
@@ -66,7 +66,7 @@ def submit(service):
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
-            subprocess.run(['node', 'web.mjs', server.origin], check=True, timeout=45)
+            subprocess.run(['node', 'drills/web.mjs', server.origin], check=True, timeout=45)
             assert server.accepted.wait(5), 'Web submission did not reach the ledger'
         finally:
             server.shutdown()

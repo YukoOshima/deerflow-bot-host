@@ -1,4 +1,4 @@
-"""A local stand-in for GET /api/v1/auth/me of the classic Gateway. test_owner.py compares it with the real one."""
+"""A local stand-in for GET /api/v1/auth/me of the classic Gateway. tests/test_owner.py compares it with the real one."""
 import json
 import threading
 import time

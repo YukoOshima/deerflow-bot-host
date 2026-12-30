@@ -9,8 +9,8 @@ from pathlib import Path
 
 from bot_host.edge.host import BACKENDS, Host
 from bot_host.units.runtime import PLUGIN, SOURCE, checked
-from demo import DrillPump
-from fixtures import until
+from drills.demo import DrillPump
+from drills.fixtures import until
 
 LEVEL = ', sqlite_synchronous: full'
 MAGIC = b'SQLite format 3\0'

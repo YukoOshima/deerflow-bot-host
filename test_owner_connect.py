@@ -16,8 +16,8 @@ import test_owner
 from bot_host import owner
 from bot_host.desk import desk
 from bot_host.edge import host
-from fake_classic import ALICE, BOB, FakeClassic, Handler, token, write_token
-from fixtures import until
+from drills.fake_classic import ALICE, BOB, FakeClassic, Handler, token, write_token
+from drills.fixtures import until
 from test_deploy import botctl, configure, create
 from test_desk import browser
 from test_owner import Answers, FakeUnit, reply

@@ -12,8 +12,8 @@ import httpx
 from bot_host.edge.host import BACKENDS, Host
 from bot_host.units import model_proxy
 from bot_host.units.runtime import checked
-from fake_provider import FakeProvider
-from fixtures import until
+from drills.fake_provider import FakeProvider
+from drills.fixtures import until
 
 
 def passive(backend):

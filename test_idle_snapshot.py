@@ -24,7 +24,7 @@ from bot_host.snapshots.object_store import Snapshots
 from bot_host.snapshots.unit_snapshot import SnapshotRefused, restore_unit
 from bot_host.units import cells, model_proxy
 from bot_host.units.runtime import ROOT, SOURCE, ProcessRuntime, exclusive
-from fixtures import until
+from drills.fixtures import until
 from unit.launch import advance
 
 BUCKET = 'snapshots'

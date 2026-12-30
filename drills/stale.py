@@ -18,8 +18,8 @@ import httpx
 
 from bot_host.edge.host import Host
 from bot_host.units.runtime import ProcessRuntime
-from fixtures import until
-from test_sentinel import TOKEN, Target
+from drills.fake_target import TOKEN, Target
+from drills.fixtures import until
 
 
 def alive(pid):

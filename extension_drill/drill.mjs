@@ -2,8 +2,8 @@
 import {existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
-import {itemsPanel} from '../native_browser_items.mjs';
-import {auditResidue, ownersOf} from '../owner_browser_audit.mjs';
+import {itemsPanel} from '../drills/native_browser_items.mjs';
+import {auditResidue, ownersOf} from '../drills/owner_browser_audit.mjs';
 import {ask, browser, call, check, checks, classicLatency, finish, job, options, settles, shareSecrets, sleep, until} from './browser.mjs';
 
 const {people} = job;

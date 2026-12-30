@@ -15,8 +15,8 @@ from langchain_core.messages import (
 
 from bot_host.units import native_models
 from bot_host.units.native_models import Models, encode_answer, stream_frames
-from fake_provider import FakeProvider
-from fixtures import until
+from drills.fake_provider import FakeProvider
+from drills.fixtures import until
 from unit.native_model import NativeModel
 
 

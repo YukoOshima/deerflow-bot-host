@@ -16,8 +16,8 @@ import httpx
 
 from bot_host.edge.host import BACKENDS, Host
 from bot_host.units.runtime import checked
-from demo import DrillPump
-from fixtures import until
+from drills.demo import DrillPump
+from drills.fixtures import until
 
 RUNS = '/api/threads/bot-heron/runs'
 

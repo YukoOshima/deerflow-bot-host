@@ -25,8 +25,8 @@ from bot_host.edge.host import Host
 from bot_host.ledger.control import EXTERNAL_FAILURE, Control
 from bot_host.units import cells, model_proxy, runtime, sentinel
 from bot_host.units.runtime import ProcessRuntime
-from fake_provider import FakeProvider
-from fixtures import ProbeRuntime, turn, until
+from drills.fake_provider import FakeProvider
+from drills.fixtures import ProbeRuntime, turn, until
 
 
 @pytest.fixture(autouse=True)

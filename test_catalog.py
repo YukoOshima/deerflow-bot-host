@@ -9,8 +9,8 @@ from mcp.types import ToolAnnotations
 
 from bot_host.edge.host import Host
 from bot_host.units.catalog import Catalog
-from fake_provider import FakeProvider
-from fixtures import until
+from drills.fake_provider import FakeProvider
+from drills.fixtures import until
 
 
 @pytest.fixture

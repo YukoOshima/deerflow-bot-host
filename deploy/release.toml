@@ -34,9 +34,9 @@ assets = [
     "unit/native_tools.py",
 ]
 development = [
-    "fake_classic.py",
-    "fake_provider.py",
-    "fixtures.py",
+    "drills/",
+    "extension/",
+    "extension_drill/",
     "unit/fixture.py",
     "unit/shutdown_model.py",
 ]

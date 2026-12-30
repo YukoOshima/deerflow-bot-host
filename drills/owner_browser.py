@@ -17,11 +17,12 @@ from contextlib import ExitStack
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+ROOT = HERE.parent
+sys.path.insert(0, str(ROOT))
 
-import native_browser as drill
+from drills import native_browser as drill
 
-EVIDENCE = HERE / 'evidence/owner_browser.json'
+EVIDENCE = ROOT / 'evidence/owner_browser.json'
 MARKER = 'owner-browser-build.json'
 OWN = ('owner_browser.py', 'owner_browser.mjs', 'owner_browser_audit.mjs', 'owner_browser_observe.mjs', 'owner_browser_launch.py')
 REUSED = ('native_browser.py', 'native_browser_audit.mjs', 'native_browser_host.py', 'native_browser_items.mjs', 'native_browser_model.py')
@@ -49,7 +50,8 @@ def host_files(source):
     """The host's code. Evidence, deployment files, documents and this drill are not under test."""
     def wanted(name):
         path = Path(name)
-        return (name.startswith('unit/') or len(path.parts) == 1 and path.suffix in ('.py', '.html')) and not name.startswith(('owner_browser', 'test_'))
+        own = name.startswith(('unit/', 'bot_host/')) or path.parent in (Path(), Path('drills')) and path.suffix in ('.py', '.html')
+        return own and not path.name.startswith(('owner_browser', 'test_'))
 
     return tuple([name for name in names(source, 'ls-files', '-z', *extra) if wanted(name)] for extra in ((), ('-o', '--exclude-standard')))
 
@@ -79,7 +81,7 @@ def snapshot(source, listing, target):
 
 
 def runtime_facts():
-    root = HERE / '.runtime'
+    root = ROOT / '.runtime'
     files = {str(path.relative_to(root)): digest(path.read_bytes()) for path in sorted(root.rglob('*'))
              if path.is_file() and '__pycache__' not in path.parts}
     return {'commit': (root / 'revision').read_text().strip(), 'files': len(files), 'sha256': digest(files)}
@@ -98,8 +100,8 @@ def prepare(work, source):
     (work / MARKER).write_text('{}')
     ports = dict(zip(('gateway', 'frontend', 'desk'), drill.free_ports(3), strict=True))
     deerflow, frontend_manifest = snapshot(source, frontend_files, work / 'deerflow')
-    host, host_manifest = snapshot(HERE, host_files, work / 'host')
-    (work / 'host/.runtime').symlink_to(HERE / '.runtime')
+    host, host_manifest = snapshot(ROOT, host_files, work / 'host')
+    (work / 'host/.runtime').symlink_to(ROOT / '.runtime')
     (work / 'deerflow/.git').mkdir()
     tree = work / 'deerflow/frontend'
     if (tree / 'pnpm-lock.yaml').read_bytes() != (source / 'frontend/pnpm-lock.yaml').read_bytes():
@@ -125,14 +127,14 @@ def frontend_env(home, ports, **extra):
 def drift(facts, source):
     """Files that changed since the build, so a reader knows if the evidence is still current."""
     result = {}
-    for name, checkout, listing in (('deerflow', source, frontend_files), ('host', HERE, host_files)):
+    for name, checkout, listing in (('deerflow', source, frontend_files), ('host', ROOT, host_files)):
         before, now = facts['manifests'][name], manifest(checkout, listing)
         result[name] = sorted(path for path in before.keys() | now.keys() if before.get(path) != now.get(path))
     return result
 
 
 def isolated(paths, module, *args):
-    return [str(HERE / '.venv/bin/python'), '-I', '-B', '-u', str(HERE / 'owner_browser_launch.py'), os.pathsep.join(map(str, paths)), module, *map(str, args)]
+    return [str(ROOT / '.venv/bin/python'), '-I', '-B', '-u', str(HERE / 'owner_browser_launch.py'), os.pathsep.join(map(str, paths)), module, *map(str, args)]
 
 
 class Services:
@@ -148,7 +150,7 @@ class Services:
             path.mkdir(parents=True)
         (self.home / 'config.yaml').write_text(drill.CONFIG.format(home=self.home))
         (self.home / 'extensions.json').write_text('{"mcpServers": {}, "skills": {}}')
-        shutil.copy(work / 'host/native_browser_model.py', root / 'model')
+        shutil.copy(work / 'host/drills/native_browser_model.py', root / 'model')
         if len(str(self.state / 'control.sock')) > 100:
             raise RuntimeError('the path of this checkout is too long for a Unix socket')
 
@@ -177,7 +179,7 @@ class Services:
         code = self.work / 'host'
         env = drill.clean_env(HOME=str(self.root))
         host = drill.spawn(self.stack, 'host', isolated(
-            [code], 'native_browser_host', '--root', self.state, '--idle', 900, '--owner-gateway', self.gateway, 'serve'), self.root, cwd=code, env=env)
+            [code], 'drills.native_browser_host', '--root', self.state, '--idle', 900, '--owner-gateway', self.gateway, 'serve'), self.root, cwd=code, env=env)
         drill.ready(host, (self.state / 'control.sock').exists)
         desk = drill.spawn(self.stack, 'desk', isolated(
             [code], 'desk', '--root', self.state, '--port', self.ports['desk'], '--workspace-origin', self.origin,
@@ -334,7 +336,7 @@ def sanitized(evidence, services, report, people):
     for value, name in known.items():
         if value:
             text = text.replace(value, name)
-    text = text.replace(str(services.root), '<run>').replace(str(services.work), '<build>').replace(str(HERE), '<checkout>')
+    text = text.replace(str(services.root), '<run>').replace(str(services.work), '<build>').replace(str(ROOT), '<checkout>')
     if any(value in text for value in services.secrets) or str(Path.home()) in text or '@example.com' in text:
         raise RuntimeError('the evidence still holds a private value; nothing was written')
     return text
@@ -344,7 +346,7 @@ def run(work, source, headed, keep):
     facts = json.loads((work / MARKER).read_text())
     if 'tested' not in facts:
         raise SystemExit('the last build did not finish; run prepare again')
-    root = Path(tempfile.mkdtemp(prefix='.state-ob-', dir=HERE))
+    root = Path(tempfile.mkdtemp(prefix='.state-ob-', dir=ROOT))
     services = None
     try:
         with ExitStack() as stack:
@@ -385,7 +387,7 @@ def main():
     parser.add_argument('--headed', action='store_true')
     parser.add_argument('--keep', action='store_true', help='keep the run directory for diagnosis; it holds synthetic credentials')
     args = parser.parse_args()
-    work, source = HERE / '.state-owner-browser', args.source.resolve(strict=True)
+    work, source = ROOT / '.state-owner-browser', args.source.resolve(strict=True)
     if args.action != 'run':
         prepare(work, source)
     if args.action != 'prepare':
