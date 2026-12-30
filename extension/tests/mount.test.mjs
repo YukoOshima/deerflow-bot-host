@@ -50,6 +50,50 @@ test('the list keeps its cards and the focus, whatever comes, goes or changes', 
   assert.equal(page.bots().length, 2);
 });
 
+test('the same face wakes and sleeps in place when the list refreshes', async () => {
+  await page.poll([ALDER, BIRCH]);
+  const faces = () => page.bots().map(card => card.querySelector('svg.avatar'));
+  const [alder, birch] = faces();
+  assert.equal(alder.attributes['data-mood'], 'sleep');
+  assert.equal(birch.attributes['data-mood'] ?? '', '');
+  await page.poll([{...ALDER, phase: 'active'}, {...BIRCH, phase: 'stopped'}]);
+  assert.equal(faces()[0], alder);
+  assert.equal(faces()[1], birch);
+  assert.equal(alder.attributes['data-mood'] ?? '', '');
+  assert.equal(birch.attributes['data-mood'], 'sleep');
+  await page.poll([{...ALDER, phase: 'busy'}, {...BIRCH, phase: 'busy', held: true}]);
+  assert.equal(alder.attributes['data-mood'], 'think');
+  assert.equal(birch.attributes['data-mood'], '');
+  await page.poll([{...ALDER, phase: 'busy', deleting: true}, {...BIRCH, phase: 'blocked'}]);
+  assert.equal(alder.attributes['data-mood'], '');
+  assert.equal(birch.attributes['data-mood'], '');
+});
+
+test('eyes follow the last mouse position per frame until disposal, ignoring touch and small picker choices', async () => {
+  await page.openCreate();
+  const picker = page.root.querySelector('.picker');
+  const move = (pointerType, clientX, clientY) => document.dispatchEvent(Object.assign(new Event('pointermove'), {pointerType, clientX, clientY}));
+  move('touch', 10, 20);
+  assert.equal(page.page.frames.size, 0);
+  move('mouse', 10, 500);
+  move('mouse', 500, 10);
+  assert.equal(page.page.frames.size, 1);
+  page.page.paint();
+  const live = page.root.querySelectorAll('svg.face:not(.still)');
+  assert.ok(live.length > 1);
+  for (const face of live) {
+    assert.ok(parseFloat(face.style['--lx']) > 0);
+    assert.ok(parseFloat(face.style['--ly']) < 0);
+  }
+  for (const small of picker.querySelectorAll('.still')) assert.equal(small.style['--lx'], undefined);
+  move('mouse', 10, 500);
+  assert.equal(page.page.frames.size, 1);
+  page.controller.dispose();
+  assert.equal(page.page.frames.size, 0);
+  move('mouse', 10, 500);
+  assert.equal(page.page.frames.size, 0);
+});
+
 test('going back to the list puts the focus on the Bot that was open', async () => {
   await page.openBot(BIRCH);
   assert.equal(page.focused().textContent, 'Birch', 'the heading of the new page has the focus');

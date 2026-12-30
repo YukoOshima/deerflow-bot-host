@@ -7,7 +7,7 @@ The [proposal](https://github.com/bytedance/deer-flow/issues/10035) and [RFC #93
 | Page | What it does |
 | --- | --- |
 | Create | A face (color, shape or a picture), an optional name and task, four suggestions. The rest has defaults: the Host's model, no skills, every offered tool except `bash` and `external_write`. It is the first page of an account without a Bot. |
-| List | One card for each Bot with its state |
+| List | One card for each Bot with its state. The face shows it too: it sleeps, thinks, and is glad when a reply is done. It does not move if the system asks for reduced motion. |
 | Chat | History, sending, the live reply, joining a reply again, three starters in an empty chat, blocked and paused Bots, retry of a stopped queue |
 | Settings | Face, name, instructions, model, skills, tools, MCP tools, deletion. Only a stopped Bot can be saved, and never over a change made elsewhere. |
 | Items | Load, create, move, ask, close. Nothing loads without a click, because loading wakes the Bot. |
@@ -36,7 +36,7 @@ browser page --> Next.js proxy or nginx --> Gateway, /api/extensions/bots/<opera
 - `router.py` forwards a fixed list of operations: `bots`, `history`, `send`, `stream`, `options`, `create`, `update`, `delete`, `retry`, `files`, `file`, `items` and `item`. The page uses all of them. The route builds the request for the desk from nothing: the account from `resolve_principal`, the browser's `Origin`, the two session cookies, the CSRF header, and a JSON body with exactly the known fields and types. A body has at most 8 KiB, or 32 KiB for `create` and `update` because of the picture.
 - `create` needs an `id`, a UUID. After an unknown end the page repeats the same request with the same `id`, also after the form was left and opened again, so it never makes a second Bot. A reload of the browser forgets it. See [the desk](https://github.com/YukoOshima/deerflow-bot-host/blob/main/README.md#native-deerflow-workspace).
 - The desk decides about access, as before. It asks the Gateway about the session on every request and every 30 seconds of an open stream.
-- `static/` has 14 plain modules without a build step or a framework; `page.mjs` is the entry. All state is inside `mount`, because the browser imports the module once per document and keeps it after a sign-out.
+- `static/` has 15 plain modules without a build step or a framework; `page.mjs` is the entry. All state is inside `mount`, because the browser imports the module once per document and keeps it after a sign-out.
 
 | Answer of the route | Meaning | What the page does |
 | --- | --- | --- |

@@ -3,6 +3,7 @@ import {botsOf, client, Refused} from './api.mjs';
 import {openChat} from './chat.mjs';
 import {openCreate} from './create.mjs';
 import {focused, node, show} from './dom.mjs';
+import {watchPointer} from './face.mjs';
 import {keyOf, openList} from './list.mjs';
 import {openRemoval, openSettings} from './settings.mjs';
 import {STYLE} from './style.mjs';
@@ -32,6 +33,7 @@ export function mount(root, context) {
   let session = newSession();
   let current = null;
   let first = true;
+  const gone = new AbortController();
   let disposed = false;
   let asked = 0;
   let listTimer;
@@ -130,10 +132,12 @@ export function mount(root, context) {
   root.onkeydown = event => {
     if (['INPUT', 'TEXTAREA'].includes(event.target.tagName) && event.key?.toLowerCase() !== 'k') event.stopPropagation();
   };
+  watchPointer(view, AbortSignal.any([context.signal, gone.signal]));
   void refresh();
   return {
     dispose() {
       disposed = true;
+      gone.abort();
       clearTimeout(listTimer);
       forget();
       root.onkeydown = null;
