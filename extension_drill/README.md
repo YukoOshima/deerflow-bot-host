@@ -2,7 +2,7 @@
 
 These drills run the page in [extension/](../extension/README.md) in a real browser, on an unmodified DeerFlow and with this Bot Host. They started as a trial for [RFC #9332](https://github.com/bytedance/deer-flow/issues/9332): can the Bots page be an extension, with no change to DeerFlow?
 
-**Answer: yes for these functions.** The results below are from an unmodified DeerFlow `0995c4653` and from the Host and page of commit `0aecc6e`. The limits are in the look and in navigation, not in the data path. See [Limits](../extension/README.md#limits).
+**Answer: yes for these functions.** The results below are from an unmodified DeerFlow `0995c4653` and from the Host and page of commit `81ed8fa`. The limits are in the look and in navigation, not in the data path. See [Limits](../extension/README.md#limits).
 
 ## Run
 
@@ -20,20 +20,20 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 ../.venv/bin/python -m pytest -q tests         
 
 ## Results
 
-macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.json) (17 checks), [browser_next.json](evidence/browser_next.json) and [browser_nginx.json](evidence/browser_nginx.json) (58 checks each), all from `0aecc6e`. All passed, each in one run.
+macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.json) (17 checks), [browser_next.json](evidence/browser_next.json) and [browser_nginx.json](evidence/browser_nginx.json) (58 checks each), all from `81ed8fa`. All passed, each in one run.
 
 | Question | Next.js proxy | nginx |
 | --- | --- | --- |
-| Six pieces sent every 0.5 s: latest arrival after sending | 11 ms | 3 ms |
-| First byte while the reply is held | 12 ms | 10 ms |
+| Six pieces sent every 0.5 s: latest arrival after sending | 9 ms | 2 ms |
+| First byte while the reply is held | 13 ms | 9 ms |
 | The same stream without `no-transform` | held back 3.0 s, gzip | not held back |
 | A stream with no byte for 35 s | cut after 30.0 s | survives |
 | A stream with a heartbeat every 17.5 s | survives | survives |
 | Desk connections right after each of 20 aborted streams, and at the end | at most 1, then 0 | at most 1, then 0 |
-| `/api/v1/auth/me` idle, median / max | 11 / 18 ms | 5 / 18 ms |
-| beside 10 held streams | 6 / 14 ms | 5 / 7 ms |
-| beside 10 requests to a desk that hangs | 4 / 13 ms | 5 / 7 ms |
-| Control: a route that blocks for 2 s | max 1818 ms | max 1814 ms |
+| `/api/v1/auth/me` idle, median / max | 11 / 17 ms | 4 / 7 ms |
+| beside 10 held streams | 4 / 15 ms | 5 / 6 ms |
+| beside 10 requests to a desk that hangs | 3 / 21 ms | 5 / 9 ms |
+| Control: a route that blocks for 2 s | max 1807 ms | max 1817 ms |
 
 - **Streams can end without an `end` event.** `host.py` leaves its loop once the turn is over, so it can drop the last frame. The page then reads the reply from the history. The evidence shows this as `reached_the_end: false` beside a normal duration.
 - **Heartbeats matter.** The Next.js proxy ends a connection after 30 seconds without a byte. The real unit sends a heartbeat about every 15 seconds, and the desk passes it on. The held streams of the browser drill lasted 38 seconds through both.
@@ -43,12 +43,12 @@ macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.jso
 | --- | --- | --- |
 | Leave the page, come back, reload: messages sent / times the same Run was joined | 1 / 3 | 1 / 3 |
 | A signs out and B signs in, same tab: text of A on the page, in the query cache, in storage, in the JavaScript heap | none | none |
-| Another tab signs in as B: change to clean / refusal to clean | 0.3 s / 4 ms | 0.3 s / 6 ms |
+| Another tab signs in as B: change to clean / refusal to clean | 0.3 s / 7 ms | 0.3 s / 1 ms |
 | The same while the desk hangs, at the worst moment | 8.8 s | 8.8 s |
-| Another tab signs out: change to clean | 0.1 s | 0.1 s |
-| Desk hangs: time to the notice | 7.9 s | 6.4 s |
+| Another tab signs out: change to clean | 0.2 s | 0.1 s |
+| Desk hangs: time to the notice | 6.3 s | 7.9 s |
 | Open stream of a revoked session (new password): ends after | 30.0 s | 30.0 s |
-| Open stream of a disabled account: ends after it was opened | 16.5 s | 18.6 s |
+| Open stream of a disabled account: ends after it was opened | 18.1 s | 20.9 s |
 
 - **Set up through the page.** A and B each create a Bot with a picture and delete it, create a second one, change its settings and use its Items. The answers of one creation and of one new Item are lost on purpose: the retry made one Bot and one Item. A change made elsewhere is not saved over. Afterwards the ledger has exactly the two Bots that were kept, with the saved settings and Items, and the units of the deleted Bots are gone.
 - **Drafts, settings and Items.** The account changes above also happen on a chat with open Items and an unsent title, on the settings with a draft, and beside a draft for a new Bot. None of it stays on the page, in the cache or in storage. The memory of the page was searched for text of A after the sign-out, and for the drafts of the settings and of the new Bot after a change in another tab: nothing. They do not return when A is back.
@@ -116,30 +116,30 @@ The report names the header, cookie or storage key of a finding and never its va
 
 ### Gate 1 results
 
-**Three runs in a row passed** on 2026-12-30 with commit `0aecc6e`: [gate1.json](evidence/gate1.json). Numbers with slashes are the three runs.
+**Three runs in a row passed** on 2026-12-30 with commit `81ed8fa`: [gate1.json](evidence/gate1.json). Numbers with slashes are the three runs.
 
 All other full runs with the new page, also the failed ones:
 
 - Two trial runs failed because of the drill itself. In the first, a new fault was placed before the click that its view needs. In the second, a fault put the ID of a Bot into a classic address, and the later check of the Gateway's log rightly found it. Both faults were corrected; no rule was loosened.
-- Six series of three runs passed, with commits `b644738`, `1f7f559`, `580cd4b`, `0677617`, `831ce1e` and `437cc50`. They are not the evidence: the Host or the page changed after the first five, and the drills moved after the last one.
+- Seven series of three runs passed, with commits `b644738`, `1f7f559`, `580cd4b`, `0677617`, `831ce1e`, `437cc50` and `0aecc6e`. They are not the evidence, because the Host, the page or the drills changed after each.
 
 | Question | Result |
 | --- | --- |
-| Calls in the wrong scope | 0 / 0 / 0, of 111 / 111 / 109 Bot calls |
-| Late classic reads from a Bot view, not in that 0 | 0 / 1 / 2: 2 × history, 1 × search |
-| Reads of DeerFlow's frame from a Bot view, not in that 0 | 0 / 0 / 0 |
-| Bot data in the client cache | 0, of 1068 / 1067 / 1077 recorded query writes. DeerFlow made no mutation |
+| Calls in the wrong scope | 0 / 0 / 0, of 111 / 127 / 111 Bot calls |
+| Late classic reads from a Bot view, not in that 0 | 0 / 0 / 1: 1 × history |
+| Reads of DeerFlow's frame from a Bot view, not in that 0 | 0 / 1 / 0, the feed |
+| Bot data in the client cache | 0, of 1076 / 1073 / 1067 recorded query writes. DeerFlow made no mutation |
 | Bot data in storage or cookies, or text in the wrong view | 0 |
-| Six rapid rounds, 18 switches | 1.3 / 1.3 / 1.3 s in all, median 33 / 33 / 33 ms |
-| Joins of the held Run while switching: Alder, Birch | 7, 7 / 7, 7 / 6, 7 |
-| **Joins of the held classic Run while switching** | **2 / 3 / 2** |
+| Six rapid rounds, 18 switches | 1.3 / 1.2 / 1.3 s in all, median 33 / 34 / 33 ms |
+| Joins of the held Run while switching: Alder, Birch | 7, 7 / 7, 7 / 7, 7 |
+| **Joins of the held classic Run while switching** | **0 / 1 / 2** |
 | Bot streams still open in Classic | 0; control in the chat of a Bot: 1 |
 | Each of the three replies: shown in its view / stored | once / once |
 | Differences in the classic steps, plugin off and on | none |
-| Requests for one load of a classic chat, plugin off / on | 109 / 125, the same in each of nine loads |
-| Median wait for the classic reply, off | 161 / 202 / 118 ms |
-| on | 123 / 114 / 118 ms |
-| on, after a Bot | 168 / 168 / 210 ms |
+| Requests for one load of a classic chat, plugin off / on | 109 / 126, the same in each of nine loads |
+| Median wait for the classic reply, off | 117 / 112 / 114 ms |
+| on | 117 / 120 / 114 ms |
+| on, after a Bot | 208 / 168 / 132 ms |
 | Classic reply late after 1 visit, off / on / on and after a Bot | 0 of 3 / 0 of 3 / 0 of 3 |
 | after 3 visits | 0 of 15 / 0 of 15 / 0 of 15 |
 | after rapid switching | 3 of 3 / 3 of 3 / 3 of 3 |
@@ -149,7 +149,7 @@ All other full runs with the new page, also the failed ones:
 
 - **The held classic Run is hardly joined while switching.** The switches are so fast that DeerFlow often leaves the chat before it joins. So this run shows that the classic Run survives and that its reply is there afterwards, after a reload. It does not show repeated joining of a classic Run under rapid switching. The drill does not require a join.
 - **The waits come in two groups,** near 110 and near 210 ms, in both variants. The medians move between runs by more than the plugin changes them.
-- **What the plugin adds to a classic page:** 16 requests for each load. Fourteen are the modules of the page: 50.5 KB on the wire the first time, then from the browser cache. DeerFlow imports them on every page, not only on the Bots page. Two are Next.js requests for the address of the Bots page, because the sidebar has a link to it. A classic page sends no request to `/api/extensions/bots/`.
+- **What the plugin adds to a classic page:** 17 requests for each load. Fifteen are the modules of the page: 55.5 KB on the wire the first time, then from the browser cache. DeerFlow imports them on every page, not only on the Bots page. Two are Next.js requests for the address of the Bots page, because the sidebar has a link to it. A classic page sends no request to `/api/extensions/bots/`.
 - **A gap that was closed.** The observer kept each text only once for each view and place. A leftover text that had been seen before, and appeared again, was not recorded. A check of the older drill showed it: one of its 29 faults was missed because the same text had been put there before. Now each change is recorded, also back to an earlier text, and one fault plants the same text twice.
 
 ### Late classic replies
@@ -158,7 +158,7 @@ This comes from DeerFlow and happens **without the plugin** too. After quick swi
 
 - **Cause.** When a chat is left, DeerFlow aborts its reads. The LangGraph SDK 1.6.0 stops only for errors whose text starts with `AbortError` (`dist/utils/async_caller.js:84`), and the browser's text is another one. So it repeats each aborted read up to four times with growing pauses, and each one keeps one of four places in the queue (`dist/client.js:92-93`). DeerFlow creates its clients without a correction for this (`frontend/src/core/api/api-client.ts:512` and `:523`).
 - **Check of the cause.** With `--name-aborts`, the drill gives these errors the expected text inside the browser. DeerFlow's files stay as they are. Then no reply was late, with the plugin off (0 of 7), on (0 of 7) and on after a Bot (0 of 7), and the held classic Run was joined 5 times while switching instead of at most once: [gate1_named_aborts.json](evidence/gate1_named_aborts.json), one run.
-- **A related effect.** Two reads have no abort signal: the history (`frontend/src/core/threads/hooks.ts:2326`) and the search for the side chat of a chat (`frontend/src/core/sidecar/api.ts:82`, from `frontend/src/components/workspace/sidecar/context.tsx:142`). One can leave the queue after the chat was left, also on the Bots page. It goes to the classic API, for its own chat, and carries nothing of a Bot. These are the `exempt_classic_reads`. They happen without `--name-aborts` too: the three runs above had 3 on the Bots page. `late_classic_calls` counts them on all pages, also without the plugin. The run with `--name-aborts` had 6 on the Bots page, 3 on other pages, and 8 without the plugin. That run is older than the present rules. The older drill in BROWSER.md does fail on such reads.
+- **A related effect.** Two reads have no abort signal: the history (`frontend/src/core/threads/hooks.ts:2326`) and the search for the side chat of a chat (`frontend/src/core/sidecar/api.ts:82`, from `frontend/src/components/workspace/sidecar/context.tsx:142`). One can leave the queue after the chat was left, also on the Bots page. It goes to the classic API, for its own chat, and carries nothing of a Bot. These are the `exempt_classic_reads`. They happen without `--name-aborts` too: the three runs above had 1 on the Bots page. `late_classic_calls` counts them on all pages, also without the plugin. The run with `--name-aborts` had 6 on the Bots page, 3 on other pages, and 8 without the plugin. That run is older than the present rules. The older drill in BROWSER.md does fail on such reads.
 - Commit `903680a1e` on a feature branch of DeerFlow changes both. It is not in the tested `0995c4653`.
 
 ### Limits of this drill

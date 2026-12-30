@@ -7,11 +7,13 @@ The [proposal](https://github.com/bytedance/deer-flow/issues/10035) and [RFC #93
 | Page | What it does |
 | --- | --- |
 | Create | A face (color, shape or a picture), an optional name and task, four suggestions. The rest has defaults: the Host's model, no skills, every offered tool except `bash` and `external_write`. It is the first page of an account without a Bot. |
-| List | One card for each Bot with its state. The face shows it too: it sleeps, thinks, and is glad when a reply is done. It does not move if the system asks for reduced motion. |
+| List | One card for each Bot with its state. |
 | Chat | History, sending, the live reply, joining a reply again, three starters in an empty chat, blocked and paused Bots, retry of a stopped queue |
 | Settings | Face, name, instructions, model, skills, tools, MCP tools, deletion. Only a stopped Bot can be saved, and never over a change made elsewhere. |
 | Items | Load, create, move, ask, close. Nothing loads without a click, because loading wakes the Bot. |
 | Files | List, preview and download what a Bot wrote |
+
+A face shows what its Bot does. It sleeps with the Bot and thinks while the Bot works. In a chat it also jumps once when a reply is done. It does not move if the system asks for reduced motion. A picture, or an emoji from an earlier version, stays as it is.
 
 ## Install
 
