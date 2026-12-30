@@ -604,10 +604,12 @@ class Pump(threading.Thread):
 
 
 class Host:
-    def __init__(self, root, backend='process', idle=10, pump=Pump, owner_gateway=None):
+    def __init__(self, root, backend='process', idle=10, pump=Pump, owner_gateway=None, self_enroll=False):
         gateway = owner.Gateway(owner_gateway) if owner_gateway is not None else None
         if gateway and os.environ.get('BOT_DEERFLOW_ROOT'):
             raise ValueError('BOT_DEERFLOW_ROOT is a single-user catalog; owner mode cannot offer it')
+        if self_enroll and not gateway:
+            raise ValueError('--self-enroll needs --owner-gateway')
         # A name, or for a drill a runtime class. It is set before the first tick, which starts the units of a restart.
         self.root, self.backend, self.idle, self.pump = root, BACKENDS.get(backend, backend), idle, pump
         turn_timeout()
@@ -645,7 +647,7 @@ class Host:
                 self.cloud.close()
             raise
         self.sentinel = sentinel.Sentinel(self.store)
-        self.owners = owner.Owners(gateway, self.store) if gateway else None
+        self.owners = owner.Owners(gateway, self.store, root, self_enroll) if gateway else None
         self.snapshots = publisher(self.store, target, publishers) if target else None
         self.sweeper = idle_snapshot.RetiredSweeper(self.store)
         self.pumps = {}
@@ -927,6 +929,18 @@ class Host:
                 return {'error': str(error), 'stale': True}
         return self.subscription(*command[1:]) if command[0] == 'stream' else self.execute(*command)
 
+    def access(self, account, ask):
+        """The answer of `ask` for the desk. A sleeping Bot forgets a refusal that is over, because it asks again only before a wake."""
+        try:
+            state = ask()
+        except owner.Unverified as error:
+            raise (PermissionError if error.denied else Unavailable)(str(error)) from None
+        if state == 'ready':
+            for pump in list(self.pumps.values()):
+                if pump.held and pump.phase == 'stopped' and not pump.revoked.is_set() and self.store.account(pump.bot) == account:
+                    pump.held = None
+        return {'state': state}
+
     def ingress(self, command):
         """Commands that ask the classic Gateway. They use the store only, so they need no server lock.
 
@@ -938,6 +952,10 @@ class Host:
                 return {'registrations': self.store.registration_states(registration_ids)}
             case ['enroll-owner', str() as token_file] if self.owners:
                 return {'account': self.owners.enroll(token_file)}
+            case ['desk', str() as account, ['access']] if self.owners:
+                return self.access(account, lambda: self.owners.access(account))
+            case ['desk', str() as account, ['connect', str() as token]] if self.owners:
+                return self.access(account, lambda: self.owners.connect(account, token))
             case ['im-binding', str() as bot, str() as route]:
                 binding = self.store.binding(bot, route)
                 self.require_owner(bot)
@@ -1279,7 +1297,10 @@ class Handler(socketserver.StreamRequestHandler):
 
     def run(self, command):
         host = self.server.host
-        if isinstance(command, list) and command[:1] and command[0] in ('enroll-owner', 'im-binding', 'im-registrations', 'im-send', 'im-receipt', 'webhook-send', 'worker-receipt'):
+        asks_access = (isinstance(command, list) and len(command) == 3 and command[0] == 'desk' and isinstance(command[2], list)
+                       and command[2][:1] in (['access'], ['connect']))
+        if asks_access or isinstance(command, list) and command[:1] and command[0] in (
+                'enroll-owner', 'im-binding', 'im-registrations', 'im-send', 'im-receipt', 'webhook-send', 'worker-receipt'):
             with self.server.commands:
                 if self.server.closing:
                     raise Unavailable('host stopping')
@@ -1382,11 +1403,12 @@ def main():
     parser.add_argument('--backend', choices=[*BACKENDS, 'kubernetes'], default='process')
     parser.add_argument('--idle', type=float, default=10)
     parser.add_argument('--owner-gateway', help='classic Gateway origin; serve verifies the owner of every Bot there')
+    parser.add_argument('--self-enroll', action='store_true', help='serve lets every account of that Gateway enroll itself on the Bots page')
     parser.add_argument('command', nargs='+')
     args = parser.parse_args()
     path = str(args.root / 'control.sock')
     if args.command == ['serve']:
-        host = Host(args.root, args.backend, args.idle, owner_gateway=args.owner_gateway)
+        host = Host(args.root, args.backend, args.idle, owner_gateway=args.owner_gateway, self_enroll=args.self_enroll)
         try:
             Path(path).unlink(missing_ok=True)
             with Server(path, Handler) as server:

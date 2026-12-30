@@ -162,7 +162,6 @@ const madeBy = (page, act) => Promise.all([page.waitForResponse(response => new 
 async function setUpBot(page, who) {
   const mark = NAMES[who].toLowerCase();
   const began = Date.now();
-  await enroll(page, who);
   await page.locator('input[type=file]').setInputFiles({name: 'face.png', mimeType: 'image/png', buffer: await page.screenshot()});
   await page.locator('.picker img').waitFor();
   await nameField(page).fill(NAMES[who] + ' spare');
@@ -382,6 +381,11 @@ try {
   await signUp(first, 'A');
   check('the workspace has an entry for the page', await settles(entryOf(first).waitFor()));
   await entryOf(first).click();
+  await first.getByText('You have no access to Bots here. Ask the operator.').waitFor();
+  check('an account that the operator did not enroll sees neither the form nor a button to allow itself',
+    !await first.getByRole('button', {name: 'Get started'}).isVisible() && !await first.getByRole('button', {name: 'Allow Bots'}).isVisible());
+  await enroll(first, 'A');
+  await first.reload();
   await first.getByRole('button', {name: 'Get started'}).waitFor();
   step = 'set up A';
   await setUpBot(first, 'A');
@@ -488,6 +492,7 @@ try {
   await toLogin(first);
   const switched = Date.now();
   await signUp(first, 'B');
+  await enroll(first, 'B');
   await entryOf(first).click();
   const refused = await first.waitForResponse(response => new URL(response.url()).pathname === ROUTE + 'bots');
   await first.getByRole('button', {name: 'Get started'}).waitFor();

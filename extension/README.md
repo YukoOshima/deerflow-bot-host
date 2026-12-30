@@ -4,9 +4,38 @@ A page for the DeerFlow workspace to chat with your own Bots. A Bot keeps its me
 
 The [proposal](https://github.com/bytedance/deer-flow/issues/10035) and [RFC #9332](https://github.com/bytedance/deer-flow/issues/9332) describe the idea. This is an early version.
 
+![Create a Bot, tell it something, open a file that it wrote, let it sleep, and ask again](https://raw.githubusercontent.com/deer-flow/deerflow-extension-bots/main/docs/images/demo.gif)
+
+The recording uses a real model. Waiting times are shortened. There is also a [sharper video](https://github.com/deer-flow/deerflow-extension-bots/blob/main/docs/images/demo.mp4).
+
+## How to use it
+
+1. Open **Bots** in the sidebar. Choose a face and a name, then press **Get started**.
+2. Write to the Bot. Tell it what to remember, or ask it to write a file.
+3. Press the path of a file in a reply, or **Files** above the chat, to read or download it.
+4. Leave whenever you like. An idle Bot goes to sleep. Your next message wakes it, and it still knows what you told it.
+
+<table>
+  <tr>
+    <td width="50%"><img src="https://raw.githubusercontent.com/deer-flow/deerflow-extension-bots/main/docs/images/create.png" alt="The form for a new Bot with faces, colors and a name"><br><b>Create.</b> A face and a name are enough.</td>
+    <td width="50%"><img src="https://raw.githubusercontent.com/deer-flow/deerflow-extension-bots/main/docs/images/chat.png" alt="A chat with a formatted reply that names a file"><br><b>Chat.</b> Replies show headings, tables and links to files.</td>
+  </tr>
+  <tr>
+    <td><img src="https://raw.githubusercontent.com/deer-flow/deerflow-extension-bots/main/docs/images/file.png" alt="A file of the Bot open on top of the chat, with a download button"><br><b>Files.</b> Read or download what the Bot wrote.</td>
+    <td><img src="https://raw.githubusercontent.com/deer-flow/deerflow-extension-bots/main/docs/images/list.png" alt="The list of Bots with one sleeping Bot"><br><b>List.</b> Every Bot with its state.</td>
+  </tr>
+  <tr>
+    <td><img src="https://raw.githubusercontent.com/deer-flow/deerflow-extension-bots/main/docs/images/items.png" alt="Two planned Items above the chat"><br><b>Items.</b> Work records of the Bot, and questions for you.</td>
+    <td><img src="https://raw.githubusercontent.com/deer-flow/deerflow-extension-bots/main/docs/images/settings.png" alt="The settings of a Bot with face, name and instructions"><br><b>Settings.</b> Change the face, task, model, skills and tools.</td>
+  </tr>
+</table>
+
+## Pages
+
 | Page | What it does |
 | --- | --- |
-| Create | A face (color, shape or a picture), an optional name and task, four suggestions. The rest has defaults: the Host's model, no skills, every offered tool except `bash` and `external_write`. It is the first page of an account without a Bot. |
+| Allow | Shown first to an account that has no access yet, if the operator lets accounts allow themselves |
+| Create | A face (color, shape or a picture), an optional name and task, four suggestions. The rest has defaults: the Host's model, no skills, every offered tool except `bash` and `external_write`. |
 | List | One card for each Bot with its state. |
 | Chat | History, sending, the live reply, joining a reply again, three starters in an empty chat, blocked and paused Bots, retry of a stopped queue |
 | Settings | Face, name, instructions, model, skills, tools, MCP tools, deletion. Only a stopped Bot can be saved, and never over a change made elsewhere. |
@@ -17,17 +46,99 @@ A face shows what its Bot does. It sleeps with the Bot and thinks while the Bot 
 
 ## Install
 
-**DeerFlow version.** The page needs `requestBackend`, which came after the 2.2.0 release. DeerFlow 2.2.0 has `deerflow-extension-api` 0.2.9, so the package asks for 0.2.10 and that Gateway refuses it. Tested is `main` at `0995c4653` (0.2.16) only.
+The page needs three things: DeerFlow from `main`, this extension, and a running [Bot Host](https://github.com/YukoOshima/deerflow-bot-host), which runs the Bots. The steps below put all of them on one Mac. You need Git, `uv`, Node.js 22 or newer, pnpm, nginx, a running Docker, and the key of a model with an OpenAI-compatible API.
 
-Install the package in the environment of the Gateway, then add this to `config.yaml` and restart the Gateway. The desk must run in [owner mode](https://github.com/YukoOshima/deerflow-bot-host/blob/main/OWNER.md) with `--workspace-origin` equal to the address in the browser.
+- **DeerFlow version.** The page needs `requestBackend`, which came after the 2.2.0 release. DeerFlow 2.2.0 has `deerflow-extension-api` 0.2.9, so the package asks for 0.2.10 and that Gateway refuses it. Tested is `main` at `0995c4653` and `da3192c2b` (both 0.2.16).
+- **Run DeerFlow with `make dev` or `make start`, not in Docker.** The Gateway reaches the Bot Host at `127.0.0.1` only, and a Gateway in a container has its own `127.0.0.1`.
+- **Linux was not tried.** There the Bot Host refuses Docker Bots with a real model. See its [limits](https://github.com/YukoOshima/deerflow-bot-host/blob/main/DEPLOY.md#configure).
+- The package is not on PyPI yet, so step 1 installs it from GitHub.
 
-```yaml
-plugins:
-  - name: bots
-    package: deerflow-extension-bots
-    use: deerflow_extension_bots:install
-    config: {desk_url: 'http://127.0.0.1:8787'}   # no other host is accepted
+### 1. DeerFlow with the extension
+
+```sh
+cd "$HOME"
+git clone https://github.com/bytedance/deer-flow.git
+cd deer-flow
+make config
+make extension-install SOURCE="git+https://github.com/deer-flow/deerflow-extension-bots"
 ```
+
+Answer `y`. In an existing checkout run only the last line. Then open `config.yaml`:
+
+- At the end, in the entry `bots`, replace `config: {}` with `config: {desk_url: 'http://127.0.0.1:8787'}`. No host other than `127.0.0.1` is accepted.
+- Under `models:`, add a model for the normal chats of DeerFlow, if you have none. The Bots do not use it.
+
+Start DeerFlow, and create the first account at <http://localhost:2026>.
+
+```sh
+make dev-daemon      # `make stop` ends it
+```
+
+### 2. The Bot Host
+
+```sh
+cd "$HOME"
+git clone https://github.com/YukoOshima/deerflow-bot-host.git
+cd deerflow-bot-host
+release() { uv run --no-project --python 3.12 python -I deploy/release.py "$@"; }
+release build --output dist
+release install dist/*.tar --prefix "$HOME/bot-host"
+release activate "$(ls "$HOME/bot-host/releases")" --prefix "$HOME/bot-host"
+uv run --no-project --python 3.12 python -I "$HOME/bot-host/current/deploy/release.py" image
+botctl() { "$HOME/bot-host/current/deploy/botctl" --instance "$HOME/bot" "$@"; }
+botctl init
+```
+
+`image` builds the container of the Bots. It says so if the image exists already; that is fine. Now write the settings, with your model and its address. `self_enroll = true` lets every account of this DeerFlow use Bots, and all Bots use your model key. If others can register at your DeerFlow, leave that line out and [add each account yourself](https://github.com/YukoOshima/deerflow-bot-host/blob/main/OWNER.md#deploy) instead of step 3.
+
+```sh
+cat > "$HOME/bot/config.toml" <<'END'
+[edge]
+backend = "docker"
+idle_seconds = 300
+owner_gateway = "http://127.0.0.1:8001"
+self_enroll = true
+
+[desk]
+enabled = true
+port = 8787
+workspace_origin = "http://localhost:2026"
+
+[environment]
+BOT_MODEL = "model-name"
+BOT_MODEL_BASE_URL = "https://provider.example/v1"
+
+[secret_files]
+BOT_MODEL_API_KEY = "secrets/model-key"
+END
+(umask 077 && cat > "$HOME/bot/secrets/model-key")
+```
+
+The last line waits for the key: paste it, press Enter, then Ctrl-D. Start the Bot Host:
+
+```sh
+botctl check
+botctl start         # `botctl stop` ends it
+```
+
+If port 8787 is taken, choose another one here and in `desk_url`.
+
+### 3. Allow your account
+
+Reload <http://localhost:2026>, open **Bots** in the sidebar and press **Allow Bots**. The first reply takes longer, because the Bot has to start.
+
+The button gives the Bot Host a token of your account. The Host needs one because Bots also work while you are away: it asks DeerFlow with this token whether the account is still active. The token is valid for 90 days. After that the Bots pause, and the page shows the button again.
+
+### If something does not work
+
+| What you see | What to do |
+| --- | --- |
+| No **Bots** in the sidebar | `make extension-list` must show `bots enabled`. Look for `extension` in `logs/gateway.log`; a missing `desk_url` is reported there. Restart DeerFlow after every change of `plugins:`. |
+| "Bot Host is not available" | `botctl status` must show `edge` and `desk` as `running`. The port in `desk_url` must be the one under `[desk]`. The output of both is in `~/bot/log`. |
+| "You have no access to Bots here" | The address in the browser must be `workspace_origin`, here `http://localhost:2026`. If it is, `self_enroll` is off and the operator has not added this account. Restart the Bot Host after a change. |
+| `make dev-daemon` says that port 8001 is in use right after `make stop` | Wait half a minute. |
+
+More about the Bot Host: [settings, upgrades and backups](https://github.com/YukoOshima/deerflow-bot-host/blob/main/DEPLOY.md), and [accounts and tokens](https://github.com/YukoOshima/deerflow-bot-host/blob/main/OWNER.md). `DEER_FLOW_INTERNAL_BOT_DESK_URL`, which is described there, is not needed for this extension.
 
 ## How it works
 
@@ -35,8 +146,9 @@ plugins:
 browser page --> Next.js proxy or nginx --> Gateway, /api/extensions/bots/<operation> --> desk.py --> host.py
 ```
 
-- `router.py` forwards a fixed list of operations: `bots`, `history`, `send`, `stream`, `options`, `create`, `update`, `delete`, `retry`, `files`, `file`, `items` and `item`. The page uses all of them. The route builds the request for the desk from nothing: the account from `resolve_principal`, the browser's `Origin`, the two session cookies, the CSRF header, and a JSON body with exactly the known fields and types. A body has at most 8 KiB, or 32 KiB for `create` and `update` because of the picture.
+- `router.py` forwards a fixed list of operations: `access`, `connect`, `bots`, `history`, `send`, `stream`, `options`, `create`, `update`, `delete`, `retry`, `files`, `file`, `items` and `item`. The page uses all of them. The route builds the request for the desk from nothing: the account from `resolve_principal`, the browser's `Origin`, the two session cookies, the CSRF header, and a JSON body with exactly the known fields and types. A body has at most 8 KiB, or 32 KiB for `create` and `update` because of the picture.
 - `create` needs an `id`, a UUID. After an unknown end the page repeats the same request with the same `id`, also after the form was left and opened again, so it never makes a second Bot. A reload of the browser forgets it. See [the desk](https://github.com/YukoOshima/deerflow-bot-host/blob/main/README.md#native-deerflow-workspace).
+- `access` says whether the account may have Bots: `ready`, `needed` or `closed`. The page asks once, if there is no Bot or if one is on hold. `connect` is the button **Allow Bots**. The desk creates the token with the session of the user and hands it to the Host. This route passes on the state only, so the token never reaches the browser. An older desk answers 404, and the page then works as before.
 - The desk decides about access, as before. It asks the Gateway about the session on every request and every 30 seconds of an open stream.
 - `static/` has 15 plain modules without a build step or a framework; `page.mjs` is the entry. All state is inside `mount`, because the browser imports the module once per document and keeps it after a sign-out.
 
@@ -49,14 +161,15 @@ browser page --> Next.js proxy or nginx --> Gateway, /api/extensions/bots/<opera
 | 403 `no_access` | The desk refused | Forgets everything and says so |
 | 409 `conflict`, 400 `invalid` | The desk or the route: unknown Bot, the turn is over, or a message or change that is not accepted | Asks for the history again. After sending, says that the message was not accepted |
 | 422 `limit` | Only for `create`: the account has 20 Bots, and nothing was stored | Keeps the entries and asks the user to delete a Bot first |
+| 501 `unsupported` | For `access` and `connect`: an older desk | Goes on without the button |
 | 404 `missing`, 413 `large`, 501 `unsupported` | Only for `files` and `file`: no such file, a file of more than 5 MB, or a Host that cannot show files. An older desk answers `files` with 404, which is `unsupported` too. | Says so. The chat goes on |
 | 503 `unavailable` | No usable answer of the desk | Keeps the page and says so. It repeats reads and joins by itself, and never a message or a change. For `update`, `delete` and `retry` this code means that nothing was done, and the page offers the same action again |
 | 412 `stale` | The settings or the Bot changed since the page read them | Settings: keeps the draft, blocks saving, and offers to load the current settings. Items: closes them |
-| 504 `no_answer` | Only for `create`, `update`, `delete`, `retry`, `items` and `item`: the desk got the request, and no answer came back. The change may be stored. | Says that the end is unknown. `create` and `item` are repeated with the same body, and only by a click. `update` and `delete` read the list again. `retry` is not offered again before the Host gives a new token |
+| 504 `no_answer` | Only for `connect`, `create`, `update`, `delete`, `retry`, `items` and `item`: the desk got the request, and no answer came back. The change may be stored. | Says that the end is unknown. `create` and `item` are repeated with the same body, and only by a click. `update` and `delete` read the list again. `retry` is not offered again before the Host gives a new token |
 
 **Items.** A refusal of `items` or `item` by the desk also has `outcome`: `unchanged` or `unknown`. It has `error` with the reason from the [Item API](https://github.com/YukoOshima/deerflow-bot-host/blob/main/README.md#item-api-of-the-desk), if the desk gave a known one. If the Bot refused the change, `message` says why: 409, 422, or 404 with the code `refused`. Nothing else from the answer of the desk is passed on.
 
-**Waiting times.** The route waits 6 seconds for the list and the history, 15 for `send`, `stream`, `delete`, `retry` and `files`, 25 for `options`, `create`, `update` and `file`, and 55 for Items, which can wait behind a running turn. The page's own limit for Items is 60 seconds. The Next.js proxy ends a silent request after 30 seconds, so behind it a slow Item request ends with a 500 of the proxy, and its outcome is unknown. If the browser leaves early, the route ends its request to the desk, except for `stream`. This was tested with the fake desk only.
+**Waiting times.** The route waits 6 seconds for the list and the history, 15 for `access`, `send`, `stream`, `delete`, `retry` and `files`, 25 for `options`, `connect`, `create`, `update` and `file`, and 55 for Items, which can wait behind a running turn. The page's own limit for Items is 60 seconds. The Next.js proxy ends a silent request after 30 seconds, so behind it a slow Item request ends with a 500 of the proxy, and its outcome is unknown. If the browser leaves early, the route ends its request to the desk, except for `stream`. This was tested with the fake desk only.
 
 ## Limits
 

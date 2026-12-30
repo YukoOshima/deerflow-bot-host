@@ -1,8 +1,8 @@
 /** The Bots page: session and navigation. All state lives inside one mount: the module is imported once per document and outlives a sign-out. */
-import {botsOf, client, Refused} from './api.mjs';
+import {accessOf, botsOf, client, Refused} from './api.mjs';
 import {openChat} from './chat.mjs';
 import {openCreate} from './create.mjs';
-import {focused, node, show} from './dom.mjs';
+import {button, focused, node, show} from './dom.mjs';
 import {watchPointer} from './face.mjs';
 import {keyOf, openList} from './list.mjs';
 import {openRemoval, openSettings} from './settings.mjs';
@@ -10,11 +10,14 @@ import {STYLE} from './style.mjs';
 import {textFor} from './text.mjs';
 
 const LIST_EVERY = 3000;
+const ACCESS_AGAIN = 15000;
 
 /** Everything that belongs to the signed-in account. `forget` throws it away as a whole. */
 const newSession = () => ({
   ended: new AbortController(),
   bots: null,
+  access: null, // see `accessOf`, or `unsupported`; null while nobody knows
+  accessAfter: 0, // when to ask again after no answer
   creation: null, // the form for a new Bot, also after the page was left
   typed: new Map(), // the text field of each chat
   unsent: new Map(), // for each Bot, the ID of each message whose sending has no known end; the same ID is never stored twice
@@ -29,7 +32,10 @@ export function mount(root, context) {
   const notice = node('p', {role: 'alert', className: 'problem notice', hidden: true});
   const status = node('p', {className: 'note', role: 'status'}, text.loading);
   const view = node('div', {className: 'view'});
-  root.append(node('style', {textContent: STYLE}), notice, status, view);
+  const allow = button(text.allow, {className: 'primary', onclick: () => void connect()});
+  const refused = node('p', {role: 'alert', className: 'problem', hidden: true});
+  const gate = node('section', {className: 'gate', ariaLabel: text.allow, hidden: true}, node('p', {}, text.allowWhy), allow, refused);
+  root.append(node('style', {textContent: STYLE}), notice, status, gate, view);
   let session = newSession();
   let current = null;
   let first = true;
@@ -58,6 +64,8 @@ export function mount(root, context) {
     for (const source of Object.keys(notices)) say('', source);
     view.replaceChildren();
     show(status, '');
+    show(refused, '');
+    drawAccess();
     /^/.test(''); // the browser keeps the text of the last match, here a reply, for `RegExp.input`
   };
   /** Whether this error means that the page lost its account. If so, nothing of the account is left. */
@@ -101,6 +109,53 @@ export function mount(root, context) {
     },
   };
 
+  /** An account without access and without Bots sees only why. One with Bots keeps them, with the button above. */
+  function drawAccess() {
+    const {access, bots} = session;
+    const outside = !bots?.length && ['needed', 'closed'].includes(access);
+    gate.hidden = access !== 'needed';
+    view.hidden = outside;
+    if (outside) show(status, '');
+    say(outside && access === 'closed' ? 'no_access' : '', 'list');
+    return outside;
+  }
+  /** Ask about the access once, when there is no Bot or when one is on hold. */
+  async function readAccess(owner) {
+    if (owner.bots.length && !owner.bots.some(bot => bot.held)) owner.access = null;
+    else if (!owner.access && Date.now() >= owner.accessAfter) {
+      try {
+        owner.access = await ask('access', {}, AbortSignal.any([context.signal, owner.ended.signal]), accessOf);
+      } catch (error) {
+        if (!(error instanceof Refused) || ['changed', 'no_access'].includes(error.kind)) throw error;
+        if (error.kind === 'unsupported') owner.access = 'unsupported';
+        else owner.accessAfter = Date.now() + ACCESS_AGAIN;
+      }
+    }
+  }
+  async function connect() {
+    const owner = session;
+    allow.disabled = true;
+    show(refused, '');
+    try {
+      owner.access = await ask('connect', {}, AbortSignal.any([context.signal, owner.ended.signal]), accessOf);
+      if (!drawAccess()) {
+        if (owner.bots.length) current?.focus?.()?.focus();
+        else home(true);
+      }
+      void refresh();
+    } catch (error) {
+      if (owner !== session || context.signal.aborted) return;
+      if (!lost(error)) show(refused, text.allowFailed);
+    } finally {
+      allow.disabled = false;
+    }
+  }
+  function draw(bots) {
+    if (drawAccess()) return;
+    if (!current || (current.build === openList && !bots.length)) home(false);
+    else current.update(bots);
+  }
+
   /** Ask for the list now. An answer to an earlier question is dropped: it does not know what the user did since then. */
   async function refresh() {
     clearTimeout(listTimer);
@@ -113,9 +168,17 @@ export function mount(root, context) {
         found = session.bots = bots;
         // The authorization of a held Bot ended. A change from before that is not offered again.
         for (const bot of bots) if (bot.held && session.changes.has(keyOf(bot))) session.changes.get(keyOf(bot)).ended = true;
-        say('', 'list');
-        if (!current || (current.build === openList && !bots.length)) home(false);
-        else current.update(bots);
+        // Without a Bot the access decides between the form and the button. A page that just lost its last Bot waits for that.
+        if (bots.length || current?.build === openCreate) draw(bots);
+        else if (current) {
+          const lostBot = current.build !== openList;
+          close();
+          view.replaceChildren();
+          show(status, text.loading);
+          if (lostBot) say('gone', 'page');
+        }
+        await readAccess(owner);
+        if (mine === asked && owner === session) draw(bots);
       }
     } catch (error) {
       if (context.signal.aborted) return null;

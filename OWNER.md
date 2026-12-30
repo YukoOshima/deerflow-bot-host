@@ -35,7 +35,7 @@ On a refusal while awake the host ends the unit's write key, the stream and the 
 3. Set `DEER_FLOW_INTERNAL_BOT_DESK_URL=http://127.0.0.1:8787` for the DeerFlow frontend, **both for `next build` and at run time**. Next.js fixes its rewrites at build time. The frontend then proxies `/bot-desk/*` to the desk on the workspace origin, so the session cookie reaches it. The stock nginx sends that path to the frontend and needs no change. Leave `NEXT_PUBLIC_BOT_DESK_PORT` unset.
 
    The desk accepts only `Host: 127.0.0.1:<port>`. Next.js sets it. Another proxy must set it, keep `Origin`, `Cookie` and `X-CSRF-Token`, and not buffer responses.
-4. Enroll each owner. While signed in, the owner creates a PAT on the classic Gateway. `subagents:read` is a narrow scope, and `/me` needs none in particular:
+4. Enroll each owner, or let the owners do it [on the Bots page](#let-owners-enroll-themselves). To enroll one yourself: while signed in, the owner creates a PAT on the classic Gateway. `subagents:read` is a narrow scope, and `/me` needs none in particular:
 
    ```http
    POST /api/v1/auth/pats
@@ -58,11 +58,23 @@ On a refusal while awake the host ends the unit's write key, the stream and the 
    mv /srv/bot-tokens/alice.new /srv/bot-tokens/alice
    ```
 
-The owner can now create Bots at `/workspace/bots`. An operator can also run `register-for ACCOUNT BOT ROUTE`. In `status`, `held` states why a Bot is not verified. "the Gateway does not require authentication" means that the anonymous request got a `200` with a JSON body. "the Gateway check failed: …" means that the Gateway gave no usable verdict. It ends with the HTTP status, the error type such as `ConnectError`, or `deadline`, and never contains a credential.
+The owner can now create Bots at `/workspace/bots`, or on the Bots page of the extension after a reload. An operator can also run `register-for ACCOUNT BOT ROUTE`. In `status`, `held` states why a Bot is not verified. "the Gateway does not require authentication" means that the anonymous request got a `200` with a JSON body. "the Gateway check failed: …" means that the Gateway gave no usable verdict. It ends with the HTTP status, the error type such as `ConnectError`, or `deadline`, and never contains a credential.
 
 The desk reads its Bot list with one query that selects the account in SQL, so the host never loads a Bot of another owner for it. That list has no `registration_id`, and no `fenced`, `snapshot` or cloud boot details. Only the operator's `status` shows those. A Bot that is being deleted stays in both lists without its profile.
 
-To end an authorization, disable the account, or revoke the PAT with `DELETE /api/v1/auth/pats/{id}`. Removing the token file has the same effect.
+### Let owners enroll themselves
+
+`host.py --self-enroll … serve`, or `self_enroll = true` under `[edge]` for `botctl`, adds a button to the [Bots page](https://github.com/deer-flow/deerflow-extension-bots). It is off by default, because it opens the Host to every account of the Gateway, and all of them use the host model and its key. DeerFlow lets anybody register unless the operator turned that off.
+
+- **What the button does.** The desk creates a PAT with the session of the user: name `Bots page (Bot Host)`, scope `subagents:read`, 90 days. The host asks the Gateway whose token it is, and enrolls the account only if it is the one of the session. The token is in no answer to the browser.
+- **Where the token is.** In `<root>/owners/`, one private file per account. `control.db` stores its name only. `botctl backup` leaves the files out, so after a restore the owners press the button again.
+- **Renewal.** The page shows the button again when the Gateway refuses the token with 401 or 403, or when its file is gone. A Gateway that does not answer, or gives an unusable answer, is no reason for a new token.
+- **Failures.** If the host does not take the token, the desk tries to revoke it. When the Gateway stores a token and its answer is lost, nobody knows the ID of that token, so it stays valid until it ends. The desk writes a line to its log when a revocation was not confirmed. `GET /api/v1/auth/pats` lists the tokens of an account, and `DELETE /api/v1/auth/pats/{id}` revokes one.
+- **Turning it off** stops new enrollments only. Accounts that enrolled stay until their token ends or is revoked.
+
+The desk has two routes for this, with the same checks as the others and the body `{}`: `POST /<account>/access` and `POST /<account>/connect`. Both answer `{"state": "ready" | "needed" | "closed"}`; `closed` means that only the operator can enroll. 503 means that nobody could tell, and 504 that the end of a `connect` is unknown.
+
+To end an authorization, disable the account, or revoke the PAT with `DELETE /api/v1/auth/pats/{id}`. Removing the token file has the same effect. With self-enrollment on, only disabling the account keeps the owner out.
 
 ## Interface for a trusted local IM adapter
 
