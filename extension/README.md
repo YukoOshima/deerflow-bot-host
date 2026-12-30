@@ -46,96 +46,73 @@ A face shows what its Bot does. It sleeps with the Bot and thinks while the Bot 
 
 ## Install
 
-The page needs three things: DeerFlow from `main`, this extension, and a running [Bot Host](https://github.com/YukoOshima/deerflow-bot-host), which runs the Bots. The steps below put all of them on one Mac. You need Git, `uv`, Node.js 22 or newer, pnpm, nginx, a running Docker, and the key of a model with an OpenAI-compatible API.
+The page needs three things: DeerFlow from `main`, this extension, and a running [Bot Host](https://github.com/YukoOshima/deerflow-bot-host), which runs the Bots. One command sets up the last two on a Mac.
 
-- **DeerFlow version.** The page needs `requestBackend`, which came after the 2.2.0 release. DeerFlow 2.2.0 has `deerflow-extension-api` 0.2.9, so the package asks for 0.2.10 and that Gateway refuses it. Tested is `main` at `0995c4653` and `da3192c2b` (both 0.2.16).
+You need Git, `uv`, Node.js 22 or newer, pnpm, nginx, a running Docker, and the key of a model with an OpenAI-compatible API.
+
+- **DeerFlow version.** The page needs `requestBackend`, which came after the 2.2.0 release. DeerFlow 2.2.0 has `deerflow-extension-api` 0.2.9, so the package asks for 0.2.10 and that Gateway refuses it. Tested is `main` at `0995c4653`, `da3192c2b` and `9e30379a5` (all 0.2.16).
 - **Run DeerFlow with `make dev` or `make start`, not in Docker.** The Gateway reaches the Bot Host at `127.0.0.1` only, and a Gateway in a container has its own `127.0.0.1`.
 - **Linux was not tried.** There the Bot Host refuses Docker Bots with a real model. See its [limits](https://github.com/YukoOshima/deerflow-bot-host/blob/main/DEPLOY.md#configure).
-- The package is not on PyPI yet, so step 1 installs it from GitHub.
+- The package is not on PyPI yet, so it is installed from GitHub.
 
-### 1. DeerFlow with the extension
+### 1. DeerFlow
+
+Skip this if you have a checkout of `main` with a `config.yaml`.
 
 ```sh
 cd "$HOME"
 git clone https://github.com/bytedance/deer-flow.git
 cd deer-flow
 make config
-make extension-install SOURCE="git+https://github.com/deer-flow/deerflow-extension-bots"
 ```
 
-Answer `y`. In an existing checkout run only the last line. Then open `config.yaml`:
+The normal chats of DeerFlow need a model under `models:` in `config.yaml`. The Bots do not use it.
 
-- At the end, in the entry `bots`, replace `config: {}` with `config: {desk_url: 'http://127.0.0.1:8787'}`. No host other than `127.0.0.1` is accepted.
-- Under `models:`, add a model for the normal chats of DeerFlow, if you have none. The Bots do not use it.
-
-Start DeerFlow, and create the first account at <http://localhost:2026>.
-
-```sh
-make dev-daemon      # `make stop` ends it
-```
-
-### 2. The Bot Host
+### 2. The Bot Host and this extension
 
 ```sh
 cd "$HOME"
 git clone https://github.com/YukoOshima/deerflow-bot-host.git
-cd deerflow-bot-host
-release() { uv run --no-project --python 3.12 python -I deploy/release.py "$@"; }
-release build --output dist
-release install dist/*.tar --prefix "$HOME/bot-host"
-release activate "$(ls "$HOME/bot-host/releases")" --prefix "$HOME/bot-host"
-uv run --no-project --python 3.12 python -I "$HOME/bot-host/current/deploy/release.py" image
-botctl() { "$HOME/bot-host/current/deploy/botctl" --instance "$HOME/bot" "$@"; }
-botctl init
+deerflow-bot-host/deploy/quickstart "$HOME/deer-flow"
 ```
 
-`image` builds the container of the Bots. It says so if the image exists already; that is fine. Now write the settings, with your model and its address. `self_enroll = true` lets every account of this DeerFlow use Bots, and all Bots use your model key. If others can register at your DeerFlow, leave that line out and [add each account yourself](https://github.com/YukoOshima/deerflow-bot-host/blob/main/OWNER.md#deploy) instead of step 3.
+It asks for the address, the name and the key of the model for the Bots, tries them, and asks whether every account of this DeerFlow may use Bots. All Bots use your key, so answer no if others can register there. Before it changes anything it shows what it will change. If port 8787 is taken, add `--port 8790`.
+
+Run the same command again after an error, or after `git pull` in `deerflow-bot-host` to upgrade. It keeps your settings and Bots.
+
+### 3. Start DeerFlow and allow your account
 
 ```sh
-cat > "$HOME/bot/config.toml" <<'END'
-[edge]
-backend = "docker"
-idle_seconds = 300
-owner_gateway = "http://127.0.0.1:8001"
-self_enroll = true
-
-[desk]
-enabled = true
-port = 8787
-workspace_origin = "http://localhost:2026"
-
-[environment]
-BOT_MODEL = "model-name"
-BOT_MODEL_BASE_URL = "https://provider.example/v1"
-
-[secret_files]
-BOT_MODEL_API_KEY = "secrets/model-key"
-END
-(umask 077 && cat > "$HOME/bot/secrets/model-key")
+cd "$HOME/deer-flow"
+make stop
+make dev-daemon      # `make stop` ends it
 ```
 
-The last line waits for the key: paste it, press Enter, then Ctrl-D. Start the Bot Host:
+Open <http://localhost:2026>, create the first account or sign in, open **Bots** in the sidebar and press **Allow Bots**. The first reply takes longer, because the Bot has to start. If you answered no in step 2, there is no button. Create a token for each account and store it in a private file as in [step 4 of this guide](https://github.com/YukoOshima/deerflow-bot-host/blob/main/OWNER.md#deploy); the other steps are done. Then add the account and reload the page:
 
 ```sh
-botctl check
-botctl start         # `botctl stop` ends it
+~/bot-host/current/deploy/botctl --instance ~/bot call host enroll-owner /absolute/path/of/the/token-file
 ```
-
-If port 8787 is taken, choose another one here and in `desk_url`.
-
-### 3. Allow your account
-
-Reload <http://localhost:2026>, open **Bots** in the sidebar and press **Allow Bots**. The first reply takes longer, because the Bot has to start.
 
 The button gives the Bot Host a token of your account. The Host needs one because Bots also work while you are away: it asks DeerFlow with this token whether the account is still active. The token is valid for 90 days. After that the Bots pause, and the page shows the button again.
+
+### By hand
+
+[Install the Bot Host](https://github.com/YukoOshima/deerflow-bot-host/blob/main/DEPLOY.md) with a desk, an `owner_gateway` and a `workspace_origin`. Then install the page in the DeerFlow checkout, and answer `y`:
+
+```sh
+make extension-install SOURCE="git+https://github.com/deer-flow/deerflow-extension-bots"
+```
+
+In the entry `bots` at the end of `config.yaml`, replace `config: {}` with `config: {desk_url: 'http://127.0.0.1:8787'}`, and restart DeerFlow. No host other than `127.0.0.1` is accepted.
 
 ### If something does not work
 
 | What you see | What to do |
 | --- | --- |
 | No **Bots** in the sidebar | `make extension-list` must show `bots enabled`. Look for `extension` in `logs/gateway.log`; a missing `desk_url` is reported there. Restart DeerFlow after every change of `plugins:`. |
-| "Bot Host is not available" | `botctl status` must show `edge` and `desk` as `running`. The port in `desk_url` must be the one under `[desk]`. The output of both is in `~/bot/log`. |
-| "You have no access to Bots here" | The address in the browser must be `workspace_origin`, here `http://localhost:2026`. If it is, `self_enroll` is off and the operator has not added this account. Restart the Bot Host after a change. |
+| "Bot Host is not available" | `~/bot-host/current/deploy/botctl --instance ~/bot status` must show `edge` and `desk` as `running`; `start` in its place starts them, also after a restart of the Mac. The port in `desk_url` must be the one under `[desk]`. The output of both is in `~/bot/log`. |
+| "You have no access to Bots here" | The address in the browser must be `workspace_origin`, here `http://localhost:2026`. If it is, `self_enroll` is off and the operator has not added this account. Restart the Bot Host after a change of its `config.toml`. |
 | `make dev-daemon` says that port 8001 is in use right after `make stop` | Wait half a minute. |
 
 More about the Bot Host: [settings, upgrades and backups](https://github.com/YukoOshima/deerflow-bot-host/blob/main/DEPLOY.md), and [accounts and tokens](https://github.com/YukoOshima/deerflow-bot-host/blob/main/OWNER.md). `DEER_FLOW_INTERNAL_BOT_DESK_URL`, which is described there, is not needed for this extension.
@@ -148,7 +125,7 @@ browser page --> Next.js proxy or nginx --> Gateway, /api/extensions/bots/<opera
 
 - `router.py` forwards a fixed list of operations: `access`, `connect`, `bots`, `history`, `send`, `stream`, `options`, `create`, `update`, `delete`, `retry`, `files`, `file`, `items` and `item`. The page uses all of them. The route builds the request for the desk from nothing: the account from `resolve_principal`, the browser's `Origin`, the two session cookies, the CSRF header, and a JSON body with exactly the known fields and types. A body has at most 8 KiB, or 32 KiB for `create` and `update` because of the picture.
 - `create` needs an `id`, a UUID. After an unknown end the page repeats the same request with the same `id`, also after the form was left and opened again, so it never makes a second Bot. A reload of the browser forgets it. See [the desk](https://github.com/YukoOshima/deerflow-bot-host/blob/main/README.md#native-deerflow-workspace).
-- `access` says whether the account may have Bots: `ready`, `needed` or `closed`. The page asks once, if there is no Bot or if one is on hold. `connect` is the button **Allow Bots**. The desk creates the token with the session of the user and hands it to the Host. This route passes on the state only, so the token never reaches the browser. An older desk answers 404, and the page then works as before.
+- `access` says whether the account may have Bots: `ready`, `needed` or `closed`. The page asks if there is no Bot or if one is on hold, and again every 15 seconds while a Bot stays on hold in spite of `ready`. `connect` is the button **Allow Bots**. The desk creates the token with the session of the user and hands it to the Host. This route passes on the state only, so the token never reaches the browser. An older desk answers 404, and the page then works as before.
 - The desk decides about access, as before. It asks the Gateway about the session on every request and every 30 seconds of an open stream.
 - `static/` has 15 plain modules without a build step or a framework; `page.mjs` is the entry. All state is inside `mount`, because the browser imports the module once per document and keeps it after a sign-out.
 
@@ -187,6 +164,7 @@ Confirmed in DeerFlow `0995c4653`:
 
 Limits of the page itself:
 
+- **A click on Allow Bots can leave a spare token.** If DeerFlow creates the token but its answer is lost, or if the revocation of an unused token fails, that token can stay valid for up to 90 days. The page cannot show or revoke it. [Accounts and tokens](https://github.com/YukoOshima/deerflow-bot-host/blob/main/OWNER.md) says how to find it.
 - **Language change.** The host mounts the surface again when the language changes (`frontend/src/components/workspace/plugin-surfaces.tsx`, the effect of `Surface`). The open Bot and every draft are lost.
 - **Drafts.** Unsent messages, the form for a new Bot, unsaved settings and an Item change without a sure result stay while the page is open. Unsaved settings keep the version that they were opened with, so they cannot replace newer ones. A reload, or a change of the account, forgets all of them.
 - **Markdown.** `static/markdown.mjs` covers what models usually write: headings, lists, quotes, tables, code, emphasis and links. It is not all of CommonMark, and it has no formulas and no colors in code. HTML stays text. A picture from another server is shown as a link, so that reading a reply tells no server about it.

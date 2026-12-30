@@ -49,9 +49,9 @@ CREDENTIALS = ('access_token', 'csrf_token')
 # The desk's 401 becomes 403: the page's fetch leaves for /login on every 401, and the Gateway has just accepted this session.
 REFUSALS = {400: (400, 'invalid'), 401: (403, 'session'), 403: (403, 'no_access'), 409: (409, 'conflict'), 412: (412, 'stale'),
             413: (400, 'invalid')}
-# A desk from before one of these operations answers 404.
+# A desk from before one of these operations answers 404, and one that cannot do it 501.
 OWN_REFUSALS = {'files': {404: 'unsupported', 501: 'unsupported'}, 'file': {404: 'missing', 413: 'large', 501: 'unsupported'},
-                'access': {404: 'unsupported'}, 'connect': {404: 'unsupported'}}
+                'access': {404: 'unsupported', 501: 'unsupported'}, 'connect': {404: 'unsupported', 501: 'unsupported'}}
 ACCESS = ('access', 'connect')
 STATES = ('ready', 'needed', 'closed')
 ITEMS = ('items', 'item')
