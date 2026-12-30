@@ -22,7 +22,7 @@ sys.path.insert(0, str(HERE))
 import drill
 from drill import native, owned
 
-DRILL = ('extension/gate1.py', 'extension/gate1.mjs', 'extension/gate1_audit.mjs', 'extension/gate1_observe.mjs', 'extension/drill.py', 'extension/browser.mjs',
+DRILL = ('extension_drill/gate1.py', 'extension_drill/gate1.mjs', 'extension_drill/gate1_audit.mjs', 'extension_drill/gate1_observe.mjs', 'extension_drill/drill.py', 'extension_drill/browser.mjs',
          'native_browser.py', 'native_browser_audit.mjs', 'native_browser_observe.mjs', 'owner_browser.py')
 ROUNDS = 6
 VISITS = [1, 3, 3, 3, 3, 3, 'rapid']
@@ -320,7 +320,7 @@ def main():
     evidence = {'passed': current and not later and all(item['passed'] for item in runs), 'diagnosis_with_named_aborts': options.name_aborts,
                 'late_classic_replies': late, 'classic_replies_are_later_with_the_plugin': later, 'lateness_not_decided': not_decided(late), 'passed_runs': [item['passed'] for item in runs], 'tested': built['tested'], 'build_id': built['build_id'],
                 'changed_since_build': owned.drift(built, source), 'deerflow_checkout_is_unmodified': current,
-                'package': {str(path.relative_to(HERE)): owned.digest(path.read_bytes()) for path in sorted(drill.PACKAGE.rglob('*')) if path.is_file() and '__pycache__' not in path.parts},
+                'package': {str(path.relative_to(drill.PACKAGE.parent)): owned.digest(path.read_bytes()) for path in sorted(drill.PACKAGE.rglob('*')) if path.is_file() and '__pycache__' not in path.parts},
                 'drill': {name: owned.digest((drill.ROOT / name).read_bytes()) for name in DRILL}, 'platform': f'{platform.system()} {platform.machine()}', 'runs': runs}
     (HERE / 'evidence' / ('gate1_named_aborts.json' if options.name_aborts else 'gate1.json')).write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + '\n')
     print('passed:', evidence['passed'], evidence['passed_runs'], json.dumps(late), later)

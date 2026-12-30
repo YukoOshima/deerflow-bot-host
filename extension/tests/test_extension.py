@@ -410,4 +410,6 @@ def test_the_manifest_names_every_browser_file():
 
 
 def test_browser_modules():
-    subprocess.run(['node', '--test', *map(str, sorted(HERE.glob('*.test.mjs')))], check=True, timeout=120)
+    suites = sorted(HERE.glob('*.test.mjs'))
+    assert suites, 'No browser tests found'
+    subprocess.run(['node', '--test', *suites], check=True, timeout=120)
