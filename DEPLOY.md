@@ -97,6 +97,7 @@ Keep the instance outside the release prefix and on a short path, because a Unix
 backend = "docker"
 idle_seconds = 300
 owner_gateway = ""
+self_enroll = false
 
 [desk]
 enabled = false
@@ -134,7 +135,7 @@ AWS_DEFAULT_REGION = "us-east-1"
 
 `BOT_SNAPSHOT_ENDPOINT` and `BOT_SNAPSHOT_PUBLISHERS` are optional. `botctl call host status` shows the `snapshot` of each Bot; `botctl status` does not.
 
-`owner_gateway` turns on owner mode in the edge, the desk and `call recover` together, because they refuse to work in different modes. It is off by default. The desk then also needs a `workspace_origin`. Owner mode needs a new instance and an enrolled owner; [OWNER.md](OWNER.md) describes the classic Gateway, the frontend setting and the token. Its `host.py --root …` commands become:
+`owner_gateway` turns on owner mode in the edge, the desk and `call recover` together, because they refuse to work in different modes. It is off by default. The desk then also needs a `workspace_origin`. Owner mode needs a new instance and an enrolled owner; [OWNER.md](OWNER.md) describes the classic Gateway, the frontend setting and the token. `self_enroll = true` lets [the owners enroll themselves](OWNER.md#let-owners-enroll-themselves). Its `host.py --root …` commands become:
 
 ```sh
 botctl call host enroll-owner /private/bot-tokens/alice
@@ -205,7 +206,7 @@ botctl start
 - The backup holds `control.db` and all volumes of one moment. Restore them together only: the generation guard refuses a mix.
 - A restore forgets everything after the backup. A message or an external write from that time can happen again when its sender repeats it. Check the targets first.
 - Never run the original and the restored copy at the same time.
-- The archive contains conversations and the local Gateway logins in plain text, but not `secrets/`. Deleting a Bot does not remove it from backups.
+- The archive contains conversations and the local Gateway logins in plain text, but not `secrets/` or the tokens of owners who [enrolled themselves](OWNER.md#let-owners-enroll-themselves). Deleting a Bot does not remove it from backups.
 - With [snapshots at idle](SNAPSHOTS.md#gaps), a restore repeats epochs that are already published. Read the gaps there first. Never use [unit recovery](SNAPSHOTS.md#put-a-missing-unit-back) on a restored state.
 - On Kubernetes `backup` refuses, because the volumes are in the cluster. `botctl call recover snapshot` stores [one volume](SNAPSHOTS.md#snapshot-a-stopped-kubernetes-unit) in the bucket, without `control.db`, and is no replacement for a backup. `botctl call recover verify-restore` [checks that snapshot](SNAPSHOTS.md#check-a-snapshot-against-a-lost-kubernetes-volume) after the volume was lost, and restores nothing. `botctl call recover restore` [installs it in a new volume](SNAPSHOTS.md#restore-a-lost-kubernetes-volume). After an upgrade from a release without this command, build the cloud image again first.
 

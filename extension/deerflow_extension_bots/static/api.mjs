@@ -98,6 +98,9 @@ export const optionsOf = answer => need(isObject(answer) && (answer.model === nu
   model: answer.model, tools: names(answer.tools), unavailable: names(answer.unavailable ?? []),
   models: entriesOf(answer.models), marketplace: entriesOf(answer.marketplace), mcp: entriesOf(answer.mcp)});
 
+/** Whether this account may have Bots: `needed` if its user can allow it here, `closed` if only the operator can. */
+export const accessOf = answer => need(isObject(answer) && ['ready', 'needed', 'closed'].includes(answer.state), answer.state);
+
 export const registeredOf = answer => need(isObject(answer) && isName(answer.bot) && isName(answer.route), {bot: answer.bot, route: answer.route});
 
 export const acceptedOf = bot => answer => need(isObject(answer) && answer.bot === bot && Number.isInteger(answer.seq) && answer.seq > 0, answer);

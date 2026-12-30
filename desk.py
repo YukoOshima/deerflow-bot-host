@@ -4,6 +4,7 @@ import json
 import re
 import secrets
 import socket
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -72,6 +73,7 @@ def workspace_origin(value):
 
 class Server(ThreadingHTTPServer):
     request_queue_size = 128
+    connecting = threading.Lock()
 
 
 class Desk(BaseHTTPRequestHandler):
@@ -124,6 +126,32 @@ class Desk(BaseHTTPRequestHandler):
             return False
         self.account = account
         return True
+
+    def connect(self):
+        """Let the host keep a token of the signed-in user. A token that the host did not take is revoked again."""
+        host = lambda *command: request_host(self.server.control, self.ask(list(command)))
+        browser = self.cookie, self.headers['X-CSRF-Token']
+        with self.server.connecting:
+            found = host('access')
+            if found.get('state') != 'needed':
+                return found
+            try:
+                token_id, token = self.server.gateway.create_token(*browser)
+            except owner.Unverified as error:
+                return {'error': str(error), **({'denied': True} if error.denied else {'unavailable': True})}
+            answer = {'error': 'no answer', 'unknown': True}
+            try:
+                answer = host('connect', token)
+            except (OSError, ValueError):
+                try:
+                    if host('access') == {'state': 'ready'}:
+                        answer = {'state': 'ready'}
+                except (OSError, ValueError):
+                    pass
+            finally:
+                if answer.get('state') != 'ready' and not self.server.gateway.revoke_token(*browser, token_id):
+                    print(f'connect: token {token_id} may still be valid; its user can revoke it', flush=True)
+            return answer
 
     def session_refusal(self):
         try:
@@ -293,10 +321,10 @@ class Desk(BaseHTTPRequestHandler):
             match self.path:
                 case '/bots':
                     command = ['status']
-                case '/options':
-                    if data:
-                        return self.send_error(400)
-                    command = ['options']
+                case '/options' | '/access' | '/connect':
+                    if data or self.path != '/options' and not self.account:
+                        return self.send_error(400 if data else 404)
+                    command = [self.path[1:]]
                 case '/create':
                     if 'id' in data:
                         if data.keys() - {'id', 'display_name', 'instructions', 'policy'} or not CLIENT_ID.fullmatch(data['id']):
@@ -339,7 +367,7 @@ class Desk(BaseHTTPRequestHandler):
         except OSError:
             return self.send_error(503)
         try:
-            result = request_host(self.server.control, self.ask(command))
+            result = self.connect() if command == ['connect'] else request_host(self.server.control, self.ask(command))
         except (FileNotFoundError, ConnectionRefusedError):
             return self.send_error(503)
         except (OSError, ValueError):  # the host ended before its answer, and the command may have run

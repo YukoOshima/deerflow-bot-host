@@ -17,7 +17,7 @@ export const UNKNOWN = [['a desk that hangs', 504, {code: 'no_answer'}], ['the l
 export const answer = (body, status = 200) => new Response(JSON.stringify(body), {status});
 export const settle = async () => { for (let turn = 0; turn < 8; turn += 1) await setImmediate(); };
 
-export function start() {
+export function start({access = 'ready'} = {}) {
   mock.timers.enable({apis: ['setTimeout', 'Date']});
   const {page, root} = newPage();
   const abort = new AbortController();
@@ -26,8 +26,9 @@ export function start() {
   const context = {locale: 'en-US', signal: abort.signal, requestBackend: (path, {body, signal}) => new Promise((resolve, reject) => {
     signal.addEventListener('abort', () => reject(signal.reason), {once: true});
     const request = {operation: path.split('/').pop(), body: JSON.parse(body), signal, resolve, reject};
-    waiting.push(request);
     sent.push(request);
+    if (request.operation === 'access' && access) resolve(answer({state: access}));
+    else waiting.push(request);
   })};
   const controller = surface.surfaces[0].mount(root, context);
   const visible = element => element.checkVisibility();
