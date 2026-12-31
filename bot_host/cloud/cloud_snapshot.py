@@ -1,88 +1,37 @@
-"""Snapshot the volume of a stopped cloud unit through a maintenance Pod, for `cloud_recovery.py snapshot` and idle stops. See SNAPSHOTS.md.
-
-The Pod is a recorded boot with the name of the Gateway Pod. So every fence against a second writer covers it too, also
-after this process was killed. It gets no storage credential: this host fetches the archive and uploads it.
-"""
+"""Snapshot the volume of a stopped cloud unit through a maintenance Pod, for `cloud_recovery.py snapshot` and idle stops. See SNAPSHOTS.md."""
 import hashlib
-import json
 import os
-import secrets
-import socket
-import subprocess
-import sys
 import time
-from contextlib import closing, contextmanager
 from functools import partial
 
 import httpx
 
-from bot_host.cloud import cloud
-from bot_host.cloud.cloud_journal import WriterFence
+from bot_host.cloud import cloud_maintenance
+from bot_host.cloud.cloud_api import Unconfirmed
+from bot_host.cloud.cloud_maintenance import Connection, Interrupted, maintenance_pod
 from bot_host.snapshots.idle_snapshot import ARCHIVE, IdleSnapshots
 from bot_host.snapshots.object_store import CHUNK, MAX_ARCHIVE
-from bot_host.snapshots.unit_maintenance import PORT
 from bot_host.snapshots.unit_snapshot import SnapshotRefused, check_archive
-from bot_host.units.runtime import checked
 
-PYTHON = '/srv/backend/.venv/bin/python'
-PROGRAM = '/maintenance/unit_maintenance.py'
-SCRATCH = '12Gi'
-BUILD = 1800
-SILENCE = 120
-TRANSFERS = 3
-POLL = .5
 IDLE_PATIENCE = 10
 
 
-class Interrupted(RuntimeError):
-    """The Bot has work or is being stopped, so nobody waits for this archive any more."""
-
-
-class Tunnel:
-    """Requests to the maintenance Pod. A port-forward that ended is replaced for as long as the Pod runs."""
-
-    def __init__(self, unit, token, cancelled=lambda: False, timeout=60):
-        self.unit, self.child, self.cancelled = unit, None, cancelled
-        self.client = httpx.Client(headers={'Authorization': f'Bearer {token}'}, timeout=timeout, trust_env=False)
-
-    def _proceed(self):
-        if self.cancelled():
-            raise Interrupted('the snapshot was interrupted')
-
-    def _url(self, path):
-        if not self.child or self.child.poll() is not None:
-            self.unit._running()
-            with socket.socket() as probe:
-                probe.bind(('127.0.0.1', 0))
-                self.unit.forward_port = probe.getsockname()[1]
-            with self.unit.log.open('a') as log:
-                self.child = self.unit._forward(log)
-        return f'http://127.0.0.1:{self.unit.forward_port}{path}'
+class Tunnel(Connection):
+    """Fetches the archive from the Pod."""
 
     def _built(self):
         """Wait for the archive. Returns its size and SHA-256."""
-        heard = time.monotonic()
-        deadline = heard + BUILD
-        while time.monotonic() < deadline:
-            self._proceed()
-            try:
-                answer = checked(self.client.get(self._url('/status')))
-                heard = time.monotonic()
-            except httpx.TransportError:
-                self.unit._running()
-                if time.monotonic() - heard > SILENCE:
-                    raise cloud.Unconfirmed(f'no answer over the port-forward for {SILENCE} seconds; see {self.unit.log}') from None
-                answer = {'state': 'building'}
+        for answer in self.reports('building'):
             match answer:
                 case {'state': 'building'}:
-                    time.sleep(POLL)
+                    time.sleep(cloud_maintenance.POLL)
                 case {'state': 'refused', 'error': str() as reason}:
                     raise SnapshotRefused(f'the maintenance Pod refused the volume: {reason[:500]!r}')
                 case {'state': 'ready', 'size': int() as size, 'sha256': str() as digest} if 0 < size <= MAX_ARCHIVE:
                     return size, digest
                 case _:
                     raise RuntimeError('unexpected answer of the maintenance Pod')
-        raise cloud.Unconfirmed(f'the maintenance Pod did not finish the archive in {BUILD} seconds')
+        raise Unconfirmed(f'the maintenance Pod did not finish the archive in {cloud_maintenance.BUILD} seconds')
 
     def _receive(self, target, size):
         """Write exactly `size` bytes to a new private file and return their SHA-256, or None if fewer arrived."""
@@ -103,51 +52,14 @@ class Tunnel:
 
     def fetch(self, target):
         """Every transfer first waits for an answer, because a new port-forward needs a moment before it listens."""
-        for _ in range(TRANSFERS):
+        for _ in range(cloud_maintenance.TRANSFERS):
             size, expected = self._built()
             try:
                 if self._receive(target, size) == expected:
                     return
             except httpx.TransportError:
                 self.unit._running()
-        raise RuntimeError(f'the archive did not arrive intact in {TRANSFERS} transfers')
-
-    def close(self):
-        self.client.close()
-        if self.child and self.child.poll() is None:
-            self.child.terminate()
-            try:
-                self.child.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.child.kill()
-
-
-def _create_maintenance(unit, boot, *mode):
-    """`-E` and `-s` keep the module paths of the Gateway image and of the volume out of this program."""
-    return unit._create_pod(boot, 'JOB', SCRATCH, {
-        'name': 'maintenance', 'workingDir': '/',
-        'command': [PYTHON, '-E', '-s', PROGRAM, *mode, '/unit', '/tmp', '/boot/JOB', str(PORT)],
-    })
-
-
-@contextmanager
-def maintenance_pod(unit, job, consequence, *mode, tunnel=Tunnel):
-    """Run the Pod for one archive. It ends with the evidence that a Gateway needs, or its record keeps the unit fenced."""
-    token = secrets.token_hex(32)
-    try:
-        unit._open_boot({'JOB': json.dumps({**job, 'token': token})},
-                        lambda boot: _create_maintenance(unit, boot, *mode), 'maintenance-' + secrets.token_hex(8))
-        cloud.wait_for(unit._running)
-        with closing(tunnel(unit, token)) as connected:
-            yield connected
-    finally:
-        failure = sys.exception()
-        try:
-            unit._evict()
-        except (OSError, RuntimeError) as error:
-            earlier = f'. Before that, the work failed: {failure}' if failure else ''
-            raise WriterFence(f'the maintenance Pod is not proven stopped, so {consequence} and the Bot can neither wake '
-                              f'nor be deleted. Run `cloud_recovery.py stop` for it: {error}{earlier}') from error
+        raise RuntimeError(f'the archive did not arrive intact in {cloud_maintenance.TRANSFERS} transfers')
 
 
 def _verify_stopped(unit, identity, epoch):
@@ -180,7 +92,7 @@ def snapshot(unit, identity, epoch):
     unit.scratch.mkdir(mode=0o700)
     try:
         archive = unit.scratch / ARCHIVE
-        with maintenance_pod(unit, {'unit': unit.unit, 'epoch': epoch}, 'nothing was uploaded') as tunnel:
+        with maintenance_pod(unit, {'unit': unit.unit, 'epoch': epoch}, 'nothing was uploaded', tunnel=Tunnel) as tunnel:
             unit.require_bound()
             tunnel.fetch(archive)
         check_archive(archive, identity, epoch, unit.scratch)

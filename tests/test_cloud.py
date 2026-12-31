@@ -22,9 +22,11 @@ import httpx
 import pytest
 from test_idle_snapshot import Bridge
 
+from bot_host import cloud_acceptance
 from bot_host.cloud import (
     cloud,
-    cloud_acceptance,
+    cloud_api,
+    cloud_maintenance,
     cloud_recovery,
     cloud_replace,
     cloud_restore,
@@ -37,8 +39,10 @@ from bot_host.cloud.cloud_journal import (
     attestation,
     stop_evidence,
 )
+from bot_host.cloud.cloud_volumes import VolumeIdentity
 from bot_host.edge.host import Host, Pump
-from bot_host.ledger.control import VOLUME_IDENTITY, Control
+from bot_host.ledger.control import Control
+from bot_host.ledger.schema import VOLUME_IDENTITY
 from bot_host.snapshots import unit_archive, unit_maintenance, unit_snapshot
 from bot_host.snapshots.object_store import SnapshotConflict, Snapshots
 from bot_host.snapshots.unit_snapshot import SnapshotRefused, restore_unit
@@ -117,7 +121,7 @@ class Api(BaseHTTPRequestHandler):
 
     def schedule(self, pod):
         claim = pod['spec']['volumes'][0]['persistentVolumeClaim']['claimName']
-        attachment = f'{cloud.STORAGE_API}/volumeattachments/{claim}'
+        attachment = f'{cloud_api.STORAGE_API}/volumeattachments/{claim}'
         if attachment in self.server.resources:
             pod['status'] = {'phase': 'Pending', 'conditions': [{
                 'type': 'PodScheduled', 'status': 'False', 'reason': 'Unschedulable',
@@ -178,7 +182,7 @@ def container_statuses(pod, state):
 
 def detach(server, pod):
     claim = pod['spec']['volumes'][0]['persistentVolumeClaim']['claimName']
-    server.resources.pop(f'{cloud.STORAGE_API}/volumeattachments/{claim}', None)
+    server.resources.pop(f'{cloud_api.STORAGE_API}/volumeattachments/{claim}', None)
 
 
 def loopback_client(port):
@@ -204,7 +208,7 @@ def cluster(monkeypatch):
         server.patches, server.rejects, server.forbidden = [], set(), set()
         server.renewed, server.created, server.unanswered = False, 0, set()
         server.resources = {'/api/v1/namespaces/sandbox': {'metadata': {'uid': 'cluster-a'}},
-                            cloud.STORAGE_API + '/csidrivers/test': {'spec': {'attachRequired': True}}}
+                            cloud_api.STORAGE_API + '/csidrivers/test': {'spec': {'attachRequired': True}}}
         monkeypatch.setattr(kubernetes.config, 'new_client_from_config', lambda context: loopback_client(server.server_port))
         thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .02})
         thread.start()
@@ -430,8 +434,8 @@ def test_pump_bounds_reconnects_without_trusting_the_runtime(cluster, tmp_path, 
 @pytest.fixture
 def booted(cluster, tmp_path, monkeypatch):
     """A unit with a live Pod, and checks that give up at once."""
-    wait_for = cloud.wait_for
-    monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=0))
+    wait_for = cloud_api.wait_for
+    monkeypatch.setattr(cloud_api, 'wait_for', lambda read: wait_for(read, timeout=0))
     monkeypatch.setattr(cloud.subprocess, 'Popen', Mock())
     api = cloud.Cluster()
     store = Control(tmp_path, cloud=api.target)
@@ -598,7 +602,7 @@ def test_a_rejected_launch_needs_no_operator(cluster, booted, kind, requested):
     booted.pause()
     cluster.rejects = {kind}
     booted.provision()
-    with pytest.raises(cloud.Rejected):
+    with pytest.raises(cloud_api.Rejected):
         booted._launch(BOOT, 8080, None)
     assert booted.journal.read()['requested'] is requested
     cluster.rejects = set()
@@ -759,13 +763,13 @@ def test_a_volume_that_changes_after_the_binding_check_blocks(cluster, booted, m
 
 def test_malformed_exclusivity_answers_block(cluster, booted):
     booted.pause()
-    driver = cluster.resources[cloud.STORAGE_API + '/csidrivers/test']
+    driver = cluster.resources[cloud_api.STORAGE_API + '/csidrivers/test']
     for spec in (None, {}, {'attachRequired': None}, {'attachRequired': 'false'}):
         driver['spec'] = spec
         with pytest.raises(RuntimeError, match='require attachment'):
             booted.provision()
     driver['spec'] = {'attachRequired': True}
-    attachment = f'{cloud.STORAGE_API}/volumeattachments/odd'
+    attachment = f'{cloud_api.STORAGE_API}/volumeattachments/odd'
     for item in ({}, {'spec': None}, {'spec': {'source': None}}, {'spec': {'source': {'persistentVolumeName': booted.volume}}}):
         cluster.resources[attachment] = item
         with pytest.raises(RuntimeError, match='malformed.*attachment|attachment is missing or malformed'):
@@ -774,16 +778,16 @@ def test_malformed_exclusivity_answers_block(cluster, booted):
 
 def test_the_volume_must_be_exclusive_and_detached(cluster, booted):
     booted.pause()
-    attachment = f'{cloud.STORAGE_API}/volumeattachments/old'
+    attachment = f'{cloud_api.STORAGE_API}/volumeattachments/old'
     cluster.resources[attachment] = {'spec': {'nodeName': 'node-b', 'source': {'persistentVolumeName': booted.volume}}}
     with pytest.raises(RuntimeError, match='unconfirmed'):
         booted.provision()
     cluster.resources.pop(attachment)
-    cluster.forbidden = {cloud.STORAGE_API + '/volumeattachments'}
+    cluster.forbidden = {cloud_api.STORAGE_API + '/volumeattachments'}
     with pytest.raises(RuntimeError, match='403'):
         booted.provision()
     cluster.forbidden = set()
-    driver = cluster.resources[cloud.STORAGE_API + '/csidrivers/test']['spec']
+    driver = cluster.resources[cloud_api.STORAGE_API + '/csidrivers/test']['spec']
     driver['attachRequired'] = False
     with pytest.raises(RuntimeError, match='require attachment'):
         booted.provision()
@@ -864,7 +868,7 @@ def disposable(cluster, monkeypatch):
         monkeypatch.setenv(key, value)
     cluster.resources['/api/v1/namespaces/bot-accept-1'] = {
         'metadata': {'uid': 'cluster-b', 'labels': {cloud_acceptance.MARK: 'true'}}}
-    cluster.resources[cloud.STORAGE_API + '/storageclasses/csi'] = {
+    cluster.resources[cloud_api.STORAGE_API + '/storageclasses/csi'] = {
         'provisioner': 'test', 'reclaimPolicy': 'Delete', 'volumeBindingMode': 'Immediate'}
     with moto.mock_aws():
         client = Snapshots('bot-accept-snapshots', 'bots/').client
@@ -892,8 +896,8 @@ def rehearsed(monkeypatch):
 
 
 def test_host_loss_buffers_mail_until_the_operator_releases(cluster, rehearsed, tmp_path, monkeypatch):
-    wait_for = cloud.wait_for
-    monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=0))
+    wait_for = cloud_api.wait_for
+    monkeypatch.setattr(cloud_api, 'wait_for', lambda read: wait_for(read, timeout=0))
     bots = ('heron', 'crane')
     host = Host(tmp_path, 'kubernetes', idle=60, pump=RehearsedPump)
     try:
@@ -944,14 +948,14 @@ def test_host_loss_buffers_mail_until_the_operator_releases(cluster, rehearsed, 
         resumed.close()
 
 
-ATTACHMENTS = cloud.STORAGE_API + '/volumeattachments'
+ATTACHMENTS = cloud_api.STORAGE_API + '/volumeattachments'
 
 
 @pytest.fixture
 def awake(cluster, rehearsed, tmp_path, monkeypatch):
     """A host whose Bot answered one message and still has its Pod. Checks give up at once."""
-    wait_for = cloud.wait_for
-    monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=0))
+    wait_for = cloud_api.wait_for
+    monkeypatch.setattr(cloud_api, 'wait_for', lambda read: wait_for(read, timeout=0))
     host = Host(tmp_path, 'kubernetes', idle=60, pump=RehearsedPump)
     try:
         host.execute('register', 'heron', 'chat')
@@ -1199,7 +1203,7 @@ def test_acceptance_refuses_before_any_client_exists(cluster, tmp_path, monkeypa
 def test_acceptance_refuses_unmarked_or_used_targets(disposable, tmp_path):
     cluster, client = disposable
     namespace = cluster.resources['/api/v1/namespaces/bot-accept-1']['metadata']
-    storage = cluster.resources[cloud.STORAGE_API + '/storageclasses/csi']
+    storage = cluster.resources[cloud_api.STORAGE_API + '/storageclasses/csi']
 
     def refused(reason):
         with pytest.raises(cloud_acceptance.Refused, match=reason):
@@ -1239,8 +1243,8 @@ def test_foreign_resource_and_failed_reclaim_block_delete(cluster, tmp_path, mon
             unit.destroy()
         claim['metadata']['labels']['deerflow.io/unit'] = unit.unit
         cluster.reclaim = False
-        wait_for = cloud.wait_for
-        monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=0))
+        wait_for = cloud_api.wait_for
+        monkeypatch.setattr(cloud_api, 'wait_for', lambda read: wait_for(read, timeout=0))
         with pytest.raises(RuntimeError, match='unconfirmed'):
             unit.destroy()
         assert unit.residue() == [unit.volume]
@@ -1358,8 +1362,8 @@ VOLUMES = '/api/v1/persistentvolumes'
 def orphaned(cluster, unread, monkeypatch):
     """The first read was malformed, then the claim vanished. Its volume is left and no name is registered."""
     host, unit, paths = unread
-    wait_for = cloud.wait_for
-    monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=0))
+    wait_for = cloud_api.wait_for
+    monkeypatch.setattr(cloud_api, 'wait_for', lambda read: wait_for(read, timeout=0))
     healthy = json.dumps(cluster.resources[paths['volume']])
     damage(cluster.resources[paths['volume']], 'spec.csi', None)
     with pytest.raises(RuntimeError, match='CSI volume'):
@@ -1482,9 +1486,9 @@ def test_a_claim_that_already_terminates_needs_the_same_proof(cluster, unread, m
         waits.append(read())
         cluster.resources.pop(paths['claim'], None)
         if not read():
-            raise cloud.Unconfirmed('unconfirmed')
+            raise cloud_api.Unconfirmed('unconfirmed')
 
-    monkeypatch.setattr(cloud, 'wait_for', finish_claim)
+    monkeypatch.setattr(cloud_api, 'wait_for', finish_claim)
     with pytest.raises(RuntimeError, match='pv-' + unit.name):
         unit.destroy()
     assert waits == [False, False] and unit.volume is None and paths['volume'] in cluster.resources
@@ -1614,13 +1618,13 @@ class MaintenanceNode:
             pod = self.cluster.resources[pod_path(unit)]['spec']
             self.permit.write_text(secret['JOB'])
             command = pod['containers'][0]['command']
-            assert command[:4] == [cloud_snapshot.PYTHON, '-E', '-s', cloud_snapshot.PROGRAM]
+            assert command[:4] == [cloud_maintenance.PYTHON, '-E', '-s', cloud_maintenance.PROGRAM]
             *mode, volume, scratch, permit, port = command[4:]
             assert mode in ([], ['restore']) and [volume, scratch, permit, port] == ['/unit', '/tmp', '/boot/JOB', '8001']
             if mode:
                 self.volume = self.spare / str(len(self.forwards))
                 (self.volume / 'lost+found').mkdir(parents=True)
-            program = ROOT / Path(cloud_snapshot.PROGRAM).name
+            program = ROOT / Path(cloud_maintenance.PROGRAM).name
             with self.log.open('a') as output:
                 self.process = subprocess.Popen(
                     [sys.executable, '-E', '-s', program, *mode, self.volume, self.scratch, self.permit, str(self.port)],
@@ -1665,9 +1669,9 @@ def slept(cluster, rehearsed, classic, tmp_path, monkeypatch):
                        'BOT_SNAPSHOT_BUCKET': BUCKET}.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr('bot_host.snapshots.retired.SETTLE', 0)
-    monkeypatch.setattr(cloud_snapshot, 'POLL', .02)
-    wait_for = cloud.wait_for
-    monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=0))
+    monkeypatch.setattr(cloud_maintenance, 'POLL', .02)
+    wait_for = cloud_api.wait_for
+    monkeypatch.setattr(cloud_api, 'wait_for', lambda read: wait_for(read, timeout=0))
     state = tmp_path / 'state'
     with moto.mock_aws():
         for key, value in CREDENTIALS.items():
@@ -1805,7 +1809,7 @@ def test_a_snapshot_is_refused_before_any_pod_is_requested(cluster, slept, case,
             cluster.resources[ATTACHMENTS + '/other'] = {
                 'spec': {'nodeName': 'node-b', 'source': {'persistentVolumeName': volume}}}
         case 'driver':
-            cluster.resources[cloud.STORAGE_API + '/csidrivers/test']['spec']['attachRequired'] = False
+            cluster.resources[cloud_api.STORAGE_API + '/csidrivers/test']['spec']['attachRequired'] = False
         case 'open record':
             (state / 'units/heron.boot').write_text(json.dumps(record))
         case 'foreign pod' | 'left secret':
@@ -1966,7 +1970,7 @@ def test_a_silent_node_keeps_the_fence_and_uploads_nothing(cluster, slept):
 def test_a_refused_pod_leaves_no_fence_and_a_lost_answer_does(cluster, slept, monkeypatch, kind, fenced):
     state, unit, _node = slept
     if fenced:
-        monkeypatch.setattr(cloud_snapshot, '_create_maintenance', Mock(side_effect=RuntimeError('request failed')))
+        monkeypatch.setattr(cloud_maintenance, '_create_maintenance', Mock(side_effect=RuntimeError('request failed')))
     cluster.rejects = {kind}
     with pytest.raises(RuntimeError, match='request failed' if fenced else '403'):
         take(state, unit)
@@ -2007,7 +2011,7 @@ def test_a_lost_port_forward_and_a_damaged_transfer_are_repeated(cluster, slept,
     assert take(state, unit)['recorded'] and outcomes == refusals == [] and len(node.forwards) == 2
 
 
-@pytest.mark.parametrize('overstated', [1, cloud_snapshot.TRANSFERS])
+@pytest.mark.parametrize('overstated', [1, cloud_maintenance.TRANSFERS])
 def test_a_transfer_shorter_than_announced_is_repeated_then_refused(cluster, slept, monkeypatch, overstated):
     """The archive is valid and has the announced digest, so only its length shows that something is wrong."""
     state, unit, node = slept
@@ -2019,12 +2023,12 @@ def test_a_transfer_shorter_than_announced_is_repeated_then_refused(cluster, sle
         return announced[-1], digest
 
     monkeypatch.setattr(cloud_snapshot.Tunnel, '_built', announce)
-    if overstated < cloud_snapshot.TRANSFERS:
+    if overstated < cloud_maintenance.TRANSFERS:
         assert take(state, unit)['recorded'] and len(announced) == overstated + 1
     else:
         with pytest.raises(RuntimeError, match='did not arrive intact in 3 transfers'):
             take(state, unit)
-        assert len(announced) == cloud_snapshot.TRANSFERS and stored() == []
+        assert len(announced) == cloud_maintenance.TRANSFERS and stored() == []
     assert node.exits and 'pods' not in kinds(cluster)
     assert not (state / 'units/heron.boot').exists() and not (state / 'units/heron.snapshot').exists()
 
@@ -2032,9 +2036,9 @@ def test_a_transfer_shorter_than_announced_is_repeated_then_refused(cluster, sle
 def test_a_port_forward_that_never_works_ends_the_pod(cluster, slept, monkeypatch):
     state, unit, _ = slept
     broken = Mock(poll=Mock(return_value=1))
-    monkeypatch.setattr(cloud_snapshot, 'SILENCE', .2)
+    monkeypatch.setattr(cloud_maintenance, 'SILENCE', .2)
     monkeypatch.setattr(cloud.KubernetesRuntime, '_forward', lambda runtime, log: broken)
-    with pytest.raises(cloud.Unconfirmed, match='no answer over the port-forward'):
+    with pytest.raises(cloud_api.Unconfirmed, match='no answer over the port-forward'):
         take(state, unit)
     assert 'pods' not in kinds(cluster) and not (state / 'units/heron.boot').exists() and stored() == []
 
@@ -3125,7 +3129,7 @@ def test_a_restore_never_uses_a_volume_that_may_not_be_new(cluster, lost, monkey
             case 'shared':
                 volume['spec']['accessModes'] = ['ReadWriteOnce']
             case 'driver':
-                cluster.resources[cloud.STORAGE_API + '/csidrivers/test']['spec']['attachRequired'] = False
+                cluster.resources[cloud_api.STORAGE_API + '/csidrivers/test']['spec']['attachRequired'] = False
             case 'second volume':
                 cluster.resources[VOLUMES + '/pv-second'] = {'metadata': {'name': 'pv-second'}, 'spec': {'claimRef': volume['spec']['claimRef']}}
             case 'attached':
@@ -3320,7 +3324,7 @@ JOB = {'unit': 'a1' * 16, 'epoch': 1, 'size': 7, 'sha256': 'c3' * 32}
     ([{'state': 'waiting', 'failures': 0}, {'state': 'installing'}, {'state': 'restored', **JOB}], None),
 ])
 def test_only_the_exact_restored_status_after_an_upload_counts(monkeypatch, reports, reason):
-    monkeypatch.setattr(cloud_snapshot, 'POLL', 0)
+    monkeypatch.setattr(cloud_maintenance, 'POLL', 0)
     delivery = cloud_replace.Delivery(Mock(), 'token')
     delivery._url, delivery._send, delivery.client = Mock(), Mock(), Mock()
     delivery.client.get.side_effect = [Mock(is_success=True, json=Mock(return_value=report)) for report in reports]
@@ -3398,10 +3402,10 @@ def idling(cluster, publishing, tmp_path, monkeypatch):
     for name, value in {'bot_host.snapshots.retired.SETTLE': 0, 'bot_host.snapshots.retired.SWEEP_POLL': .02, 'bot_host.snapshots.retired.SWEEP_FIRST': .1,
                         'bot_host.snapshots.retired.SWEEP_LAST': .4, 'bot_host.owner.INTERVAL': .1, 'bot_host.edge.pump.HELD_RETRY': .05, 'bot_host.edge.pump.REVOKE_GRACE': .1}.items():
         monkeypatch.setattr(name, value)
-    monkeypatch.setattr(cloud_snapshot, 'POLL', .02)
-    wait_for, nodes = cloud.wait_for, IdleNodes(cluster, tmp_path / 'nodes')
+    monkeypatch.setattr(cloud_maintenance, 'POLL', .02)
+    wait_for, nodes = cloud_api.wait_for, IdleNodes(cluster, tmp_path / 'nodes')
     nodes.root.mkdir()
-    monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=nodes.patience))
+    monkeypatch.setattr(cloud_api, 'wait_for', lambda read: wait_for(read, timeout=nodes.patience))
     monkeypatch.setattr(cloud.KubernetesRuntime, '_forward', lambda runtime, log: nodes.forward(runtime, log))
     monkeypatch.setattr(cloud.KubernetesRuntime, 'drain', lambda runtime: nodes.drain(runtime))
     host = Host(tmp_path / 'state', 'kubernetes', idle=0, pump=RehearsedPump)
@@ -3935,7 +3939,7 @@ def swap(cluster, unit, part):
             volume['metadata']['uid'] = 'uid-replacement'
         case 'driver':
             volume['spec']['csi']['driver'] = 'other'
-            cluster.resources[cloud.STORAGE_API + '/csidrivers/other'] = {'spec': {'attachRequired': True}}
+            cluster.resources[cloud_api.STORAGE_API + '/csidrivers/other'] = {'spec': {'attachRequired': True}}
         case 'handle':
             volume['spec']['csi']['volumeHandle'] = 'disk-replacement'
 
@@ -4098,7 +4102,7 @@ def test_the_ledger_takes_an_identity_once_and_only_as_a_whole(booted, tmp_path)
 
 
 def reconciling(observed, *flags):
-    return ('reconcile-volume', 'heron', *(item for name in ('volume', *cloud.VolumeIdentity._fields)
+    return ('reconcile-volume', 'heron', *(item for name in ('volume', *VolumeIdentity._fields)
                                            for item in ('--' + name.replace('_', '-'), observed[name])), *flags)
 
 
@@ -4113,7 +4117,7 @@ def test_an_operator_reconciles_exactly_the_observed_identity(cluster, slept, mo
     assert set(seen['identity'].values()) == {None} and tuple(observed.values()) == (*identity, True)
     with pytest.raises(SystemExit, match='--volume-verified'):
         command(monkeypatch, state, *reconciling(observed))
-    for name in ('volume', *cloud.VolumeIdentity._fields):
+    for name in ('volume', *VolumeIdentity._fields):
         with pytest.raises(SystemExit, match='not the registered one|do not have the confirmed identity'):
             command(monkeypatch, state, *reconciling({**observed, name: 'other'}, '--volume-verified'))
     assert recorded(state) == (identity[0], None, None, None, None)

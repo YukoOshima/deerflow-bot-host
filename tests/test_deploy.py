@@ -131,8 +131,8 @@ def test_release_has_the_runtime_and_nothing_else(repository, tmp_path):
 def test_release_has_every_optional_part_and_guide(repository, tmp_path):
     found = members(release.build(repository, tmp_path)['archive']).keys()
     commands = {'cloud_recovery.py', 'cloud_acceptance.py', 'unit_maintenance.py', 'unit_snapshot.py', 'unit_recovery.py', 'im_bridge.py', 'webhook.py'}
-    assert commands | {'requirements-im.txt', 'bot_host/owner.py', 'bot_host/webhook.py'} <= found
-    for area, modules in (('cloud', 'cloud cloud_acceptance cloud_journal cloud_recovery cloud_replace cloud_restore cloud_snapshot'),
+    assert commands | {'requirements-im.txt', 'bot_host/owner.py', 'bot_host/webhook.py', 'bot_host/cloud_acceptance.py'} <= found
+    for area, modules in (('cloud', 'cloud cloud_api cloud_journal cloud_maintenance cloud_recovery cloud_replace cloud_restore cloud_snapshot cloud_volumes'),
                           ('snapshots', 'object_store unit_maintenance unit_recovery unit_snapshot'), ('im', 'im_bridge im_core im_feishu im_telegram')):
         assert {f'bot_host/{area}/{module}.py' for module in modules.split()} <= found
     guides = {name for name in found if name.endswith('.md')}
@@ -150,7 +150,7 @@ def test_release_has_every_optional_part_and_guide(repository, tmp_path):
 
 
 def test_the_cloud_image_holds_the_whole_maintenance_program(repository):
-    from bot_host.cloud import cloud_snapshot
+    from bot_host.cloud import cloud_maintenance
 
     recipe = (repository / 'Dockerfile.cloud').read_text()
     pending, needed = ['unit_maintenance.py'], set()
@@ -160,8 +160,8 @@ def test_the_cloud_image_holds_the_whole_maintenance_program(repository):
             needed.add(name)
             pending.extend(release.references(repository, name))
     copied = {name: target + Path(name).name for names, target in re.findall('^COPY (.+) (/maintenance/.*)$', recipe, re.MULTILINE) for name in names.split()}
-    assert copied == {name: f'/maintenance/{name}' for name in needed} and cloud_snapshot.PROGRAM == '/maintenance/unit_maintenance.py'
-    assert f'ENTRYPOINT ["{cloud_snapshot.PYTHON}"' in (repository / 'Dockerfile').read_text()
+    assert copied == {name: f'/maintenance/{name}' for name in needed} and cloud_maintenance.PROGRAM == '/maintenance/unit_maintenance.py'
+    assert f'ENTRYPOINT ["{cloud_maintenance.PYTHON}"' in (repository / 'Dockerfile').read_text()
 
 
 def test_archive_is_reproducible(repository, tmp_path):

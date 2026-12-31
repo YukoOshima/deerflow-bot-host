@@ -8,7 +8,8 @@ import os
 import re
 import secrets
 import time
-from typing import NamedTuple
+
+from bot_host.cloud.cloud_api import is_name
 
 FIELDS = {'unit', 'boot', 'volume', 'requested', 'pod', 'node', 'stopped'}
 NEVER_SCHEDULED = 'never scheduled'
@@ -16,31 +17,6 @@ TERMINATED = 'kubelet reported every container terminated'
 UNSCHEDULED = 'unscheduled'
 CONTAINER_KINDS = (('containers', 'containerStatuses'), ('initContainers', 'initContainerStatuses'),
                    ('ephemeralContainers', 'ephemeralContainerStatuses'))
-
-
-def is_name(value):
-    return isinstance(value, str) and re.fullmatch('[A-Za-z0-9][A-Za-z0-9._-]{0,252}', value) is not None
-
-
-class VolumeIdentity(NamedTuple):
-    """What tells a registered claim and volume from others with the same names. Without any value, only the name was registered."""
-    claim_uid: str | None = None
-    volume_uid: str | None = None
-    driver: str | None = None
-    handle: str | None = None
-
-    @property
-    def unknown(self):
-        return all(value is None for value in self)
-
-    @property
-    def valid(self):
-        return all(map(is_name, self[:3])) and isinstance(self.handle, str) and self.handle != ''
-
-    @property
-    def disk(self):
-        """The driver and its handle, as `cloud.disk` reads them from a volume. None: not recorded."""
-        return self[2:] if self.valid else None
 
 
 def attestation(node):

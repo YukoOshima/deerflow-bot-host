@@ -8,32 +8,26 @@ import time
 
 import httpx
 
+from bot_host.cloud import cloud_api
+from bot_host.cloud.cloud_api import Api, Rejected, Unconfirmed, is_name, section
 from bot_host.cloud.cloud_journal import (
     BootJournal,
-    VolumeIdentity,
     WriterFence,
     exit_code,
-    is_name,
     stop_evidence,
+)
+from bot_host.cloud.cloud_volumes import (
+    VolumeIdentity,
+    attached_nodes,
+    claimed_volumes,
+    matched_volume,
+    read_volume,
 )
 from bot_host.snapshots.object_store import Snapshots
 from bot_host.units.runtime import ProcessRuntime
 
 BOOT_LABEL = 'deerflow.io/boot'
 STOP_FINALIZER = 'deerflow.io/writer-stop'
-STORAGE_API = '/apis/storage.k8s.io/v1'
-
-
-class Rejected(RuntimeError):
-    """The API server answered that it did not apply the request."""
-
-    def __init__(self, message, status):
-        super().__init__(message)
-        self.status = status
-
-
-class Unconfirmed(RuntimeError):
-    """The cluster answered, but did not reach the expected state in time."""
 
 
 def required(key):
@@ -43,136 +37,34 @@ def required(key):
     return value
 
 
-def wait_for(read, timeout=120):
-    deadline = time.monotonic() + timeout
-    while not read():
-        if time.monotonic() >= deadline:
-            raise Unconfirmed('Kubernetes transition unconfirmed; retry after checking the cluster')
-        time.sleep(1)
+class Cluster(Api):
+    """The settings of the backend, and the namespace that they name."""
 
-
-def section(found, key, resource):
-    """One object inside an API answer. Without it the answer is no evidence, so the caller must stop."""
-    value = found.get(key) if isinstance(found, dict) else None
-    if isinstance(value, dict):
-        return value
-    raise RuntimeError(f'the {resource} is missing or malformed')
-
-
-def disk(volume):
-    """The CSI driver and handle of a volume, or None for a volume of another kind."""
-    if 'csi' not in volume['spec']:
-        return None
-    source = section(volume['spec'], 'csi', 'CSI source of a volume')
-    found = source.get('driver'), source.get('volumeHandle')
-    if not all(isinstance(value, str) and value for value in found):
-        raise RuntimeError('a volume has a missing or malformed CSI driver or handle')
-    return found
-
-
-def attached_nodes(cluster, volumes):
-    """Nodes that the cluster lists for one of the volumes, each given by its name or by its disk.
-
-    Every attachment must have exactly one valid source, because an unclear one could be the one that matters. A volume that
-    a Pod defines inline has no PersistentVolume, so only its disk can match.
-    """
-    nodes = []
-    for item in cluster.listing(STORAGE_API + '/volumeattachments'):
-        spec = section(item, 'spec', 'volume attachment')
-        source = section(spec, 'source', 'source of a volume attachment')
-        node = spec.get('nodeName')
-        if 'inlineVolumeSpec' in source:
-            target = disk({'spec': section(source, 'inlineVolumeSpec', 'inline source of a volume attachment')})
-            valid = target is not None and is_name(target[0])
-        else:
-            target = source.get('persistentVolumeName')
-            valid = is_name(target)
-        if len(source) != 1 or not valid or (target in volumes and not is_name(node)):
-            raise RuntimeError('malformed volume attachment; cannot show that the volume is detached')
-        if target in volumes:
-            nodes.append(node)
-    return nodes
-
-
-class Cluster:
     def __init__(self):
         from kubernetes import config
 
         self.context = required('BOT_KUBE_CONTEXT')
-        self.namespace = required('BOT_KUBE_NAMESPACE')
+        namespace = required('BOT_KUBE_NAMESPACE')
         self.image = required('BOT_KUBE_IMAGE')
         self.storage = required('BOT_KUBE_STORAGE_CLASS')
         self.bucket = os.getenv('BOT_SNAPSHOT_BUCKET')
         self.endpoint = os.getenv('BOT_SNAPSHOT_ENDPOINT')
-        if not re.fullmatch('[a-z0-9][a-z0-9-]{0,62}', self.namespace):
+        if not re.fullmatch('[a-z0-9][a-z0-9-]{0,62}', namespace):
             raise ValueError('invalid Kubernetes namespace')
         if self.endpoint and not self.bucket:
             raise ValueError('BOT_SNAPSHOT_ENDPOINT requires BOT_SNAPSHOT_BUCKET')
         if self.bucket:
             Snapshots(self.bucket, 'bots/check/', self.endpoint)
-        self.api = config.new_client_from_config(context=self.context)
+        client = config.new_client_from_config(context=self.context)
         try:
-            self.namespace_uid = self._read_namespace_uid()
+            super().__init__(client, namespace)
             self.target = json.dumps([self.namespace_uid, self.namespace, self.storage, self.bucket, self.endpoint])
         except Exception:
-            self.close()
+            client.close()
             raise
-
-    def request(self, path, method='GET', body=None, missing=False):
-        from kubernetes.client.exceptions import ApiException
-        from urllib3.exceptions import HTTPError
-
-        content = 'application/merge-patch+json' if method == 'PATCH' else 'application/json'
-        try:
-            result = self.api.call_api(path, method, body=body, auth_settings=['BearerToken'],
-                                       header_params={'Content-Type': content, 'Accept': 'application/json'},
-                                       response_type='object', _return_http_data_only=True, _request_timeout=(5, 30))
-        except ApiException as error:
-            if missing and error.status == 404:
-                return None
-            message = f'Kubernetes {method} {path} returned {error.status}'
-            if error.status in (400, 401, 403, 404, 409, 422, 429):
-                raise Rejected(message, error.status) from None
-            raise RuntimeError(message) from None
-        except HTTPError:
-            raise RuntimeError(f'Kubernetes {method} {path} failed') from None
-        if not isinstance(result, dict) or not result:
-            raise RuntimeError('invalid Kubernetes response')
-        return result
-
-    def listing(self, path):
-        """Every item of a collection. A partial or malformed answer raises, because callers prove absence with it."""
-        found = self.request(path)
-        metadata = section(found, 'metadata', f'listing of {path}')
-        if (not isinstance(found.get('items'), list) or metadata.get('continue') not in (None, '')
-                or metadata.get('remainingItemCount') is not None):
-            raise RuntimeError(f'incomplete Kubernetes listing of {path}')
-        return found['items']
-
-    def verify_driver(self, driver):
-        """Without an attach step no VolumeAttachment exists, so a volume could not be shown to be detached."""
-        found = self.request(f'{STORAGE_API}/csidrivers/{driver}', missing=True)
-        spec = found.get('spec') if found else None
-        if not isinstance(spec, dict) or spec.get('attachRequired') is not True:
-            raise RuntimeError(f'CSI driver {driver} must be registered and require attachment')
 
     def runtime(self, root, store):
         return KubernetesRuntime(root, self, store)
-
-    def _read_namespace_uid(self):
-        """The identity of the namespace. Two answers without one must not compare as the same namespace."""
-        found = self.request(f'/api/v1/namespaces/{self.namespace}')
-        uid = section(found, 'metadata', 'cloud namespace').get('uid')
-        if not is_name(uid):
-            raise RuntimeError('the cloud namespace has a missing or malformed uid')
-        return uid
-
-    def verify_namespace(self):
-        if self._read_namespace_uid() != self.namespace_uid:
-            raise RuntimeError('cloud namespace replaced')
-
-    def close(self):
-        self.api.close()
 
 
 class KubernetesRuntime(ProcessRuntime):
@@ -240,36 +132,14 @@ class KubernetesRuntime(ProcessRuntime):
         if current is None:
             return
         self._delete(resource, current)
-        wait_for(lambda: self._get(resource) is None)
+        cloud_api.wait_for(lambda: self._get(resource) is None)
 
     def _volume(self, name=None):
         name = name or self.volume
-        return self.cluster.request('/api/v1/persistentvolumes/' + name, missing=True) if name else None
+        return read_volume(self.cluster, name) if name else None
 
     def _claimed_volumes(self, registered=None):
-        """Volumes whose claimRef names this unit's claim, or that lead to its registered disk under any name.
-
-        The claim name is unique to the registration. The names serve as proof of absence and for the operator. They are
-        never registered or deleted.
-        """
-        registered = registered or self.identity.disk
-        claimed = []
-        for item in self.cluster.listing('/api/v1/persistentvolumes'):
-            name = section(item, 'metadata', 'listed volume').get('name')
-            if not is_name(name):
-                raise RuntimeError('a listed volume has a missing or malformed name')
-            details = section(item, 'spec', f'listed volume {name}')
-            if (found := disk(item)) and found == registered:
-                claimed.append(name)
-                continue
-            if 'claimRef' not in details:
-                continue
-            owner = section(details, 'claimRef', f'claimRef of volume {name}')
-            if not all(is_name(owner.get(key)) for key in ('namespace', 'name')):
-                raise RuntimeError(f'the claimRef of volume {name} is malformed; cannot show that no volume is left')
-            if (owner['namespace'], owner['name']) == (self.cluster.namespace, self.name):
-                claimed.append(name)
-        return claimed
+        return claimed_volumes(self.cluster, self.name, registered or self.identity.disk)
 
     def _volumes_left(self):
         """The registered volume, or else any that the cluster still ties to the claim.
@@ -293,42 +163,11 @@ class KubernetesRuntime(ProcessRuntime):
         if not isinstance(source, dict) or not is_name(source.get('driver')):
             raise RuntimeError('the volume names no CSI driver')
         self.cluster.verify_driver(source['driver'])
-        wait_for(lambda: not self.attachments())
+        cloud_api.wait_for(lambda: not self.attachments())
         self.require_bound()
 
     def _match(self, claim=None):
-        """The volume that proves to belong to the claim, its identity and whether the claim is bound, or None before it names one.
-
-        This says nothing about the registration. A restore uses it for a volume that is not registered yet.
-        """
-        if claim is None:
-            claim = self._get('persistentvolumeclaims')
-        if not claim or claim['metadata'].get('deletionTimestamp'):
-            raise RuntimeError('exclusive claim unavailable')
-        spec = claim['spec']
-        if spec.get('accessModes') != ['ReadWriteOncePod'] or spec.get('storageClassName') != self.cluster.storage:
-            raise RuntimeError('expected exclusive storage class and ReadWriteOncePod')
-        name = spec.get('volumeName')
-        if name is None or name == '':
-            return None
-        phase = section(claim, 'status', 'claim').get('phase')
-        if not is_name(name) or not is_name(phase):
-            raise RuntimeError('the claim names a malformed volume or phase')
-        volume = self._volume(name)
-        pins = section(volume, 'metadata', 'volume').get('finalizers')
-        details = section(volume, 'spec', 'volume')
-        owner, source = details.get('claimRef'), details.get('csi')
-        if not isinstance(owner, dict) or owner.get('uid') != claim['metadata']['uid']:
-            raise RuntimeError('volume does not belong to this claim')
-        if (details.get('persistentVolumeReclaimPolicy') != 'Delete' or not isinstance(source, dict)
-                or not is_name(source.get('driver'))):
-            raise RuntimeError('a CSI volume with Delete reclaim policy is required')
-        if not isinstance(pins, list) or 'external-provisioner.volume.kubernetes.io/finalizer' not in pins:
-            raise RuntimeError('CSI deletion protection is required')
-        identity = VolumeIdentity(claim['metadata']['uid'], volume['metadata'].get('uid'), *disk(volume))
-        if volume['metadata'].get('name') != name or not identity.valid:
-            raise RuntimeError('the volume has a missing or malformed name or uid')
-        return name, identity, volume, phase == 'Bound'
+        return matched_volume(self.cluster, self._get('persistentvolumeclaims') if claim is None else claim)
 
     def _verify_registration(self):
         """Refuse a registration that cannot tell its volume from another one with the same name."""
@@ -389,7 +228,7 @@ class KubernetesRuntime(ProcessRuntime):
                 raise RuntimeError('registered cloud volume missing')
             self._verify_registration()
             self._create_claim()
-        wait_for(self._bound)
+        cloud_api.wait_for(self._bound)
         self._verify_exclusive()
 
     def _brokered(self, env):
@@ -416,7 +255,7 @@ class KubernetesRuntime(ProcessRuntime):
             credentials['BOT_POLICY'] = env['BOT_POLICY']
         self._open_boot(credentials, self._create_gateway)
         self.forward_port = port
-        wait_for(self._running)
+        cloud_api.wait_for(self._running)
         self.require_bound()
         return self._forward(log)
 
@@ -531,8 +370,8 @@ class KubernetesRuntime(ProcessRuntime):
         if not pod['metadata'].get('deletionTimestamp'):
             self._delete('pods', pod)
         if not record['stopped']:
-            wait_for(self._writer_stopped)
-        wait_for(self._pod_released)
+            cloud_api.wait_for(self._writer_stopped)
+        cloud_api.wait_for(self._pod_released)
 
     def _writer_stopped(self):
         pod = self._get('pods')
@@ -583,13 +422,13 @@ class KubernetesRuntime(ProcessRuntime):
         claim = self._get('persistentvolumeclaims')
         if claim:
             if claim['metadata'].get('deletionTimestamp'):
-                wait_for(lambda: self._get('persistentvolumeclaims') is None)
+                cloud_api.wait_for(lambda: self._get('persistentvolumeclaims') is None)
             elif not self._bound(claim):
                 raise RuntimeError('claim not bound; reconcile storage before deleting')
             else:
                 self._remove('persistentvolumeclaims', claim)
         try:
-            wait_for(lambda: not self._volumes_left())
+            cloud_api.wait_for(lambda: not self._volumes_left())
         except Unconfirmed as error:
             raise RuntimeError(f'{error}; volumes {self._volumes_left()} of claim '
                                f'{self.cluster.namespace}/{self.name} are not reclaimed') from error

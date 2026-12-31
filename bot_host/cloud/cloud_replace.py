@@ -13,8 +13,9 @@ from contextlib import closing, contextmanager
 
 import httpx
 
-from bot_host.cloud import cloud, cloud_snapshot
-from bot_host.cloud.cloud_journal import WriterFence, is_name
+from bot_host.cloud import cloud_api, cloud_maintenance
+from bot_host.cloud.cloud_api import Rejected, Unconfirmed, is_name, section
+from bot_host.cloud.cloud_journal import WriterFence
 from bot_host.cloud.cloud_restore import (
     attached_nodes,
     cluster_blockers,
@@ -26,6 +27,7 @@ from bot_host.cloud.cloud_restore import (
     registered_unit,
     verified_archive,
 )
+from bot_host.cloud.cloud_volumes import VOLUMES, disk
 from bot_host.ledger.control import RESTORES, VOLUME_IDENTITY, add_volume_identity
 from bot_host.snapshots.unit_recovery import (
     host_file_blockers,
@@ -34,7 +36,6 @@ from bot_host.snapshots.unit_recovery import (
     storage_blockers,
 )
 from bot_host.snapshots.unit_snapshot import SnapshotRefused
-from bot_host.units.runtime import checked
 
 RESTORE = 'deerflow.io/restore'
 PROVISIONER = 'pv.kubernetes.io/provisioned-by'
@@ -90,12 +91,12 @@ def guided(loss, operation):
 def inventory(unit):
     """The name, UID and disk of the lost volume and of every one that exists before the claim, so none of them can pass for a new one."""
     known = {unit.volume, unit.identity.volume_uid, unit.identity.disk}
-    for item in unit.cluster.listing('/api/v1/persistentvolumes'):
-        metadata = cloud.section(item, 'metadata', 'listed volume')
-        cloud.section(item, 'spec', 'listed volume')
+    for item in unit.cluster.listing(VOLUMES):
+        metadata = section(item, 'metadata', 'listed volume')
+        section(item, 'spec', 'listed volume')
         if not all(is_name(metadata.get(key)) for key in ('name', 'uid')):
             raise RuntimeError('a listed volume has a missing or malformed name or uid')
-        known |= {metadata['name'], metadata['uid'], cloud.disk(item)}
+        known |= {metadata['name'], metadata['uid'], disk(item)}
     return known - {None}
 
 
@@ -117,15 +118,15 @@ class Replacement:
         open_record(self.loss, self.operation)
         try:
             claim = self.unit._create_claim({**self.unit.metadata, 'annotations': {RESTORE: self.operation}})
-        except cloud.Rejected as error:
+        except Rejected as error:
             if error.status != 409:
                 drop_record(self.loss.state, self.loss.bot, self.operation)
             raise
-        self.claim = cloud.section(claim, 'metadata', 'new claim').get('uid')
+        self.claim = section(claim, 'metadata', 'new claim').get('uid')
         if not is_name(self.claim):
             raise RuntimeError('the new claim has a missing or malformed uid')
         self._note(claim=self.claim)
-        cloud.wait_for(self._bound)
+        cloud_api.wait_for(self._bound)
         self._note(volume=self.volume, volume_uid=self.identity.volume_uid)
         if self._attached():
             raise WriterFence('the new volume is attached before its first Pod')
@@ -138,7 +139,7 @@ class Replacement:
         """Whether the claim of this restore has its new volume. Every later call must find the same identity."""
         claim = self.unit._get('persistentvolumeclaims')
         if (not claim or claim['metadata']['uid'] != self.claim
-                or cloud.section(claim['metadata'], 'annotations', 'annotations of the new claim').get(RESTORE) != self.operation):
+                or section(claim['metadata'], 'annotations', 'annotations of the new claim').get(RESTORE) != self.operation):
             raise WriterFence('the claim of the restore is gone or was replaced')
         matched = self.unit._match(claim)
         if not matched:
@@ -156,7 +157,7 @@ class Replacement:
         metadata, spec = volume['metadata'], volume['spec']
         if {name, identity.volume_uid, identity.disk} & self.known:
             raise WriterFence('the claim was bound to a volume that existed before; an existing volume is never used')
-        if cloud.section(metadata, 'annotations', 'annotations of the new volume').get(PROVISIONER) != identity.driver:
+        if section(metadata, 'annotations', 'annotations of the new volume').get(PROVISIONER) != identity.driver:
             raise WriterFence('the new volume was not provisioned by its CSI driver for this claim')
         if metadata.get('deletionTimestamp') or spec.get('accessModes') != ['ReadWriteOncePod']:
             raise RuntimeError('the new volume is being deleted or is not ReadWriteOncePod')
@@ -166,7 +167,7 @@ class Replacement:
 
     def fill(self, archive, manifest):
         job = {'mode': 'restore', 'unit': self.unit.unit, **{name: manifest[name] for name in ('epoch', 'size', 'sha256')}}
-        with cloud_snapshot.maintenance_pod(self.unit, job, 'the new volume was not registered', 'restore', tunnel=Delivery) as delivery:
+        with cloud_maintenance.maintenance_pod(self.unit, job, 'the new volume was not registered', 'restore', tunnel=Delivery) as delivery:
             if not self._bound():
                 raise WriterFence('the claim of the restore is not bound any more')
             delivery.deliver(archive, job)
@@ -186,7 +187,7 @@ class Replacement:
     def register(self):
         """Compare and set: the volume is registered only for the ledger, the bucket and the cluster that the restore was made for."""
         loss, unit = self.loss, self.unit
-        cloud.wait_for(lambda: not self._attached())
+        cloud_api.wait_for(lambda: not self._attached())
         refuse(host_file_blockers(unit.root) + storage_blockers(unit.snapshots, loss.row))
         refuse(self._blockers())
         with writing(loss.state) as connection:
@@ -202,7 +203,7 @@ class Replacement:
                        (self.volume, *self.identity, loss.bot, unit.unit, unit.cluster.target, unit.volume, *unit.identity))
 
 
-class Delivery(cloud_snapshot.Tunnel):
+class Delivery(cloud_maintenance.Connection):
     """Hands the archive to the Pod. Only its status counts, because the answer to an upload can be lost and proves no restore."""
 
     def _send(self, archive, size):
@@ -216,22 +217,13 @@ class Delivery(cloud_snapshot.Tunnel):
 
     def deliver(self, archive, job):
         expected = {'state': 'restored', **{name: job[name] for name in ('unit', 'epoch', 'size', 'sha256')}}
-        heard, sent = time.monotonic(), 0
-        deadline = heard + cloud_snapshot.BUILD
-        while time.monotonic() < deadline:
-            try:
-                report = checked(self.client.get(self._url('/status')))
-                heard = time.monotonic()
-            except httpx.TransportError:
-                self.unit._running()
-                if time.monotonic() - heard > cloud_snapshot.SILENCE:
-                    raise cloud.Unconfirmed(f'no answer over the port-forward for {cloud_snapshot.SILENCE} seconds; see {self.unit.log}') from None
-                report = {'state': 'checking'}
+        sent = 0
+        for report in self.reports('checking'):
             match report:
                 case {'state': 'checking' | 'receiving' | 'installing'}:
-                    time.sleep(cloud_snapshot.POLL)
+                    time.sleep(cloud_maintenance.POLL)
                 case {'state': 'waiting'}:
-                    if sent == cloud_snapshot.TRANSFERS:
+                    if sent == cloud_maintenance.TRANSFERS:
                         raise RuntimeError(f'the archive did not arrive intact in {sent} transfers')
                     sent += 1
                     self._send(archive, job['size'])
@@ -241,7 +233,7 @@ class Delivery(cloud_snapshot.Tunnel):
                     return
                 case _:
                     raise RuntimeError('unexpected answer of the maintenance Pod')
-        raise cloud.Unconfirmed(f'the maintenance Pod did not finish the restore in {cloud_snapshot.BUILD} seconds')
+        raise Unconfirmed(f'the maintenance Pod did not finish the restore in {cloud_maintenance.BUILD} seconds')
 
 
 def restore(root, bot, identity, epoch, lost_volume, *, writer_fenced, ledger_current, owner_mode=False):

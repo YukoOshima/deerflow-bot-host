@@ -9,9 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from bot_host.cloud import cloud
+from bot_host.cloud import cloud_volumes
 from bot_host.cloud.cloud import Cluster, KubernetesRuntime
-from bot_host.cloud.cloud_journal import VolumeIdentity, is_name
+from bot_host.cloud.cloud_api import is_name
+from bot_host.cloud.cloud_volumes import VolumeIdentity
 from bot_host.ledger.control import VOLUME_IDENTITY, volume_identity_columns
 from bot_host.snapshots.unit_recovery import (
     continuity_blockers,
@@ -90,7 +91,7 @@ def open_restore(root, bot):
 
 def attached_nodes(unit, *others):
     """Nodes that still have the lost volume or one of the others, by one listing: another one could differ from the validated answer."""
-    return cloud.attached_nodes(unit.cluster, {unit.volume, unit.identity.disk, *others} - {None})
+    return cloud_volumes.attached_nodes(unit.cluster, {unit.volume, unit.identity.disk, *others} - {None})
 
 
 def cluster_blockers(unit, *others):

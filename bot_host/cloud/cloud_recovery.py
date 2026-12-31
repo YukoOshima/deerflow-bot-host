@@ -18,17 +18,17 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from bot_host.cloud.cloud import BOOT_LABEL, Cluster
+from bot_host.cloud.cloud_api import is_name
 from bot_host.cloud.cloud_journal import (
     UNSCHEDULED,
-    VolumeIdentity,
     WriterFence,
     attestation,
-    is_name,
     stop_evidence,
 )
 from bot_host.cloud.cloud_replace import discard, restore
 from bot_host.cloud.cloud_restore import verify_restore
 from bot_host.cloud.cloud_snapshot import snapshot
+from bot_host.cloud.cloud_volumes import VolumeIdentity
 from bot_host.ledger.control import Control
 
 

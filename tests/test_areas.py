@@ -9,9 +9,7 @@ from bot_host.units.runtime import ROOT
 
 PRODUCT = ROOT / 'bot_host'
 # An area may import the areas before it only.
-ORDER = ('process', 'owner', 'im', 'webhook', 'units', 'ledger', 'snapshots', 'cloud', 'edge', 'desk')
-# The acceptance run drives a whole Host, and the Host starts cloud units. So today these two areas form a cycle.
-KNOWN = {('bot_host/cloud/cloud_acceptance.py', 'edge')}
+ORDER = ('process', 'owner', 'im', 'webhook', 'units', 'ledger', 'snapshots', 'cloud', 'edge', 'desk', 'cloud_acceptance')
 
 
 def area(name):
@@ -68,9 +66,8 @@ def test_areas_import_in_one_direction():
     assert not misplaced
     assert {own for _, own, _ in pairs} | {other for *_, other in pairs} <= set(ORDER)
     backwards = {(file, other) for file, own, other in pairs if ORDER.index(other) > ORDER.index(own)}
-    assert backwards == KNOWN, 'an area imports a later one, or a known exception is gone and must leave the list'
-    assert not cycles({pair for pair in pairs if (pair[0], pair[2]) not in KNOWN})
-    assert cycles(pairs) == {'cloud', 'edge'}
+    assert not backwards, 'an area imports a later one'
+    assert not cycles(pairs)
 
 
 @pytest.mark.parametrize('text', ['import bot_host.edge.host', 'from bot_host.edge import host', 'from ..edge import host', 'from .. import edge',
