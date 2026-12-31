@@ -1,7 +1,6 @@
-/** The files that a Bot wrote. The Host reads them from its disk, so nothing here wakes the Bot. */
-import {contentOf, filesOf, Refused} from './api.mjs';
-import {button, focusOn, icon, iconButton, node, show} from './dom.mjs';
-import {markdownView} from './markdown.mjs';
+/** One file on top of the chat. The conversation stays where it is. */
+import {markdownView} from '../markdown/view.mjs';
+import {button, focusOn, icon, iconButton, node, show} from '../ui/dom.mjs';
 
 const PREVIEW = 200000;
 const PICTURES = {png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp'};
@@ -14,9 +13,8 @@ function freeLater(address, signal) {
   signal.addEventListener('abort', free, {once: true});
 }
 
-const nameOf = path => path.slice(path.lastIndexOf('/') + 1);
-const endingOf = path => nameOf(path).includes('.') ? path.slice(path.lastIndexOf('.') + 1).toLowerCase() : '';
-const sizeOf = bytes => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+export const fileName = path => path.slice(path.lastIndexOf('/') + 1);
+const endingOf = path => fileName(path).includes('.') ? path.slice(path.lastIndexOf('.') + 1).toLowerCase() : '';
 
 /** The text of a file, or null if it is something else. */
 function textOf(content) {
@@ -28,49 +26,7 @@ function textOf(content) {
   }
 }
 
-export function filesPanel({text, locale, signal, ask, lost}, bot) {
-  const identity = {bot: bot.bot, route: bot.route};
-  let asked = 0;
-  let files = null;
-  const list = node('ul', {className: 'files'});
-  const problem = node('p', {role: 'alert', className: 'problem', hidden: true});
-  const note = node('p', {role: 'status', className: 'note', hidden: true});
-  const reload = button(text.filesReload, {onclick: () => void load()});
-  const panel = node('div', {className: 'panel', hidden: true, id: 'files', ariaLabel: text.files}, node('div', {className: 'work'},
-    node('div', {className: 'between'}, node('p', {className: 'note'}, text.filesHint), reload), problem, note, list));
-  panel.setAttribute('role', 'region');
-  const toggle = button(text.files, {className: 'plain', ariaExpanded: 'false', onclick() {
-    panel.hidden = !panel.hidden;
-    toggle.ariaExpanded = String(!panel.hidden);
-    if (!panel.hidden) void load();
-  }}, icon('files'), text.files);
-  toggle.setAttribute('aria-controls', panel.id);
-
-  async function load() {
-    const mine = asked += 1;
-    if (!files) show(note, text.loading);
-    try {
-      const found = await ask('files', identity, signal, filesOf);
-      if (mine !== asked) return;
-      show(problem, '');
-      draw(found);
-    } catch (error) {
-      if (signal.aborted || lost(error) || mine !== asked) return;
-      show(note, '');
-      show(problem, error instanceof Refused && error.kind === 'unsupported' ? text.filesUnsupported : text.filesUnavailable);
-    }
-  }
-  function draw(found) {
-    show(note, !found.files.length ? text.filesEmpty : found.more ? text.filesMore : '');
-    const looks = JSON.stringify(found.files);
-    if (looks === files) return;
-    files = looks;
-    list.replaceChildren(...found.files.map(({path, size, modified}) => node('li', {}, button('', {className: 'plain', onclick: () => view(path)}, icon('files'),
-      node('span', {className: 'words'}, node('span', {}, nameOf(path)),
-        node('span', {className: 'note small'}, [path.slice(0, path.lastIndexOf('/')), sizeOf(size), new Date(modified * 1000).toLocaleString(locale, {dateStyle: 'medium', timeStyle: 'short'})].join(' · ')))))));
-  }
-
-  // One file on top of the chat. The conversation stays where it is.
+export function fileViewer({text, signal, desk, lost}, bot) {
   let shown = 0;
   let content = null;
   let path = '';
@@ -99,13 +55,13 @@ export function filesPanel({text, locale, signal, ask, lost}, bot) {
     clear();
     const mine = shown;
     path = wanted;
-    show(title, nameOf(path));
+    show(title, fileName(path));
     show(failed, '');
     show(hint, text.loading);
     if (!viewer.open) viewer.showModal();
     focusOn(title);
     try {
-      const found = await ask('file', {...identity, path: wanted}, signal, contentOf(wanted));
+      const found = await desk.file(bot, wanted, signal);
       if (mine !== shown) return;
       content = found;
       save.hidden = false;
@@ -120,7 +76,7 @@ export function filesPanel({text, locale, signal, ask, lost}, bot) {
     const type = PICTURES[endingOf(path)];
     if (type) {
       picture = URL.createObjectURL(new Blob([content], {type}));
-      page.replaceChildren(node('img', {src: picture, alt: nameOf(path), onerror() {
+      page.replaceChildren(node('img', {src: picture, alt: fileName(path), onerror() {
         page.replaceChildren();
         show(hint, text.fileNoPreview);
       }}));
@@ -138,9 +94,9 @@ export function filesPanel({text, locale, signal, ask, lost}, bot) {
   /** The type keeps the browser from opening a file of the Bot as a page of DeerFlow. */
   function download() {
     const address = URL.createObjectURL(new Blob([content], {type: 'application/octet-stream'}));
-    node('a', {href: address, download: nameOf(path)}).click();
+    node('a', {href: address, download: fileName(path)}).click();
     freeLater(address, signal);
   }
 
-  return {toggle, panel, viewer, view, refresh() { if (!panel.hidden) void load(); }};
+  return {element: viewer, view};
 }

@@ -1,17 +1,18 @@
 /** The form for a new Bot. It asks for a face and a name; the rest starts with the defaults of the Host. */
-import {optionsOf, Refused, registeredOf} from './api.mjs';
-import {avatar, avatarPicker, randomAvatar} from './avatar.mjs';
-import {button, focused, focusOn, node, show} from './dom.mjs';
-import {topBar} from './list.mjs';
+import {refusedAs} from './desk/client.mjs';
+import {avatar, avatarPicker, randomAvatar} from './ui/avatar.mjs';
+import {button, focused, focusOn, node, show} from './ui/dom.mjs';
+import {topBar} from './ui/parts.mjs';
 
 const FACES = {research: 'hexagon:blue', writing: 'cloud:pink', notes: 'square:orange', learning: 'drop:teal'};
 /** These two reach outside the Bot. They stay off until the owner turns them on. */
 const OFF = ['bash', 'external_write'];
 
 export function openCreate(app) {
-  const {text, session, signal, ask, lost, go, refresh} = app;
+  const {text, session, signal, desk, lost, go, refresh} = app;
+  const kept = session.own('create', () => ({draft: null})); // also after the page was left
   // `sent` is a request without a known end. It is repeated as it was, with its ID, so it never makes a second Bot.
-  const draft = session.creation ??= {avatar: randomAvatar(), name: '', instructions: null, sent: null};
+  const draft = kept.draft ??= {avatar: randomAvatar(), name: '', instructions: null, sent: null};
   let options = null;
   let offline = false;
   let creating = false;
@@ -71,7 +72,7 @@ export function openCreate(app) {
   async function load() {
     again.disabled = true;
     try {
-      options = await ask('options', {}, signal, optionsOf);
+      options = await desk.options(signal);
       offline = false;
     } catch (error) {
       if (signal.aborted || lost(error)) return;
@@ -91,16 +92,16 @@ export function openCreate(app) {
     trouble = '';
     update();
     try {
-      const made = await ask('create', draft.sent, signal, registeredOf);
+      const made = await desk.create(draft.sent, signal);
       const {display_name, instructions: words, policy} = draft.sent;
-      session.creation = null;
+      kept.draft = null;
       go.chat({...made, display_name, instructions: words, policy, phase: 'stopped'});
       void refresh();
       return;
     } catch (error) {
       if (signal.aborted || lost(error, true)) return;
-      const full = error instanceof Refused && error.kind === 'limit';
-      const refused = full || error instanceof Refused && error.kind === 'gone';
+      const full = refusedAs(error, 'limit');
+      const refused = full || refusedAs(error, 'gone');
       trouble = full ? 'createLimit' : refused ? 'createRefused' : 'createUnknown';
       if (refused) {
         draft.sent = null;

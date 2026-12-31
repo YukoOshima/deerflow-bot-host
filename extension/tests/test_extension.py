@@ -8,6 +8,8 @@ import threading
 import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from graphlib import TopologicalSorter
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,7 +27,9 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 
 import deerflow_extension_bots as package
+from deerflow_extension_bots import desk as desk_client
 from deerflow_extension_bots import router
+from deerflow_extension_bots.operations import OPERATIONS
 from fake_desk import FakeDesk, frame
 
 USER = '11111111-1111-4111-8111-111111111111'
@@ -286,7 +290,7 @@ def test_a_lost_answer_is_not_the_same_as_a_desk_that_was_never_reached(gateway,
 
 
 def test_an_answer_without_end_is_unavailable(gateway, desk, monkeypatch):
-    monkeypatch.setattr(router, 'ANSWER_LIMIT', 1)
+    monkeypatch.setattr(desk_client, 'ANSWER_LIMIT', 1)
     assert (post(gateway, 'bots', {}).status_code, len(desk.requests)) == (503, 1)
 
 
@@ -317,7 +321,7 @@ def test_an_absent_desk_is_unavailable(gateway, desk):
 
 @pytest.mark.parametrize(('operation', 'body', 'status'), [('history', CHAT, 503), ('item', MOVE, 504), ('update', CHANGES['update'], 504)])
 def test_a_hanging_desk_is_given_up_and_blocks_nobody(gateway, desk, monkeypatch, operation, body, status):
-    monkeypatch.setitem(router.ANSWER_WAIT, operation, 1)
+    monkeypatch.setitem(OPERATIONS, operation, replace(OPERATIONS[operation], wait=1))
     with ThreadPoolExecutor(8) as pool:
         waiting = [pool.submit(post, gateway, operation, {**body, 'bot': 'hang'}) for _ in range(8)]
         until(lambda: desk.open == 8)
@@ -329,15 +333,14 @@ def test_a_hanging_desk_is_given_up_and_blocks_nobody(gateway, desk, monkeypatch
 
 
 def test_every_wait_has_an_end_and_fits_what_is_in_front_of_it():
-    assert router.ANSWER_WAIT.keys() == router.SHAPES.keys()
     # 60 seconds: the page's own limit for Items. 30 seconds: the Next.js proxy, for everything else.
-    assert router.IDLE_LIMIT < router.ANSWER_WAIT['item'] == router.ANSWER_WAIT['items'] < 60
-    assert all(wait < 30 for operation, wait in router.ANSWER_WAIT.items() if operation not in router.ITEMS)
+    assert desk_client.IDLE_LIMIT < OPERATIONS['item'].wait == OPERATIONS['items'].wait < 60
+    assert all(operation.wait < 30 for operation in OPERATIONS.values() if not operation.item)
 
 
 def test_an_item_may_answer_later_than_an_idle_stream(gateway, desk, monkeypatch):
-    monkeypatch.setattr(router, 'IDLE_LIMIT', .2)
-    monkeypatch.setitem(router.ANSWER_WAIT, 'items', 2)
+    monkeypatch.setattr(desk_client, 'IDLE_LIMIT', .2)
+    monkeypatch.setitem(OPERATIONS, 'items', replace(OPERATIONS['items'], wait=2))
     started = time.monotonic()
     assert post(gateway, 'items', {**SELECTION, 'bot': 'hang'}).status_code == 504 and time.monotonic() - started > 1.5
 
@@ -397,7 +400,7 @@ def test_install_contributes_one_page_and_one_route():
 STATIC = HERE.parent / 'deerflow_extension_bots/static'
 
 
-@pytest.mark.parametrize('file', sorted(STATIC.glob('*.mjs')), ids=lambda file: file.name)
+@pytest.mark.parametrize('file', sorted(STATIC.rglob('*.mjs')), ids=lambda file: file.relative_to(STATIC).as_posix())
 def test_a_browser_module_keeps_no_state_outside_its_mount(file):
     code = file.read_text()
     assert not re.search(r'^(export )?(let|var) ', code, re.MULTILINE)
@@ -405,9 +408,38 @@ def test_a_browser_module_keeps_no_state_outside_its_mount(file):
     assert not re.search(r'localStorage|sessionStorage|indexedDB|innerHTML *=|\bwindow\b|globalThis', code)
 
 
+def relative_paths(code):
+    """Every quoted relative path, in a comment too. So the form and the line breaks of an import do not matter."""
+    return re.findall(r"""['"`](\.{1,2}/[^'"`]+)['"`]""", code)
+
+
+@pytest.mark.parametrize('code', [
+    "import {a} from '../page.mjs';", "import {\n  a,\n} from '../page.mjs';", "import {a}\n  from '../page.mjs'", 'import {a} from "../page.mjs";',
+    "import '../page.mjs';", "export * from '../page.mjs';", "export {a} from '../page.mjs';", "const page = () => import('../page.mjs');",
+    "import /* the page */ ('../page.mjs');"])
+def test_an_import_of_a_quoted_relative_path_is_seen_in_every_form(code):
+    assert relative_paths(code) == ['../page.mjs']
+
+
+def test_browser_modules_depend_in_one_direction():
+    """The parts do not know the page, `ui`, `desk` and `markdown` know no part, and no module imports itself through others."""
+    root = STATIC.resolve()
+    imports = {file.relative_to(root).as_posix(): [
+        (file.parent / target).resolve().relative_to(root).as_posix() for target in relative_paths(file.read_text())]
+        for file in root.rglob('*.mjs')}
+    below = {'ui': {'ui'}, 'desk': {'desk'}, 'markdown': {'markdown', 'ui'}, 'shell': {'shell', 'desk', 'ui'}, 'items': {'items', 'desk', 'ui'},
+             'files': {'files', 'markdown', 'desk', 'ui'}, 'settings': {'settings', 'desk', 'ui'}, 'chat': {'chat', 'items', 'files', 'markdown', 'desk', 'ui'}}
+    for file, targets in imports.items():
+        assert set(targets) <= imports.keys(), file  # './a.mjs?x' would be another module
+        folder = file.rpartition('/')[0]
+        assert not folder or {target.rpartition('/')[0] for target in targets} <= below[folder], file
+        assert 'page.mjs' not in targets, file
+    TopologicalSorter(imports).prepare()  # raises on a cycle
+
+
 def test_the_manifest_names_every_browser_file():
     manifest = json.loads((STATIC.parent / 'ui_manifest.json').read_text())
-    assert manifest['files'] == sorted(f'static/{file.name}' for file in STATIC.iterdir()) and manifest['entry'] in manifest['files']
+    assert manifest['files'] == sorted(f'static/{file.relative_to(STATIC).as_posix()}' for file in STATIC.rglob('*') if file.is_file()) and manifest['entry'] in manifest['files']
 
 
 def test_browser_modules():

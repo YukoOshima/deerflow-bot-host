@@ -1,6 +1,6 @@
 [project]
 name = "deerflow-extension-bots"
-version = "0.0.1"
+version = "0.1.1"
 description = "A Bots page for the DeerFlow workspace, in front of a Bot Host"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -17,3 +17,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["deerflow_extension_bots"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/docs"]

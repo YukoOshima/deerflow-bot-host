@@ -1,18 +1,8 @@
 /** The list of Bots. */
-import {avatar} from './avatar.mjs';
-import {arrange, button, icon, iconButton, node, show} from './dom.mjs';
-import {setMood} from './face.mjs';
-
-export const nameOf = bot => bot.display_name || bot.bot;
-export const keyOf = ({bot, route}) => JSON.stringify([bot, route]);
-export const latestOf = (bots, bot) => bots.find(entry => keyOf(entry) === keyOf(bot));
-
-/** The row above a page: the way back, and whose Bots these are. */
-export function topBar({text, go}, from) {
-  const back = button(text.back, {className: 'plain', onclick: () => go.home(from)}, icon('back'), text.back);
-  return {back, element: node('div', {className: 'between bar'}, back, node('p', {className: 'note'}, text.ownerDesk))};
-}
-export const backButton = ({text, go}, from) => iconButton('back', text.back, {onclick: () => go.home(from)});
+import {keyOf, nameOf} from './desk/bots.mjs';
+import {avatar} from './ui/avatar.mjs';
+import {arrange, button, icon, node, show} from './ui/dom.mjs';
+import {setMood} from './ui/face.mjs';
 
 function stateOf(bot, text) {
   if (bot.deleting) return bot.phase === 'blocked' ? ['blocked', text.cleanupShort] : ['deleting', text.deleting];

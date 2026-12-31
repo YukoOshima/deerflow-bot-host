@@ -1,7 +1,9 @@
 """The workspace chooses neither the account nor a token, and learns only its access state."""
+from dataclasses import replace
+
 import pytest
 import test_extension
-from test_extension import HEADERS, USER, post, router
+from test_extension import HEADERS, OPERATIONS, USER, desk_client, post
 
 desk, gateway = test_extension.desk, test_extension.gateway
 
@@ -39,14 +41,14 @@ def test_no_private_details_in_errors_or_unknown_states(gateway, desk, operation
 
 @pytest.mark.parametrize(('operation', 'status', 'code'), [('access', 503, 'unavailable'), ('connect', 504, 'no_answer')])
 def test_an_oversized_answer_is_not_a_grant(gateway, desk, monkeypatch, operation, status, code):
-    monkeypatch.setattr(router, 'ANSWER_LIMIT', 64)
+    monkeypatch.setattr(desk_client, 'ANSWER_LIMIT', 64)
     desk.prepared[operation] = 200, {'state': 'ready', 'extra': 'x' * 64}
     result = post(gateway, operation, {})
     assert (result.status_code, result.json()) == (status, {'code': code})
 
 
 def test_a_connect_timeout_does_not_retry_or_promise_nothing_changed(gateway, desk, monkeypatch):
-    monkeypatch.setitem(router.ANSWER_WAIT, 'connect', 1)
+    monkeypatch.setitem(OPERATIONS, 'connect', replace(OPERATIONS['connect'], wait=1))
     desk.held.add('connect')
     result = post(gateway, 'connect', {})
     assert (result.status_code, result.json()) == (504, {'code': 'no_answer'})

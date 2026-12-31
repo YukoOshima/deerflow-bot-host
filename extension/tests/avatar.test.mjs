@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import {getEventListeners} from 'node:events';
 import {afterEach, beforeEach, test} from 'node:test';
 
-import {avatar} from '../deerflow_extension_bots/static/avatar.mjs';
-import {setMood, watchPointer} from '../deerflow_extension_bots/static/face.mjs';
+import {avatar} from '../deerflow_extension_bots/static/ui/avatar.mjs';
+import {setMood, watchPointer} from '../deerflow_extension_bots/static/ui/face.mjs';
 import {closePage, newPage} from './dom.mjs';
 
 let page;

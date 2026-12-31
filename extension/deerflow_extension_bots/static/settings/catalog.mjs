@@ -1,5 +1,5 @@
 /** The choices of a Bot: model, skills, tools and MCP tools. */
-import {button, focusOn, icon, node, show} from './dom.mjs';
+import {button, focusOn, icon, node, show} from '../ui/dom.mjs';
 
 export const SKILLS = ['summarize', 'translate', 'plan'];
 
