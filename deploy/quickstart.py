@@ -201,6 +201,21 @@ def installed(checkout):
     return any(isinstance(name, str) and normal(re.match(r'[\w.-]*', name)[0]) == DISTRIBUTION for name in names)
 
 
+def newest_release():
+    """The tag of the newest version on PyPI. A tag alone can be one that was never published.
+
+    It is still installed from Git: the manager of DeerFlow keeps the old code when a Git source is replaced by a version from PyPI.
+    """
+    try:
+        with urllib.request.urlopen(f'https://pypi.org/pypi/{DISTRIBUTION}/json', timeout=60) as answer:
+            version = json.loads(answer.read(1 << 24))['info']['version']
+    except (OSError, ValueError, KeyError, TypeError):
+        version = None
+    if not isinstance(version, str) or not re.fullmatch(r'\d+(\.\d+)+', version):
+        raise QuickstartError('cannot read the newest version of the Bots page from PyPI; is this Mac online?')
+    return f'{EXTENSION}@refs/tags/v{version}'  # in full, so that a branch of the same name does not count
+
+
 def page_source(value):
     """A directory, or a Git URL with the full commit. Without a commit the manager keeps the locked one, and refuses the same URL a second time."""
     if Path(value).expanduser().is_dir():
@@ -214,6 +229,8 @@ def page_source(value):
     answer = quiet('git', '-c', 'credential.helper=', 'ls-remote', url, wanted, wanted + '^{}', GIT_TERMINAL_PROMPT='0')
     lines = [line.split('\t') for line in answer.stdout.splitlines() if line.count('\t') == 1] if answer and not answer.returncode else []
     names = [f'refs/tags/{wanted}^{{}}', f'refs/tags/{wanted}', f'refs/heads/{wanted}'] if found[2] else ['HEAD']
+    if wanted.startswith('refs/tags/'):
+        names = [wanted + '^{}', wanted]
     commit = next((commit for name in names for commit, ref in lines if ref == name and re.fullmatch('[0-9a-f]{40}', commit)), None)
     if not commit:
         raise QuickstartError(f'cannot read {wanted} of {url}; is this Mac online?')
@@ -508,7 +525,7 @@ def command_line():
     parser.add_argument('--port', type=int, help='port of the desk on 127.0.0.1, for a new instance (default: 8787)')
     parser.add_argument('--origin', help='address of DeerFlow in the browser, for a new instance (default: http://localhost:2026)')
     parser.add_argument('--gateway', help='address of the DeerFlow Gateway, for a new instance (default: http://127.0.0.1:8001)')
-    parser.add_argument('--extension', default=EXTENSION, help='source of the Bots page: a local directory, or git+https://HOST/PATH[@BRANCH, @TAG or @COMMIT]')
+    parser.add_argument('--extension', help='source of the Bots page: a local directory, or git+https://HOST/PATH[@BRANCH, @TAG or @COMMIT] (default: the newest release)')
     return parser
 
 
@@ -523,7 +540,7 @@ def quickstart(options):
     if not entry and installed(checkout):
         raise QuickstartError(f'DeerFlow has the package of the Bots page, but {config} has no entry for it. Add this to the end of its `plugins:`, then run this again:\n'
                               f'- name: bots\n  package: {DISTRIBUTION}\n  use: {ENTRY_POINT}\n  config: {{}}')
-    options.extension = page_source(options.extension)
+    options.extension = page_source(options.extension or newest_release())
     current = options.prefix / 'current'
     settings = check_instance(options, current.resolve() if current.exists() else None)
     page = f'http://127.0.0.1:{settings.port if settings else options.port}'
