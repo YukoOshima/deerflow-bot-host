@@ -528,13 +528,14 @@ def test_revocation_during_a_boot_never_dispatches(service, classic, monkeypatch
             time.sleep(.01)
         raise RuntimeError('Gateway failed')
 
+    real = unit.resume
     monkeypatch.setattr(unit, 'resume', resume)
     service.execute('send', 'chat', '1', 'hello')
     assert started.wait(5)
     classic.disabled.add(ALICE)
     until(lambda: worker.phase == 'stopped' and not worker.revoked.is_set(), timeout=5)
     assert not worker.error and service.store.pending('heron')['run_id'] is None
-    monkeypatch.undo()
+    monkeypatch.setattr(unit, 'resume', real)  # `undo` would also restore the long waits of the Host
     classic.disabled.clear()
     assert reply(service, 1) == 'ok'
 
