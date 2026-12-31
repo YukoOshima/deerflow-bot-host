@@ -7,9 +7,9 @@ Real parts: the native DeerFlow frontend (`next build` and `next start`), a Clas
 ## Run
 
 ```sh
-.venv/bin/python -I owner_browser.py all --source /path/to/deer-flow       # snapshot, build and run
-.venv/bin/python -I owner_browser.py run --source /path/to/deer-flow       # again with the same build
-node --test owner_browser_audit.test.mjs                                   # the detector rules alone
+.venv/bin/python -I drills/owner_browser.py all --source /path/to/deer-flow       # snapshot, build and run
+.venv/bin/python -I drills/owner_browser.py run --source /path/to/deer-flow       # again with the same build
+node --test drills/owner_browser_audit.test.mjs                                   # the detector rules alone
 ```
 
 It needs `setup.sh` to have run, the frontend packages installed in the source checkout, and Playwright's Chromium. A build takes about 1.5 minutes. A run takes a few minutes, because it waits for the product's real 30-second owner checks. The exit code is 0 only if every verdict passes.
@@ -62,7 +62,7 @@ Each check of absence follows a check that the same data was visible before, or 
 
 ## Signed-in browser result
 
-All 39 checks passed with DeerFlow `aa03b842e` and Bot Host `87fc5e4`. The [recorded run](evidence/owner_browser.json) found no drift during the build or run. The only uncommitted file in its snapshots was `native_browser.py`, which belongs to the drill. The findings below are from the earlier run with DeerFlow `afb20b462` and Bot Host `b4c7a25`.
+All 39 checks passed with DeerFlow `aa03b842e` and Bot Host `87fc5e4`. The [recorded run](evidence/owner_browser.json) found no drift during the build or run. The only uncommitted file in its snapshots was `drills/native_browser.py`, which belongs to the drill. The findings below are from the earlier run with DeerFlow `afb20b462` and Bot Host `b4c7a25`.
 
 - With the suspended account's session still present, the login page explained the suspension and B signed in without clearing cookies. The earlier HTTP 500 on DeerFlow `e1a2f5d92` came from rendering a client context's provider directly in a server layout. The layout now renders a named client component.
 - Signing out from Settings no longer carried an open dialog into the next account. Both `settings_dialog_reopened` and `page_errors` were empty.

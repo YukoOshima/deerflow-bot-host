@@ -4,7 +4,7 @@
  * origin, and every other /api call stays a classic one. No query of the page has a key of that origin, so any Bot
  * data in the client cache is a crossing.
  */
-import {audit, ownersOf, reconcile} from '../native_browser_audit.mjs';
+import {audit, ownersOf, reconcile} from '../drills/native_browser_audit.mjs';
 
 export const ROUTE = '/api/extensions/bots/';
 export const OPERATIONS = ['bots', 'history', 'send', 'stream'];

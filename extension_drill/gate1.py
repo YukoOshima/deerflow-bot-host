@@ -23,7 +23,7 @@ import drill
 from drill import native, owned
 
 DRILL = ('extension_drill/gate1.py', 'extension_drill/gate1.mjs', 'extension_drill/gate1_audit.mjs', 'extension_drill/gate1_observe.mjs', 'extension_drill/drill.py', 'extension_drill/browser.mjs',
-         'native_browser.py', 'native_browser_audit.mjs', 'native_browser_observe.mjs', 'owner_browser.py')
+         'drills/native_browser.py', 'drills/native_browser_audit.mjs', 'drills/native_browser_observe.mjs', 'drills/owner_browser.py')
 ROUNDS = 6
 VISITS = [1, 3, 3, 3, 3, 3, 'rapid']
 # The outcome of each classic step in both variants. Other fields are only compared.

@@ -25,15 +25,15 @@ sys.path[:0] = [str(ROOT), str(ROOT / 'extension/tests')]
 
 from fake_desk import FakeDesk
 
-import native_browser as native
-import owner_browser as owned
+from drills import native_browser as native
+from drills import owner_browser as owned
 
 WORK = ROOT / '.state-bots-extension'
 PACKAGE = ROOT / 'extension/deerflow_extension_bots'
 NGINX_IMAGE = 'nginx:1.31.2-alpine'
 TIME_LIMIT = 1200
 DRILL = (*(f'extension_drill/{name}' for name in ('drill.py', 'drill.mjs', 'hop.mjs', 'browser.mjs', 'drill_control.py')),
-         'extension/tests/fake_desk.py', 'native_browser_items.mjs', 'owner_browser_audit.mjs')
+         'extension/tests/fake_desk.py', 'drills/native_browser_items.mjs', 'drills/owner_browser_audit.mjs')
 NAMES = {'A': 'Alder', 'B': 'Birch'}
 
 
@@ -69,7 +69,7 @@ class Services(owned.Services):
     def start_host(self):
         code = self.work / 'host'
         host = native.spawn(self.stack, 'host', owned.isolated(
-            [code], 'native_browser_host', '--root', self.state, '--idle', 900, '--owner-gateway', self.gateway, 'serve'), self.root,
+            [code], 'drills.native_browser_host', '--root', self.state, '--idle', 900, '--owner-gateway', self.gateway, 'serve'), self.root,
             cwd=code, env=native.clean_env(HOME=str(self.root)))
         native.ready(host, (self.state / 'control.sock').exists)
 

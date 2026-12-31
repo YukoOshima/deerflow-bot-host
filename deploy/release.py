@@ -20,7 +20,9 @@ MANIFEST = 'RELEASE.json'
 INSTALLED = 'INSTALLED.json'
 EXECUTABLE = {'deploy/botctl'}
 TIMESTAMP = 315532800
-SIBLING = re.compile(r'[\w-]+\.(py|html|js|mjs|css|json|sql)', re.ASCII)
+PACKAGE = 'bot_host'
+FILE = re.compile(r'([\w-]+/)*[\w-]+\.(py|html|js|mjs|css|json|sql)', re.ASCII)
+MODULE = re.compile(r'\w+(\.\w+)+', re.ASCII)
 FULL_COMMIT = re.compile('[0-9a-f]{40}')
 GUIDE = re.compile(r'\]\(([\w-]+\.md)[)#]', re.ASCII)
 PIN = re.compile(r'^([\w.-]+)==([^\s;]+)', re.ASCII | re.MULTILINE)
@@ -50,31 +52,50 @@ def settings(root):
     return release
 
 
+def imported(name):
+    """The files that the import of a dotted name can load: the module, and every package on the way to it."""
+    parts = name.split('.')
+    paths = ['/'.join(parts[:length]) for length in range(1, len(parts) + 1)]
+    return {file for path in paths for file in (f'{path}.py', f'{path}/__init__.py')}
+
+
 def references(root, name):
-    """Root files that a module imports, at any depth of its code, or names in a string such as consumer.py.
+    """Files that a module imports, at any depth of its code, or names in a string: a file such as desk.html, from the
+    root or beside the module, or a module that it starts as a process, such as bot_host.edge.consumer.
 
     For a guide, the guides that it links to. A missing one stops the build.
     """
     if name.endswith('.md'):
         return set(GUIDE.findall((root / name).read_text()))
-    found = set()
+    folder = PurePosixPath(name).parent
+    found = {str(parent / '__init__.py') for parent in (folder, *folder.parents)}
     for node in ast.walk(ast.parse((root / name).read_text(), name)):
         if isinstance(node, ast.Import):
-            found.update(alias.name.partition('.')[0] + '.py' for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            found.add(node.module.partition('.')[0] + '.py')
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and SIBLING.fullmatch(node.value):
-            found.add(node.value)
+            found.update(*(imported(alias.name) for alias in node.names))
+        elif isinstance(node, ast.ImportFrom):
+            package = folder.parts[:len(folder.parts) - node.level + 1] if node.level else ()
+            module = '.'.join([*package, *([node.module] if node.module else [])])
+            found.update(*(imported(f'{module}.{alias.name}') for alias in node.names))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if FILE.fullmatch(node.value):
+                found.update((node.value, str(folder / node.value)))
+            if MODULE.fullmatch(node.value):
+                found.update(imported(node.value))
     return {candidate for candidate in found if (root / candidate).is_file()}
+
+
+def developed(name, development):
+    """Whether a file is a test, or listed as development by itself or by a directory such as drills/."""
+    return PurePosixPath(name).name.startswith('test_') or any(
+        name == entry or entry.endswith('/') and name.startswith(entry) for entry in development)
 
 
 def select(root, files):
     """The files of a release: the closure of the entry points and guides plus the listed assets."""
-    development = set(files['development'])
     selected, pending = set(files['assets']), [*files['entrypoints'], *files['guides']]
     while pending:
         name = pending.pop()
-        if name in development or name.startswith('test_'):
+        if developed(name, files['development']):
             raise ReleaseError(f'a release module refers to the development file {name}')
         if name not in selected:
             selected.add(name)
@@ -82,8 +103,9 @@ def select(root, files):
                 if not (root / name).is_file():
                     raise ReleaseError(f'{name} is missing')
                 pending.extend(references(root, name))
-    unit = {f'unit/{path.name}' for path in (root / 'unit').iterdir() if path.name != '__pycache__'}
-    if unclassified := unit - selected - development:
+    present = {path.relative_to(root) for folder in ('unit', PACKAGE) for path in (root / folder).rglob('*')
+               if path.is_symlink() or not path.is_dir()}
+    if unclassified := {str(path) for path in present if '__pycache__' not in path.parts} - selected - set(files['development']):
         raise ReleaseError(f'list these files as assets or development in deploy/release.toml: {sorted(unclassified)}')
     return sorted(selected)
 

@@ -124,11 +124,11 @@ A queue stays full while the Bot does not answer, for example during a Host outa
 - Telegram keeps an unconfirmed update for 24 hours. Feishu repeats an event only a limited number of times. A bridge that is down, or a queue that is full, for longer misses messages.
 - On the `process` backend a unit runs as the same user as the bridge and could read the credential files. Use an isolated backend with real credentials.
 - The bridge connects out only and opens no port. HTTPS requests follow the proxy variables of the environment. The Feishu long connection does not use a proxy.
-- One process serves one Feishu app, because the SDK keeps its event loop in a module. `im_feishu.py` overrides three private methods of the SDK, so `lark-oapi` is pinned. Run the tests before you change the version.
+- One process serves one Feishu app, because the SDK keeps its event loop in a module. `bot_host/im/im_feishu.py` overrides three private methods of the SDK, so `lark-oapi` is pinned. Run the tests before you change the version.
 
 ## What the Host must provide
 
-The bridge uses four commands on `control.sock`, one JSON line each. Anything that changes them needs a run of `test_im_host.py`.
+The bridge uses four commands on `control.sock`, one JSON line each. Anything that changes them needs a run of `tests/test_im_host.py`.
 
 | Command | Answer |
 | --- | --- |
@@ -147,11 +147,11 @@ The bridge uses four commands on `control.sock`, one JSON line each. Anything th
 
 ```sh
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-.venv/bin/python -m pytest -q test_im_core.py test_im_host.py
-.venv/bin/python -m pytest -q test_im_telegram.py test_im_feishu.py
+.venv/bin/python -m pytest -q tests/test_im_core.py tests/test_im_host.py
+.venv/bin/python -m pytest -q tests/test_im_telegram.py tests/test_im_feishu.py
 ```
 
-`test_im_host.py` uses the real Host socket and `control.db`. The Feishu tests run the real SDK client on a loopback WebSocket. One Telegram test kills the bridge with `SIGKILL` during a send and restarts it.
+`tests/test_im_host.py` uses the real Host socket and `control.db`. The Feishu tests run the real SDK client on a loopback WebSocket. One Telegram test kills the bridge with `SIGKILL` during a send and restarts it.
 
 ## Live acceptance
 
