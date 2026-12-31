@@ -20,7 +20,7 @@ import httpx
 import pytest
 import yaml
 
-from bot_host.edge import host
+from bot_host.edge import host, pump
 from bot_host.edge.host import Host
 from bot_host.ledger.control import EXTERNAL_FAILURE, Control
 from bot_host.units import cells, model_proxy, runtime, sentinel
@@ -844,7 +844,7 @@ def test_a_late_item_request_is_withdrawn_or_reported_as_unknown(visited, monkey
     monkeypatch.setattr(visited.worker, 'attempt', turn)
     visited.request('send', 'chat', '1', 'hi')
     assert started.wait(5)
-    for _ in range(host.MAX_VISITS + 1):
+    for _ in range(pump.MAX_VISITS + 1):
         assert 'phase busy' in (error := visited.request('item', 'heron', 'create', 'key-1', 'Ship')['error']) and 'nothing was sent' in error
     finish.set()
     until(lambda: visited.worker.phase == 'stopped', timeout=5)
@@ -853,11 +853,11 @@ def test_a_late_item_request_is_withdrawn_or_reported_as_unknown(visited, monkey
     visited.route.release.clear()
     answer = visited.later('item', 'heron', 'create', 'key-1', 'Ship')
     assert visited.route.entered.wait(5)
-    waiting = [visited.worker.ask_items() for _ in range(host.MAX_VISITS)]
+    waiting = [visited.worker.ask_items() for _ in range(pump.MAX_VISITS)]
     assert 'already wait' in visited.request('items', 'heron')['error']
     assert 'outcome is unknown' in answer.result(10)['error']
     visited.route.release.set()
-    assert [future.result(5) for future in waiting] == [[]] * host.MAX_VISITS
+    assert [future.result(5) for future in waiting] == [[]] * pump.MAX_VISITS
 
 
 def test_a_failed_item_wake_leaves_the_bot_asleep_and_an_unconfirmed_stop_blocks_it(visited, monkeypatch):
@@ -1372,8 +1372,8 @@ def test_a_failed_cleanup_is_reported_and_delete_continues(service):
 
 
 def test_an_operator_can_retry_a_blocked_delete(service, monkeypatch):
-    report = host.traceback.print_exc
-    monkeypatch.setattr(host.traceback, 'print_exc', lambda: (report(), time.sleep(.2)))  # the thread ends late
+    report = pump.traceback.print_exc
+    monkeypatch.setattr(pump.traceback, 'print_exc', lambda: (report(), time.sleep(.2)))  # the thread ends late
     service.pumps['heron'].runtime.stuck = True
     service.execute('delete', 'heron')
     until(lambda: service.pumps['heron'].phase == 'blocked', timeout=5)
@@ -1398,7 +1398,7 @@ def built(request, tmp_path):
             action()
 
     if request.param == 'cloud':
-        cloud = pytest.importorskip('cloud')
+        cloud = pytest.importorskip('bot_host.cloud.cloud')
 
         class CloudUnit(FakeUnit, cloud.KubernetesRuntime):
             def __init__(self, root, cluster, store):

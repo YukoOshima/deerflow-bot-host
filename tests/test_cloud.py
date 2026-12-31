@@ -1108,7 +1108,7 @@ def test_a_retry_verifies_the_owner_before_it_provisions(cluster, denied, monkey
     unit = denied.pumps['heron'].runtime
     provision = Mock(wraps=unit.provision)
     monkeypatch.setattr(unit, 'provision', provision)
-    monkeypatch.setattr('bot_host.edge.host.HELD_RETRY', .05)
+    monkeypatch.setattr('bot_host.edge.pump.HELD_RETRY', .05)
     owners = Mock(check=Mock(return_value='suspended'))
     monkeypatch.setattr(denied, 'owners', owners)
     cluster.forbidden = set()
@@ -1652,7 +1652,7 @@ def classic(request, monkeypatch):
         yield None
         return
     monkeypatch.delenv('BOT_DEERFLOW_ROOT', raising=False)
-    monkeypatch.setattr('bot_host.edge.host.HELD_RETRY', .05)
+    monkeypatch.setattr('bot_host.edge.pump.HELD_RETRY', .05)
     with closing(fake_classic.FakeClassic()) as gateway:
         yield gateway
 
@@ -3396,7 +3396,7 @@ def publishing(cluster, monkeypatch):
 def idling(cluster, publishing, tmp_path, monkeypatch):
     """A host with snapshots at idle, whose Gateway conversation, drain and exit code are chosen by the test."""
     for name, value in {'bot_host.snapshots.idle_snapshot.SETTLE': 0, 'bot_host.snapshots.idle_snapshot.SWEEP_POLL': .02, 'bot_host.snapshots.idle_snapshot.SWEEP_FIRST': .1,
-                        'bot_host.snapshots.idle_snapshot.SWEEP_LAST': .4, 'bot_host.owner.INTERVAL': .1, 'bot_host.edge.host.HELD_RETRY': .05, 'bot_host.edge.host.REVOKE_GRACE': .1}.items():
+                        'bot_host.snapshots.idle_snapshot.SWEEP_LAST': .4, 'bot_host.owner.INTERVAL': .1, 'bot_host.edge.pump.HELD_RETRY': .05, 'bot_host.edge.pump.REVOKE_GRACE': .1}.items():
         monkeypatch.setattr(name, value)
     monkeypatch.setattr(cloud_snapshot, 'POLL', .02)
     wait_for, nodes = cloud.wait_for, IdleNodes(cluster, tmp_path / 'nodes')

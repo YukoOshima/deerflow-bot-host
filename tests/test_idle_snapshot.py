@@ -548,8 +548,8 @@ def test_a_plan_is_made_at_admission(single, bridge, published):
 @pytest.mark.parametrize('reason', ['mail', 'alarm', 'delete', 'owner'])
 def test_a_bot_leaves_the_line_at_once_and_the_next_one_moves_up(single, bridge, published, monkeypatch, reason):
     monkeypatch.setattr(owner, 'INTERVAL', .1)
-    monkeypatch.setattr(host, 'HELD_RETRY', .05)
-    monkeypatch.setattr(host, 'REVOKE_GRACE', .1)
+    monkeypatch.setattr('bot_host.edge.pump.HELD_RETRY', .05)
+    monkeypatch.setattr('bot_host.edge.pump.REVOKE_GRACE', .1)
     arrived, release = bridge.hold()
     send(single, 1)
     assert arrived.wait(15)
@@ -761,8 +761,8 @@ def identity_of(root):
 
 def test_a_revoked_owner_ends_a_publication(service, bridge, monkeypatch):
     monkeypatch.setattr(owner, 'INTERVAL', .1)
-    monkeypatch.setattr(host, 'HELD_RETRY', .05)
-    monkeypatch.setattr(host, 'REVOKE_GRACE', .1)
+    monkeypatch.setattr('bot_host.edge.pump.HELD_RETRY', .05)
+    monkeypatch.setattr('bot_host.edge.pump.REVOKE_GRACE', .1)
     refusals = []
     pump = service.pumps['heron']
     pump.refusal = lambda: refusals[0] if refusals else None

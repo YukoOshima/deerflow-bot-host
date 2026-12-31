@@ -23,7 +23,8 @@ from test_owner import Answers, FakeUnit
 
 from bot_host import owner
 from bot_host.desk import desk
-from bot_host.edge import host
+from bot_host.edge import host, pump
+from bot_host.edge import server as edge_server
 from bot_host.ledger import control
 from bot_host.ledger.control import Control, StaleProfile
 from bot_host.units.runtime import ROOT
@@ -1206,13 +1207,13 @@ def test_a_slow_bot_holds_up_no_other_bot_and_its_queue_is_bounded(panel, monkey
     assert ask_item(alice, crane, 'create', key='create-1', title='x')[0] == 200
     assert {row['bot'] for row in alice.post('/bots', json={}).json()} == {'heron', 'crane'}
     until(lambda: len(ticks) > 2, timeout=5)
-    monkeypatch.setattr(host, 'DESK_WAIT', .2)
+    monkeypatch.setattr(edge_server, 'DESK_WAIT', .2)
     assert ask_item(alice, heron, 'create', key='late', title='x') == (503, failure('unavailable'))
-    waiting = [worker.ask_items() for _ in range(host.MAX_VISITS)]
+    waiting = [worker.ask_items() for _ in range(pump.MAX_VISITS)]
     assert ask_item(alice, heron, 'create', key='late', title='x') == (503, failure('unavailable'))
     assert not slow.done()
     hold.release.set()
-    assert slow.result(10) == (200, {'items': []}) and [future.result(5) for future in waiting] == [[]] * host.MAX_VISITS
+    assert slow.result(10) == (200, {'items': []}) and [future.result(5) for future in waiting] == [[]] * pump.MAX_VISITS
     assert [change for _, change in panel.route.seen if change and change['key'] == 'late'] == []
 
 

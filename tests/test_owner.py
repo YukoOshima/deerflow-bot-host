@@ -15,7 +15,7 @@ import jwt
 import pytest
 
 from bot_host import owner
-from bot_host.edge import host
+from bot_host.edge import host, pump
 from bot_host.edge.host import Host
 from bot_host.ledger.control import Control
 from bot_host.units import model_proxy
@@ -32,8 +32,8 @@ def quick(monkeypatch):
     monkeypatch.setattr(model_proxy, '_shared', None)
     monkeypatch.setattr(owner, 'INTERVAL', .2)
     monkeypatch.setattr(owner, 'DEADLINE', .5)
-    monkeypatch.setattr(host, 'HELD_RETRY', .05)
-    monkeypatch.setattr(host, 'REVOKE_GRACE', .2)
+    monkeypatch.setattr(pump, 'HELD_RETRY', .05)
+    monkeypatch.setattr(pump, 'REVOKE_GRACE', .2)
     yield
     if model_proxy._shared:
         model_proxy._shared.close()
@@ -648,7 +648,7 @@ def test_a_hung_gateway_does_not_stall_other_host_commands(classic, monkeypatch)
 
 def test_revocation_stops_a_real_turn_and_its_stream_then_replays_it(tmp_path, classic, monkeypatch):
     monkeypatch.setattr(owner, 'INTERVAL', 1)
-    monkeypatch.setattr(host, 'REVOKE_GRACE', 3)
+    monkeypatch.setattr(pump, 'REVOKE_GRACE', 3)
     provider = FakeProvider()
     provider.gate.clear()
     monkeypatch.setenv('BOT_MODEL_API_KEY', 'test')
