@@ -11,7 +11,7 @@ from bot_host.cloud.cloud_api import Unconfirmed
 from bot_host.cloud.cloud_maintenance import Connection, Interrupted, maintenance_pod
 from bot_host.snapshots.idle_snapshot import ARCHIVE, IdleSnapshots
 from bot_host.snapshots.object_store import CHUNK, MAX_ARCHIVE
-from bot_host.snapshots.unit_snapshot import SnapshotRefused, check_archive
+from bot_host.snapshots.unit_archive import SnapshotRefused, check_archive
 
 IDLE_PATIENCE = 10
 

@@ -28,14 +28,14 @@ from bot_host.cloud.cloud_restore import (
     verified_archive,
 )
 from bot_host.cloud.cloud_volumes import VOLUMES, disk
-from bot_host.ledger.control import RESTORES, VOLUME_IDENTITY, add_volume_identity
+from bot_host.ledger.schema import RESTORES, VOLUME_IDENTITY, add_volume_identity
+from bot_host.snapshots.unit_archive import SnapshotRefused
 from bot_host.snapshots.unit_recovery import (
     host_file_blockers,
     locked_unit,
     read_ledger,
     storage_blockers,
 )
-from bot_host.snapshots.unit_snapshot import SnapshotRefused
 
 RESTORE = 'deerflow.io/restore'
 PROVISIONER = 'pv.kubernetes.io/provisioned-by'

@@ -12,7 +12,8 @@ from pathlib import Path
 
 from bot_host.edge.host import BACKENDS, Host
 from bot_host.units import cells
-from bot_host.units.runtime import ROOT, checked, docker
+from bot_host.units.containers import docker
+from bot_host.units.runtime import ROOT, checked
 from drills.fixtures import ProbeRuntime, turn, until
 
 

@@ -16,8 +16,9 @@ import httpx
 from bot_host import owner, process
 from bot_host.edge.consumer import turn_timeout
 from bot_host.edge.failures import REPEAT, UnknownBot, Unsent
-from bot_host.ledger.control import OWNER, StaleProfile
-from bot_host.snapshots import idle_snapshot
+from bot_host.ledger.control import StaleProfile
+from bot_host.ledger.schema import OWNER
+from bot_host.snapshots import retired
 
 HELD_RETRY = 5
 REVOKE_GRACE = 3
@@ -427,7 +428,7 @@ class Pump(threading.Thread):
         try:
             self.runtime.destroy()
             if binding := self.store.snapshot(self.bot):
-                idle_snapshot.purge(binding)
+                retired.purge(binding)
             if left := self.runtime.residue():
                 raise RuntimeError(f'delete left {left}')
             self.store.finish_delete(self.bot)

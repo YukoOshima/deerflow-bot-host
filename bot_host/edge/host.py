@@ -23,16 +23,15 @@ from bot_host.edge.failures import (
 from bot_host.edge.pump import Pump
 from bot_host.edge.server import Handler, Server, request_host
 from bot_host.ledger.control import (
-    OWNER,
-    TOOLS,
     Control,
     EventConflict,
     InvalidReceipt,
     StaleProfile,
     owner_thread,
-    validate_policy,
 )
-from bot_host.snapshots import idle_snapshot
+from bot_host.ledger.policy import TOOLS, validate_policy
+from bot_host.ledger.schema import OWNER
+from bot_host.snapshots import idle_snapshot, retired
 from bot_host.units import cells, model_proxy, sentinel
 from bot_host.units.catalog import Catalog, needs_catalog
 from bot_host.units.runtime import CellRuntime, DockerRuntime, ProcessRuntime
@@ -94,7 +93,7 @@ class Host:
         self.sentinel = sentinel.Sentinel(self.store)
         self.owners = owner.Owners(gateway, self.store, root, self_enroll) if gateway else None
         self.snapshots = publisher(self.store, target, publishers) if target else None
-        self.sweeper = idle_snapshot.RetiredSweeper(self.store)
+        self.sweeper = retired.RetiredSweeper(self.store)
         self.pumps = {}
         self.store.catalog()
         self.tick()

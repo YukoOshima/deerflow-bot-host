@@ -17,9 +17,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from bot_host.snapshots.object_store import CHUNK, MAX_ARCHIVE, MAX_EPOCH
+from bot_host.snapshots.unit_archive import SnapshotRefused
 from bot_host.snapshots.unit_snapshot import (
     UNIT,
-    SnapshotRefused,
     archived_unit,
     fresh_volume,
     restored_unit,

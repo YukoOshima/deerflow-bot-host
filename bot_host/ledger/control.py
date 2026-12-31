@@ -11,18 +11,9 @@ from dataclasses import dataclass
 from typing import Literal
 
 from bot_host.ledger import cron, schema
-from bot_host.ledger.policy import (
-    TOOLS,  # noqa: F401 - for edge.host, until it imports policy
-    validate_policy,
-)
-from bot_host.ledger.schema import (
-    OWNER,
-    RESTORES,  # noqa: F401 - these three for cloud_replace and cloud_restore, until they import schema
-    VOLUME_IDENTITY,
-    add_volume_identity,  # noqa: F401
-    volume_identity_columns,  # noqa: F401
-)
-from bot_host.units.runtime import exclusive
+from bot_host.ledger.policy import validate_policy
+from bot_host.ledger.schema import OWNER, VOLUME_IDENTITY
+from bot_host.units.root_files import exclusive
 
 MAX_ATTEMPTS = 3
 MAX_BOTS = 20  # for each account of owner mode; the page of the extension names this number

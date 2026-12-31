@@ -14,8 +14,8 @@ from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
 from bot_host.snapshots.object_store import Snapshots
+from bot_host.snapshots.unit_archive import SnapshotRefused
 from bot_host.snapshots.unit_snapshot import (
-    SnapshotRefused,
     mark_generation,
     move_into_place,
     stage_unit,

@@ -11,7 +11,8 @@ from pathlib import Path
 from bot_host import owner
 from bot_host.desk.items import ask_items, item_answer
 from bot_host.edge.server import request_host
-from bot_host.ledger.control import CLIENT_ID, validate_policy
+from bot_host.ledger.control import CLIENT_ID
+from bot_host.ledger.policy import validate_policy
 
 ROUTES = ('/bots', '/options', '/create', '/update', '/delete', '/history', '/send', '/handoff', '/retry', '/stream', '/items', '/item', '/files', '/file')
 REFUSALS = {'denied': 403, 'stale': 412, 'full': 422, 'unavailable': 503, 'unknown': 504}

@@ -15,7 +15,8 @@ from pathlib import Path
 
 from bot_host.cloud.cloud import Cluster
 from bot_host.cloud.cloud_api import STORAGE_API
-from bot_host.edge.host import Host, Pump
+from bot_host.edge.host import Host
+from bot_host.edge.pump import Pump
 from bot_host.snapshots.object_store import Snapshots
 
 MARK = 'deerflow.io/disposable'

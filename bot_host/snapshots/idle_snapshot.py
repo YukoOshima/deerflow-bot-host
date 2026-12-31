@@ -14,11 +14,8 @@ from pathlib import Path
 
 from bot_host import process
 from bot_host.snapshots.object_store import Snapshots
-from bot_host.snapshots.retired import (  # noqa: F401 - until edge/host.py imports the module itself
-    RetiredSweeper,
-    purge,
-)
-from bot_host.snapshots.unit_snapshot import check_archive, publish_unit
+from bot_host.snapshots.unit_archive import check_archive
+from bot_host.snapshots.unit_snapshot import publish_unit
 from bot_host.units.root_files import exclusive
 from bot_host.units.runtime import DockerRuntime
 

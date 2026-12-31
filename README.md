@@ -415,17 +415,25 @@ The product code is the package `bot_host/`, with one directory for each area: `
 | Files | Responsibility |
 | --- | --- |
 | `bot_host/ledger/control.py` | One controller owns `control.db` via advisory lock, one serialized SQLite connection, WAL + FULL checked on open. Catalog, unique route, earliest pending alarm per Bot, [one-shot waits](#one-shot-waits), ingress and reply stub. |
+| `bot_host/ledger/schema.py`, `bot_host/ledger/policy.py` | Tables of `control.db` with the migration of an older ledger, and the rules for the policy in a profile. |
 | `bot_host/ledger/cron.py` | Parser and next match of the [recurring messages](#recurring-messages). The pending occurrence of a rule is a row in the alarm table. |
-| `bot_host/edge/host.py`, `bot_host/edge/consumer.py` | CLI over private Unix socket, alarm tick, one serial pump per Bot, one subprocess per delivery attempt. The consumer gets session data on stdin, not argv. No direct unit DB access. |
+| `bot_host/edge/host.py`, `bot_host/edge/server.py` | The Host with its commands and the alarm tick; the private Unix socket of the CLI and the lock around each command. |
+| `bot_host/edge/pump.py`, `bot_host/edge/consumer.py` | One serial pump per Bot, one subprocess per delivery attempt. The consumer gets session data on stdin, not argv. No direct unit DB access. |
+| `bot_host/edge/failures.py` | The errors of the Host, and what a client learns about each. |
+| `bot_host/desk/desk.py`, `bot_host/desk/items.py` | The web console, and its [Item API](#item-api-of-the-desk). |
 | `bot_host/cloud/cloud.py`, `bot_host/snapshots/object_store.py` | Optional Kubernetes runtime and verified S3 prefix cleanup. See [cloud setup](#kubernetes-sandbox). |
+| `bot_host/cloud/cloud_api.py`, `bot_host/cloud/cloud_volumes.py` | Requests to the Kubernetes API, and the rules for its answers: which one is no evidence, which volume belongs to a claim, and where it is attached. |
 | `bot_host/snapshots/unit_snapshot.py` | [Publish a stopped unit or restore it into a new staging directory](SNAPSHOTS.md). |
-| `bot_host/cloud/cloud_snapshot.py`, `bot_host/snapshots/unit_maintenance.py` | [Snapshot a stopped Kubernetes unit](SNAPSHOTS.md#snapshot-a-stopped-kubernetes-unit) through a maintenance Pod: the host side, and the program in the Pod. That program also [fills the new volume](SNAPSHOTS.md#restore-into-a-fresh-volume-in-the-pod) of a restore. |
+| `bot_host/snapshots/unit_archive.py` | The archive of a unit: which files it holds, and how it is built, checked and unpacked. It knows no lock, no marker and no bucket. |
+| `bot_host/cloud/cloud_snapshot.py`, `bot_host/cloud/cloud_maintenance.py`, `bot_host/snapshots/unit_maintenance.py` | [Snapshot a stopped Kubernetes unit](SNAPSHOTS.md#snapshot-a-stopped-kubernetes-unit) through a maintenance Pod: the host side, and the program in the Pod. That program also [fills the new volume](SNAPSHOTS.md#restore-into-a-fresh-volume-in-the-pod) of a restore. |
 | `bot_host/cloud/cloud_restore.py` | [Check the last snapshot against a lost Kubernetes volume](SNAPSHOTS.md#check-a-snapshot-against-a-lost-kubernetes-volume). Read-only; restores nothing. |
 | `bot_host/cloud/cloud_replace.py` | [Restore a lost Kubernetes volume](SNAPSHOTS.md#restore-a-lost-kubernetes-volume) from that snapshot into a new one, by hand, and discard a failed restore. |
 | `bot_host/snapshots/unit_recovery.py` | [Put the missing unit of a stopped `process` host back](SNAPSHOTS.md#put-a-missing-unit-back) from its last idle snapshot. |
 | `bot_host/snapshots/idle_snapshot.py`, `tests/test_idle_snapshot.py` | [Opt-in snapshot at every idle stop](SNAPSHOTS.md#snapshot-at-every-idle-stop) of a `process` or `kubernetes` unit, and its offline tests; those for Kubernetes are in `tests/test_cloud.py`. |
+| `bot_host/snapshots/retired.py` | Sweeper that keeps the S3 prefixes of deleted Bots empty. |
 | `bot_host/edge/unit_files.py`, `tests/test_unit_files.py` | Read what a Bot wrote for its owner from the directory of a local unit, without waking it and without following a link. The desk offers it as `/files` and `/file`. |
 | `bot_host/units/runtime.py`, `unit/launch.py` | `BotSandboxRuntime` with `provision`, `attach_volume`, `resume`, `pause`, `destroy`, `status`; process and Docker backends. One-use boot permit, host attachment lock and inherited writer lock before `exec` of single-worker Uvicorn. |
+| `bot_host/units/root_files.py`, `bot_host/units/containers.py` | File access in a unit root without following a link; the Docker command line with confirmed removals. |
 | `unit/config.yaml`, `unit/extensions.json`, `unit/bot.py` | Required extension router, trusted lead middleware for persona, deterministic LangChain provider for event rules. Native tool-mode DeerMem plus read/write tools, optional catalog models, skills and approved read-only MCP tools. |
 | `unit/items.py`, `tests/test_items.py` | [Items](#items): schema, transitions, limits and request keys in the unit database, and tests against a file and two real units. |
 | `drills/demo.py`, `drills/crash.py`, `tests/test_control.py` | A–D, Gateway SIGKILL/replay matrix and offline controller tests including attempt exhaustion. |
