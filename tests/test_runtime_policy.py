@@ -1,6 +1,7 @@
 import asyncio
 import importlib.util
 import json
+import socket
 import sys
 from contextlib import nullcontext
 from datetime import date
@@ -179,3 +180,15 @@ def test_fixture_skips_disabled_tools(monkeypatch, tools, expected):
     assert [call['name'] for call in answer.tool_calls] == expected
     if not expected:
         assert 'Tool disabled: memory_add' in answer.text and 'Tool disabled: write_file' in answer.text
+
+
+def test_the_port_of_a_unit_is_free_and_outside_the_ranges_for_outgoing_connections(monkeypatch):
+    with socket.socket() as taken:
+        taken.bind(('127.0.0.1', 0))
+        free = runtime.free_port()
+        monkeypatch.setattr(runtime.random, 'sample', lambda *_: [taken.getsockname()[1], free])
+        assert runtime.free_port() == free
+        monkeypatch.setattr(runtime.random, 'sample', lambda *_: [taken.getsockname()[1]])
+        with pytest.raises(RuntimeError, match='no free port'):
+            runtime.free_port()
+    assert 1024 < free < 32768

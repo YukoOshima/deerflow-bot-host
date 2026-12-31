@@ -2,6 +2,7 @@ import hashlib
 import itertools
 import json
 import os
+import random
 import re
 import secrets
 import signal
@@ -59,6 +60,19 @@ def checked(response):
     if not response.is_success:
         raise RuntimeError(f'{response.request.url}: {response.status_code} {response.text[:500]}')
     return response.json()
+
+
+def free_port():
+    """A port for a Gateway that binds it seconds later. The system gives ports of this range to nobody by itself, so an
+    outgoing connection cannot take it in between. Linux starts its own range at 32768, macOS at 49152."""
+    for port in random.sample(range(20000, 32000), 100):
+        with socket.socket() as sock:
+            try:
+                sock.bind(('127.0.0.1', port))
+                return port
+            except OSError:
+                continue
+    raise RuntimeError('no free port for the Gateway')
 
 
 class ProcessRuntime:
@@ -178,9 +192,7 @@ class ProcessRuntime:
         if self.child or not self.lease:
             raise RuntimeError('resume requires an attached stopped unit')
         self.sqlite = self.ended = None  # what an earlier boot reported says nothing about this one
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', 0))
-            port = sock.getsockname()[1]
+        port = free_port()
         env = {'PATH': os.environ['PATH'], 'BOOT_PERMIT': secrets.token_hex(), 'BOT_SESSION': secrets.token_hex(),
                'DEER_FLOW_INTERNAL_AUTH_TOKEN': secrets.token_hex()}
         if self.display_name:
