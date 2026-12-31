@@ -168,7 +168,7 @@ The command prints the manifest. Record it with the epoch. If the command fails,
 | `home/.user-thread-directories-v1` | Included; it marks a finished directory migration |
 | `.permit`, `unit.yaml`, `.jwt_secret`, `.credentials_key`, `.generation`, `.writer` | Left out: permits, credentials, settings and boot state |
 | `.retrieval`, `skills_view`, lock files, `-shm`, interrupted temporary files, `lost+found` | Left out: derived or temporary |
-| `agents/external/` with `config.yaml` and `SOUL.md` | Left out: the unit writes this definition again before each Run of an [external conversation](README.md#owner-and-external-conversations) |
+| `agents/external/` with `config.yaml` and `SOUL.md` | Left out: the unit writes this definition again before each Run of an [external conversation](REFERENCE.md#owner-and-external-conversations) |
 | Any other file | The command refuses and names it, so that nothing is lost silently |
 
 Symbolic links, hard links, sockets, pipes and devices are refused anywhere outside the parts that are left out. A hard link in a workspace could otherwise bring in a secret under another name. A `.memory.journal.json` means that a memory write was interrupted. It is refused too. DeerFlow finishes such a write when it next reads or changes that memory; a start alone may not be enough, and this path was not tested. Files left in `.recovery` without a journal are also refused, and nothing removes them automatically.
@@ -179,7 +179,7 @@ Symbolic links, hard links, sockets, pipes and devices are refused anywhere outs
 
 This is the manual command, for one Bot at a time. The host stays stopped for the whole time. A running host can do the same [at every idle stop](#idle-snapshots-on-kubernetes), as an opt-in.
 
-Before the first use, **build and push the image again** (`Dockerfile.cloud`, see the [README](README.md#kubernetes-sandbox)) and point `BOT_KUBE_IMAGE` to it. An earlier image does not have the program of the maintenance Pod in `/maintenance`. The Bot must have been registered with `BOT_SNAPSHOT_BUCKET` set.
+Before the first use, **build and push the image again** (`Dockerfile.cloud`, see the [reference](REFERENCE.md#kubernetes-sandbox)) and point `BOT_KUBE_IMAGE` to it. An earlier image does not have the program of the maintenance Pod in `/maintenance`. The Bot must have been registered with `BOT_SNAPSHOT_BUCKET` set.
 
 1. **Let the Bot go idle, then stop the host.** `status` must show the phase `stopped`, and `cloud_boot` must be `null`.
 2. **Read the identity**, with the same `BOT_KUBE_*` and `BOT_SNAPSHOT_*` settings as the host. `record` and `pod` must be `null` and `attached` empty.
@@ -302,7 +302,7 @@ It does not show either:
 
 It sends only reads to the cluster and the bucket, opens `control.db` read-only, also one that an earlier release left, and does not run the recovery of a host start. It can create an empty `<bot>.lock` or `.control.lock`, and SQLite can leave its `-wal` and `-shm` files beside `control.db`.
 
-The archive and its database are plain text in `<bot>.snapshot`, open to your account only, and are removed at the end, also after an error, Ctrl-C, SIGTERM or a closed terminal. After a `kill -9` or a power loss they stay until the next start of the host. The command needs room for both copies and does not check it first. The other files in the archive are not unpacked. The credentials need `s3:GetObject` and the three list rights of a [cleanup](README.md#kubernetes-sandbox), and the cluster rights that the host has.
+The archive and its database are plain text in `<bot>.snapshot`, open to your account only, and are removed at the end, also after an error, Ctrl-C, SIGTERM or a closed terminal. After a `kill -9` or a power loss they stay until the next start of the host. The command needs room for both copies and does not check it first. The other files in the archive are not unpacked. The credentials need `s3:GetObject` and the three list rights of a [cleanup](REFERENCE.md#kubernetes-sandbox), and the cluster rights that the host has.
 
 It was tested against a simulated Kubernetes API and a simulated S3 only, never against a real cluster or bucket.
 
@@ -495,7 +495,7 @@ For one case only: a `process` host is stopped, the directory `<state>/units/<bo
    ```
 5. **Start the host.** The next message wakes the Bot as usual: the host verifies the owner first and issues the next epoch.
 
-Both commands need `boto3`, the AWS credentials and a region, like the host. The credentials need `s3:GetObject` and the three list rights that a [cleanup](README.md#kubernetes-sandbox) uses. The commands take the bucket and the endpoint from `control.db`, never from the settings. They hold the lock of the ledger and of the unit, so no host can start meanwhile. They only read `control.db`: no epoch, message or acknowledgement changes, and waiting mail is answered after the next start.
+Both commands need `boto3`, the AWS credentials and a region, like the host. The credentials need `s3:GetObject` and the three list rights that a [cleanup](REFERENCE.md#kubernetes-sandbox) uses. The commands take the bucket and the endpoint from `control.db`, never from the settings. They hold the lock of the ledger and of the unit, so no host can start meanwhile. They only read `control.db`: no epoch, message or acknowledgement changes, and waiting mail is answered after the next start.
 
 ### What is checked
 
@@ -604,7 +604,7 @@ If only the last sync of the directory fails, `restore` raises although the comp
 - `MANIFEST` is protected against another `publish`, not against someone with write or delete rights on the bucket. It is not signed.
 - A lifecycle rule must not expire objects under the prefix while their epoch is needed.
 
-Beyond the rights for [cleanup](README.md#kubernetes-sandbox), the credentials need `s3:PutObject` and `s3:GetObject` on the prefix. A bucket with a customer-managed KMS key also needs `kms:GenerateDataKey` and `kms:Decrypt`. Without `s3:ListBucket`, S3 answers 403 for a missing manifest, and both methods stop instead of treating it as absent.
+Beyond the rights for [cleanup](REFERENCE.md#kubernetes-sandbox), the credentials need `s3:PutObject` and `s3:GetObject` on the prefix. A bucket with a customer-managed KMS key also needs `kms:GenerateDataKey` and `kms:Decrypt`. Without `s3:ListBucket`, S3 answers 403 for a missing manifest, and both methods stop instead of treating it as absent.
 
 ## Test
 

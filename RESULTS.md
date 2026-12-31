@@ -175,7 +175,7 @@ Sample UTC receipt times: `01:25:31.933` batch 1, `01:25:32.002` target enqueued
 
 The proposed upstream change drains Runs before the only memory flush. Unlike the two-pass DeerMem proof above, this also accommodates OpenViking, which stops accepting writes when the first flush starts. These process tests use DeerMem, not a live OpenViking service. The five-second Run drain is still bounded; late writes beyond it remain best-effort.
 
-After README setup, point `DEERFLOW_SRC` at the proposed change (`89e9ec9f1`, one commit on `e01ac22`). Apply only its Gateway diff to a copy of the pinned `41e7a83` runtime. Do not use the two-pass patch or `--fixed` here.
+After the setup in [REFERENCE.md](REFERENCE.md#reproduce), point `DEERFLOW_SRC` at the proposed change (`89e9ec9f1`, one commit on `e01ac22`). Apply only its Gateway diff to a copy of the pinned `41e7a83` runtime. Do not use the two-pass patch or `--fixed` here.
 
 ```sh
 set -e
@@ -199,7 +199,7 @@ In P4 the model gate now opens on heartbeat stop, not during extraction. Cancell
 
 ## K0–K3: Gateway SIGKILL and replay (2026-12-16)
 
-After README setup, run from this repo. The baseline uses the actual controller, consumer and ledger from `fdd332a`, with the same instrumented fixture and runtime as the new drill. No attempt in its request means the original `<bot>/<seq>` key. The expected transport and terminal-error tracebacks in `--before` are from that old code. No checkout switch or DeerFlow patch.
+After the setup in [REFERENCE.md](REFERENCE.md#reproduce), run from this repo. The baseline uses the actual controller, consumer and ledger from `fdd332a`, with the same instrumented fixture and runtime as the new drill. No attempt in its request means the original `<bot>/<seq>` key. The expected transport and terminal-error tracebacks in `--before` are from that old code. No checkout switch or DeerFlow patch.
 
 ```sh
 old=$(mktemp -d "$PWD/.state-before-XXXXXXXX")
@@ -536,7 +536,7 @@ Boundary:
 - On Docker Desktop the host does not see a lock that a Gateway took inside its container. With a unit running, the host got the lock on `.writer`, and a second container on the same volume was refused it with `[Errno 11]`. So on that backend the check of the host before a start does not keep a second writer away, and the launcher inside the next container does. A lost host was not drilled on Docker.
 - The stale Gateway itself is refused nothing at the volume. It keeps its database until someone ends it. The new host does not do that: an operator does, or `delete`.
 - The lock of the volume is a file in the unit root, and the boot permit is a file that the launcher compares with a variable. Code that runs in the unit can remove the one and write the other. So the lock keeps a second writer away from a Gateway that only lost its host. It does not hold against hostile code in a unit whose host is lost.
-- A write belongs to the turn that is open when the broker handles it. See the limits in the README.
+- A write belongs to the turn that is open when the broker handles it. See the limits in [REFERENCE.md](REFERENCE.md#external-writes).
 - A container whose client ended is stopped without a call of the drain API, because the host reads the state of a unit from the client.
 
 ### Kills before admission and at the first sign-in, and a wake by alarm (2026-12-24)
@@ -557,7 +557,7 @@ Boundary:
 
 - "One Run" holds for these cuts, for a consumer kill after admission (C) and for K3. A Gateway that is killed during a Run (K0-K2) leaves the interrupted Run as `error` and gets a second Run under the next attempt key, as recorded under K0-K3.
 - After cut S the host does not start the unit again by itself. A unit that fails to start holds its queue until an operator restarts the host.
-- Each alarm wakes the unit once, and several can be pending. The W2 drill below covers downtime for one-shot alarms only. See [recurring messages](README.md#recurring-messages) for the later Cron support.
+- Each alarm wakes the unit once, and several can be pending. The W2 drill below covers downtime for one-shot alarms only. See [recurring messages](REFERENCE.md#recurring-messages) for the later Cron support.
 - This run of `cuts.py` did not cover Web submissions. The mixed-source drill below covers that case.
 - The separate deletion drill below checks Classic history. That drill did not use object storage; the Kubernetes and S3 tests below are separate.
 
