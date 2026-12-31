@@ -32,7 +32,7 @@ from bot_host.ledger.control import (
 from bot_host.ledger.policy import TOOLS, validate_policy
 from bot_host.ledger.schema import OWNER
 from bot_host.snapshots import idle_snapshot, retired
-from bot_host.units import cells, model_proxy, sentinel, vefaas_cells
+from bot_host.units import cells, model_proxy, sentinel
 from bot_host.units.catalog import Catalog, needs_catalog
 from bot_host.units.runtime import (
     CellRuntime,
@@ -84,6 +84,7 @@ class Host:
         elif issubclass(self.backend, CellRuntime):
             cells.shared()
         elif issubclass(self.backend, VeFaaSCellRuntime):
+            from bot_host.units import vefaas_cells
             vefaas_cells.shared(root)
         self.catalog = None
         try:

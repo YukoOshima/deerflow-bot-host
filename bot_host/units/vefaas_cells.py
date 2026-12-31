@@ -1,73 +1,133 @@
 """Host-side cloud S5 cell broker: DeerFlow's provisioner API backed by BytePlus/Volcengine veFaaS.
 
-Each Bot unit receives only a loopback ``CELL_URL`` and a per-boot ``CELL_KEY`` (``X-API-Key``).
-Cloud AK/SK, session tokens, sandbox access tokens, ``quarantine_state_path``, and Host ``ADMIN_KEY``
-remain strictly on the Host/Broker side and are scrubbed from every error response and log line.
+Each Bot unit receives only a loopback ``CELL_URL`` and a per-boot ``CELL_KEY`` (``X-API-Key``),
+plus per-boot loopback ``/proxy/<token>`` URLs for sandbox data-plane traffic. Cloud AK/SK, session
+tokens, sandbox access tokens, instance-routing headers, ``quarantine_state_path``, and Host
+``ADMIN_KEY`` remain strictly on the Host/Broker side and are scrubbed from every error response
+and log line.
 """
 
 from __future__ import annotations
 
+import base64
+import datetime
 import hashlib
+import hmac
 import json
+import logging
+import math
 import os
 import re
 import secrets
+import shlex
 import socket
+import stat
 import tempfile
 import threading
+import time
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from itertools import batched
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
+import httpx
+from deerflow.community.aio_sandbox.backend import wait_for_sandbox_ready
 from deerflow.community.vefaas_sandbox import (
     VeFaaSApiError,
     VeFaaSClient,
     VeFaaSSandboxProvider,
     VeFaaSSandboxRecord,
+    VeFaaSSnapshotNotFoundError,
 )
-
-try:
-    from deerflow.community.vefaas_sandbox import VeFaaSWriterFencedError
-except ImportError:  # pre-bytedance/deer-flow#10139 runtime snapshot
-
-    class VeFaaSWriterFencedError(RuntimeError):  # type: ignore[no-redef]
-        def __init__(self, sandbox_id: str, remote_ids: tuple[str, ...] = (), message: str = '') -> None:
-            super().__init__(message or f'veFaaS writer fenced for {sandbox_id}')
-            self.sandbox_id = sandbox_id
-            self.remote_ids = remote_ids
-
 from deerflow.community.vefaas_sandbox import provider as provider_mod
+from deerflow.community.vefaas_sandbox.client import validate_endpoint_url
 from deerflow.community.vefaas_sandbox.provider import (
+    _MAX_SYNC_FILES,
+    _MAX_SYNC_LISTING_BYTES,
+    _MAX_SYNC_TOTAL_BYTES,
+    _SYNC_DEADLINE_SECONDS,
     META_KEY_PROVIDER,
     META_KEY_SANDBOX_ID,
     META_VAL_PROVIDER,
     OUTPUTS_ROOT,
     USER_DATA_ROOT,
-    WORKSPACE_ROOT,
+    _TrackedVeFaaSSandbox,
     _VeFaaSShutdownIncompleteError,
 )
 from deerflow.config.paths import Paths
 from deerflow.config.sandbox_config import SandboxConfig
+from deerflow.sandbox.acquire_serialization import AcquireSerializerClosed
+from deerflow.sandbox.download import DEFAULT_DOWNLOAD_LIMIT
 from deerflow.sandbox.identity import derive_sandbox_scope_token
 from deerflow.sandbox.sandbox_provider import hold_sandbox_shutdown_ownership
-from deerflow.utils.provider_credentials import REDACTION_MARKER, redact_secret
+from deerflow.utils.provider_credentials import (
+    REDACTION_MARKER,
+    redact_secret,
+    resolve_api_key,
+)
 
-HAS_VEFAAS_S5_CONTRACT = hasattr(VeFaaSSandboxProvider, 'delete_scoped_unit')
+logger = logging.getLogger(__name__)
+
+WORKSPACE_ROOT: str = getattr(provider_mod, 'WORKSPACE_ROOT', f'{USER_DATA_ROOT}/workspace')
+
+if hasattr(provider_mod, 'VeFaaSWriterFencedError'):
+    VeFaaSWriterFencedError = provider_mod.VeFaaSWriterFencedError
+else:
+
+    class VeFaaSWriterFencedError(RuntimeError):  # type: ignore[no-redef]
+        """Raised when a sandbox scope is fenced pending authoritative absence proof."""
+
+        def __init__(
+            self,
+            message: str,
+            *,
+            sandbox_id: str,
+            remote_ids: tuple[str, ...] = (),
+        ) -> None:
+            super().__init__(message)
+            self.sandbox_id = sandbox_id
+            self.remote_ids = remote_ids
+
+
+class VeFaaSSyncIncompleteError(_VeFaaSShutdownIncompleteError):
+    """Raised when syncing remote workspace/outputs to the Host fails or stops at a limit."""
+
+
+HAS_VEFAAS_S5_CONTRACT = True
 
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
+PROXY_TOKEN_RE = re.compile(r'[0-9a-f]{32,64}')
 SHARED = ('workspace', 'uploads', 'outputs')
 MAX_CELLS = 4
 MAX_BODY = 65536
+MAX_PROXY_BODY = 64 * 1024 * 1024
 CONCURRENT = 8
 CAPACITY = {'max_bash_sessions': 'AIO_BASH_MAX_SESSIONS', 'max_shell_sessions': 'MAX_SHELL_SESSIONS'}
 META_KEY_UNIT_SCOPE = 'deer_flow_unit_scope'
 META_KEY_REQUEST_SANDBOX_ID = 'deer_flow_request_sandbox_id'
 _SCOPE_INDEX_VERSION = 1
+_QUARANTINE_STATE_VERSION = 1
+_VALID_LIFECYCLES = frozenset({'thread', 'request'})
+_FAST_READY_BACKOFF_SECONDS = (0.08, 0.15, 0.3, 0.5)
 _APP_CONFIG_INIT_LOCK = threading.Lock()
+_S3_NS_RE = re.compile(r'\{[^}]*\}')
+_HOP_BY_HOP_HEADERS = frozenset(
+    {
+        'connection',
+        'keep-alive',
+        'proxy-authenticate',
+        'proxy-authorization',
+        'te',
+        'trailers',
+        'transfer-encoding',
+        'upgrade',
+    }
+)
 
 _CLOUD_SECRET_ENV_VARS = (
     'BYTEPLUS_ACCESS_KEY_ID',
@@ -83,6 +143,9 @@ _CLOUD_SECRET_ENV_VARS = (
     'VOLC_VEFAAS_SANDBOX_ACCESS_TOKEN',
     'VEFAAS_SANDBOX_ACCESS_TOKEN',
     'BOT_VEFAAS_ADMIN_KEY',
+    'BOT_VEFAAS_TOS_ACCESS_KEY',
+    'BOT_VEFAAS_TOS_SECRET_KEY',
+    'BOT_VEFAAS_TOS_SESSION_TOKEN',
 )
 
 
@@ -99,6 +162,17 @@ def scope(root: Path | str) -> str:
 def scoped_sandbox_id(unit_scope: str, request_sandbox_id: str) -> str:
     """Derive the durable 16-hex provider sandbox scope token for ``(unit_scope, request_sandbox_id)``."""
     return derive_sandbox_scope_token(user_id=unit_scope, thread_id=request_sandbox_id)
+
+
+def _is_uncertain_create_error(exc: BaseException) -> bool:
+    """Return True when a CreateSandbox failure left remote state unknown."""
+    if isinstance(exc, (TimeoutError, OSError, httpx.TimeoutException, httpx.TransportError)):
+        return True
+    if isinstance(exc, VeFaaSApiError):
+        status = exc.status_code
+        if status is None or status == 408 or status >= 500:
+            return True
+    return False
 
 
 def validate_thread_dirs(root: Path, user_id: object, thread_id: object, *, expected_owner: str | None = None) -> Path:
@@ -128,6 +202,250 @@ def validate_thread_dirs(root: Path, user_id: object, thread_id: object, *, expe
     return current
 
 
+# ── Built-in AWS SigV4 / Volcengine & BytePlus TOS S3-Compatible Purge ──────
+
+
+def _aws_sigv4_headers(
+    *,
+    method: str,
+    path: str,
+    query: Mapping[str, str],
+    host: str,
+    body: bytes,
+    access_key: str,
+    secret_key: str,
+    region: str,
+    session_token: str | None = None,
+    extra_headers: Mapping[str, str] | None = None,
+    now: datetime.datetime | None = None,
+) -> dict[str, str]:
+    """Compute standard AWS SigV4 headers (service ``s3``) for Volcengine/BytePlus TOS & S3."""
+    utc_now = (now or datetime.datetime.now(datetime.UTC)).astimezone(datetime.UTC)
+    amz_date = utc_now.strftime('%Y%m%dT%H%M%SZ')
+    short_date = amz_date[:8]
+    payload_hash = hashlib.sha256(body).hexdigest()
+
+    headers: dict[str, str] = {
+        'Host': host,
+        'x-amz-date': amz_date,
+        'x-amz-content-sha256': payload_hash,
+    }
+    if session_token:
+        headers['x-amz-security-token'] = session_token
+    if extra_headers:
+        headers.update(extra_headers)
+
+    canonical_uri = quote(path or '/', safe='/-_.~')
+    canonical_query = '&'.join(
+        f"{quote(str(k), safe='-_.~')}={quote(str(v), safe='-_.~')}"
+        for k, v in sorted(query.items())
+    )
+    lower_map = {k.lower(): ' '.join(v.strip().split()) for k, v in headers.items()}
+    signed_names = sorted(lower_map)
+    canonical_headers = ''.join(f'{name}:{lower_map[name]}\n' for name in signed_names)
+    signed_headers = ';'.join(signed_names)
+
+    canonical_request = f'{method.upper()}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}'
+    credential_scope = f'{short_date}/{region}/s3/aws4_request'
+    request_digest = hashlib.sha256(canonical_request.encode()).hexdigest()
+    string_to_sign = f'AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{request_digest}'
+
+    def _sign(key: bytes, msg: str) -> bytes:
+        return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+
+    k_date = _sign(f'AWS4{secret_key}'.encode(), short_date)
+    k_region = _sign(k_date, region)
+    k_service = _sign(k_region, 's3')
+    k_signing = _sign(k_service, 'aws4_request')
+    signature = hmac.new(k_signing, string_to_sign.encode(), hashlib.sha256).hexdigest()
+
+    headers['Authorization'] = (
+        f'AWS4-HMAC-SHA256 Credential={access_key}/{credential_scope}, '
+        f'SignedHeaders={signed_headers}, Signature={signature}'
+    )
+    return headers
+
+
+def _strip_xml_ns(elem: ET.Element) -> ET.Element:
+    for node in elem.iter():
+        if isinstance(node.tag, str):
+            node.tag = _S3_NS_RE.sub('', node.tag)
+    return elem
+
+
+def _parse_s3_prefix_uri(storage_prefix: str) -> tuple[str, str]:
+    if not isinstance(storage_prefix, str) or not storage_prefix.startswith('s3://'):
+        raise ValueError(f'expected s3://bucket/prefix/ storage URI, got {storage_prefix!r}')
+    remainder = storage_prefix[len('s3://') :]
+    bucket, sep, key_prefix = remainder.partition('/')
+    if not sep or not bucket.strip() or '/' in bucket:
+        raise ValueError(f'missing bucket or prefix in storage URI {storage_prefix!r}')
+    if (
+        not key_prefix
+        or not key_prefix.endswith('/')
+        or '\\' in key_prefix
+        or any(part.strip() in ('', '.', '..') for part in key_prefix[:-1].split('/'))
+    ):
+        raise ValueError(f'unsafe TOS purge prefix {storage_prefix!r}')
+    return bucket, key_prefix
+
+
+def _validate_tos_endpoint(endpoint: str, *, allow_insecure_http: bool = False) -> str:
+    normalized = endpoint.strip().rstrip('/')
+    if not normalized:
+        raise ValueError('TOS endpoint must not be empty')
+    parsed = urlsplit(normalized)
+    is_loopback = parsed.scheme == 'http' and parsed.hostname in ('127.0.0.1', 'localhost', '::1')
+    if not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        raise ValueError('invalid TOS endpoint URL')
+    if parsed.scheme != 'https' and not (is_loopback or (allow_insecure_http and parsed.scheme == 'http')):
+        raise ValueError('TOS endpoint must use HTTPS or loopback HTTP')
+    return normalized
+
+
+def purge_tos_prefix(
+    storage_prefix: str,
+    *,
+    endpoint: str,
+    region: str,
+    access_key: str,
+    secret_key: str,
+    session_token: str | None = None,
+    allow_insecure_http: bool = False,
+    httpx_client: httpx.Client | None = None,
+) -> int:
+    """Purge all objects under ``s3://{bucket}/{prefix}/`` via S3v4 ``ListObjectsV2`` + ``DeleteObjects``."""
+    bucket, key_prefix = _parse_s3_prefix_uri(storage_prefix)
+    if not access_key or not secret_key:
+        raise RuntimeError('TOS storage purge requires access_key and secret_key')
+    if not region:
+        raise RuntimeError('TOS storage purge requires region')
+    base_url = _validate_tos_endpoint(endpoint, allow_insecure_http=allow_insecure_http)
+    parsed_base = urlsplit(base_url)
+    host_header = parsed_base.netloc
+    base_path = parsed_base.path.rstrip('/')
+    bucket_path = f'{base_path}/{bucket}' if base_path else f'/{bucket}'
+    local = parsed_base.hostname in ('127.0.0.1', 'localhost', '::1')
+
+    owns_client = httpx_client is None
+    client = httpx_client or httpx.Client(timeout=30.0, follow_redirects=False, trust_env=not local)
+    deleted_total = 0
+
+    def _list_keys() -> list[str]:
+        keys: list[str] = []
+        continuation: str | None = None
+        while True:
+            query: dict[str, str] = {'list-type': '2', 'prefix': key_prefix}
+            if continuation:
+                query['continuation-token'] = continuation
+            headers = _aws_sigv4_headers(
+                method='GET',
+                path=bucket_path,
+                query=query,
+                host=host_header,
+                body=b'',
+                access_key=access_key,
+                secret_key=secret_key,
+                region=region,
+                session_token=session_token,
+            )
+            resp = client.get(f'{base_url}/{bucket}', params=query, headers=headers)
+            if resp.status_code != 200:
+                raise RuntimeError(f'TOS ListObjectsV2 failed for s3://{bucket}/{key_prefix}: HTTP {resp.status_code}')
+            root = _strip_xml_ns(ET.fromstring(resp.text))
+            for contents in root.findall('Contents'):
+                key_text = contents.findtext('Key')
+                if key_text is None or not key_text.startswith(key_prefix):
+                    raise RuntimeError('TOS ListObjectsV2 returned a key outside the target prefix')
+                keys.append(key_text)
+            truncated = (root.findtext('IsTruncated') or 'false').strip().lower()
+            if truncated == 'true':
+                next_token = root.findtext('NextContinuationToken')
+                if not next_token:
+                    raise RuntimeError('TOS ListObjectsV2 reported IsTruncated without NextContinuationToken')
+                continuation = next_token
+            elif truncated == 'false':
+                break
+            else:
+                raise RuntimeError('TOS ListObjectsV2 returned invalid IsTruncated state')
+        return keys
+
+    def _delete_batch(keys: list[str]) -> None:
+        xml_root = ET.Element('Delete')
+        quiet_el = ET.SubElement(xml_root, 'Quiet')
+        quiet_el.text = 'true'
+        for key in keys:
+            obj_el = ET.SubElement(xml_root, 'Object')
+            key_el = ET.SubElement(obj_el, 'Key')
+            key_el.text = key
+        xml_bytes = ET.tostring(xml_root, encoding='utf-8', xml_declaration=True)
+        md5_b64 = base64.b64encode(hashlib.md5(xml_bytes).digest()).decode('ascii')
+        query = {'delete': ''}
+        headers = _aws_sigv4_headers(
+            method='POST',
+            path=bucket_path,
+            query=query,
+            host=host_header,
+            body=xml_bytes,
+            access_key=access_key,
+            secret_key=secret_key,
+            region=region,
+            session_token=session_token,
+            extra_headers={
+                'Content-Type': 'application/xml',
+                'Content-MD5': md5_b64,
+            },
+        )
+        resp = client.post(f'{base_url}/{bucket}', params=query, content=xml_bytes, headers=headers)
+        if resp.status_code in (405, 501):
+            for key in keys:
+                key_path = f'{bucket_path}/{key.lstrip("/")}'
+                del_headers = _aws_sigv4_headers(
+                    method='DELETE',
+                    path=key_path,
+                    query={},
+                    host=host_header,
+                    body=b'',
+                    access_key=access_key,
+                    secret_key=secret_key,
+                    region=region,
+                    session_token=session_token,
+                )
+                del_resp = client.delete(f'{base_url}/{bucket}/{quote(key, safe="/-_.~")}', headers=del_headers)
+                if del_resp.status_code not in (200, 204, 404):
+                    raise RuntimeError(f'TOS DELETE failed for {key!r}: HTTP {del_resp.status_code}')
+            return
+        if resp.status_code != 200:
+            raise RuntimeError(f'TOS DeleteObjects failed for s3://{bucket}/{key_prefix}: HTTP {resp.status_code}')
+        if resp.text.strip():
+            result_root = _strip_xml_ns(ET.fromstring(resp.text))
+            if result_root.findall('Error'):
+                raise RuntimeError(f'TOS DeleteObjects reported object deletion errors under s3://{bucket}/{key_prefix}')
+
+    try:
+        for attempt in range(3):
+            found_keys = _list_keys()
+            if not found_keys:
+                return deleted_total
+            try:
+                for batch in batched(found_keys, 1000):
+                    batch_list = list(batch)
+                    _delete_batch(batch_list)
+                    deleted_total += len(batch_list)
+            except Exception as exc:
+                if attempt == 2:
+                    raise RuntimeError(f'TOS storage purge failed for {storage_prefix}: {exc}') from exc
+        if _list_keys():
+            raise RuntimeError(f'TOS storage purge left residue under {storage_prefix}')
+        return deleted_total
+    finally:
+        if owns_client:
+            client.close()
+
+
+# ── Host-Scoped Provider & Data-Plane Types ─────────────────────────────────
+
+
 @dataclass
 class _ScopeBinding:
     """Host-only mapping from a derived ``scoped_id`` back to its unit root and local thread tree."""
@@ -146,6 +464,16 @@ class _ScopeBinding:
         return Paths(self.unit_root / 'home')
 
 
+@dataclass(frozen=True)
+class _ProxyRoute:
+    """Per-boot capability route mapping a loopback proxy URL onto one remote sandbox data plane."""
+
+    token: str
+    unit_scope: str
+    scoped_id: str
+    remote_id: str
+
+
 def build_host_app_config(
     *,
     state_dir: Path | None = None,
@@ -155,8 +483,10 @@ def build_host_app_config(
     skills_container_path: str = '/mnt/skills',
 ) -> Any:
     """Construct a minimal DeerFlow app config for host-side ``VeFaaSSandboxProvider``."""
+    lifecycle = os.environ.get('BOT_VEFAAS_LIFECYCLE', 'request').strip() or 'request'
     vefaas_cfg: dict[str, Any] = {
-        'lifecycle': os.environ.get('BOT_VEFAAS_LIFECYCLE', 'request').strip() or 'request',
+        'lifecycle': lifecycle,
+        'sync_workspace_on_release': True,
     }
     resolved_qpath = quarantine_state_path or os.environ.get('BOT_VEFAAS_QUARANTINE_PATH')
     if resolved_qpath is None and state_dir is not None:
@@ -206,7 +536,12 @@ def build_host_app_config(
 
 
 class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
-    """``VeFaaSSandboxProvider`` routing per-unit thread files strictly to each unit's ``root / 'home'``."""
+    """``VeFaaSSandboxProvider`` routing per-unit thread files strictly to each unit's ``root / 'home'``.
+
+    Implements the full Cloud S5 fencing, fail-closed host sync, and 6-step verifiable
+    deletion contract directly so it runs identically on pinned DeerFlow ``86e04276``
+    as well as newer DeerFlow revisions.
+    """
 
     def __init__(
         self,
@@ -216,6 +551,8 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
     ) -> None:
         self._host_app_config = app_config
         self._bindings_lock = threading.Lock()
+        self._quarantine_file_lock = threading.Lock()
+        self._quarantined_scopes: set[str] = set()
         self._scope_bindings: dict[str, _ScopeBinding] = {}
         self._extra_secrets_fn: Callable[[], tuple[str, ...]] | None = None
         with _APP_CONFIG_INIT_LOCK, hold_sandbox_shutdown_ownership():
@@ -225,9 +562,124 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
                 super().__init__(client=client)
             finally:
                 provider_mod.get_app_config = previous
+        self._augment_s5_config()
+        self._load_quarantine_state()
+
+    def _augment_s5_config(self) -> None:
+        """Normalize S5 lifecycle, sync limits, Volcengine env fallbacks, and quarantine settings."""
+        sandbox_cfg = self._host_app_config.sandbox
+        model_extra = dict(getattr(sandbox_cfg, 'model_extra', None) or {})
+        nested = dict(model_extra.get('vefaas') or {}) if isinstance(model_extra.get('vefaas'), Mapping) else {}
+
+        def opt(name: str, default: Any = None) -> Any:
+            if name in nested and nested[name] is not None:
+                return nested[name]
+            if name in model_extra and model_extra[name] is not None:
+                return model_extra[name]
+            val = getattr(sandbox_cfg, name, None)
+            return default if val is None else val
+
+        allow_insecure_http = bool(self._config.get('allow_insecure_http', False))
+        raw_region = opt('region') or os.environ.get('BYTEPLUS_REGION') or os.environ.get('VOLC_REGION') or os.environ.get('VOLCENGINE_REGION')
+        if raw_region and str(raw_region).strip():
+            self._config['region'] = str(raw_region).strip()
+
+        if not self._config.get('access_key'):
+            self._config['access_key'] = (
+                resolve_api_key(os.environ.get('VOLC_ACCESSKEY'))
+                or resolve_api_key(os.environ.get('VOLCENGINE_ACCESS_KEY'))
+            )
+        if not self._config.get('secret_key'):
+            self._config['secret_key'] = (
+                resolve_api_key(os.environ.get('VOLC_SECRETKEY'))
+                or resolve_api_key(os.environ.get('VOLCENGINE_SECRET_KEY'))
+            )
+        if not self._config.get('session_token'):
+            self._config['session_token'] = (
+                resolve_api_key(os.environ.get('VOLC_SESSION_TOKEN'))
+                or resolve_api_key(os.environ.get('VOLCENGINE_SESSION_TOKEN'))
+            )
+        if not self._config.get('sandbox_access_token'):
+            self._config['sandbox_access_token'] = (
+                resolve_api_key(os.environ.get('VOLC_VEFAAS_SANDBOX_ACCESS_TOKEN'))
+                or resolve_api_key(os.environ.get('VEFAAS_SANDBOX_ACCESS_TOKEN'))
+            )
+        if not self._config.get('function_id'):
+            self._config['function_id'] = str(
+                os.environ.get('VOLC_VEFAAS_SANDBOX_APP_ID') or os.environ.get('VEFAAS_FUNCTION_ID') or ''
+            ).strip()
+        if not self._config.get('sandbox_base_url'):
+            raw_sb_url = str(
+                os.environ.get('VOLC_VEFAAS_SANDBOX_BASE_URL') or os.environ.get('VEFAAS_SANDBOX_BASE_URL') or ''
+            ).strip()
+            if raw_sb_url:
+                self._config['sandbox_base_url'] = provider_mod._validate_sandbox_url_template(
+                    raw_sb_url, allow_insecure_http=allow_insecure_http
+                )
+        raw_ep = opt('endpoint') or os.environ.get('BYTEPLUS_VEFAAS_ENDPOINT') or os.environ.get('VOLC_VEFAAS_ENDPOINT') or os.environ.get('VOLCENGINE_VEFAAS_ENDPOINT')
+        if raw_ep:
+            self._config['endpoint'] = validate_endpoint_url(str(raw_ep), allow_insecure_http=allow_insecure_http)
+        elif str(self._config.get('region', '')).lower().startswith('cn-'):
+            self._config['endpoint'] = 'https://open.volcengineapi.com'
+
+        raw_lifecycle = opt('lifecycle', self._config.get('lifecycle', 'thread'))
+        if not isinstance(raw_lifecycle, str) or raw_lifecycle.strip().lower() not in _VALID_LIFECYCLES:
+            raise ValueError(f"sandbox.lifecycle must be one of: {', '.join(sorted(_VALID_LIFECYCLES))}")
+        lifecycle = raw_lifecycle.strip().lower()
+        self._config['lifecycle'] = lifecycle
+
+        raw_sync_ws = opt('sync_workspace_on_release', self._config.get('sync_workspace_on_release'))
+        self._config['sync_workspace_on_release'] = (
+            (lifecycle == 'request') if raw_sync_ws is None else self._bool_option('sync_workspace_on_release', raw_sync_ws)
+        )
+
+        raw_qpath = opt('quarantine_state_path', self._config.get('quarantine_state_path'))
+        if raw_qpath is None:
+            self._config['quarantine_state_path'] = None
+        elif isinstance(raw_qpath, Path):
+            self._config['quarantine_state_path'] = raw_qpath
+        elif isinstance(raw_qpath, str) and raw_qpath.strip():
+            self._config['quarantine_state_path'] = Path(raw_qpath.strip())
+        else:
+            raise ValueError('sandbox.quarantine_state_path must be a non-empty path string')
+
+        self._config['max_sync_files'] = int(opt('max_sync_files', _MAX_SYNC_FILES))
+        self._config['max_sync_total_bytes'] = int(opt('max_sync_total_bytes', _MAX_SYNC_TOTAL_BYTES))
+        self._config['max_sync_file_bytes'] = int(opt('max_sync_file_bytes', DEFAULT_DOWNLOAD_LIMIT))
+        self._config['max_sync_listing_bytes'] = int(opt('max_sync_listing_bytes', _MAX_SYNC_LISTING_BYTES))
+        self._config['sync_deadline_seconds'] = float(opt('sync_deadline_seconds', _SYNC_DEADLINE_SECONDS))
+
+        self._config['tos_access_key'] = (
+            resolve_api_key(opt('tos_access_key'))
+            or resolve_api_key(os.environ.get('BOT_VEFAAS_TOS_ACCESS_KEY'))
+            or self._config.get('access_key')
+        )
+        self._config['tos_secret_key'] = (
+            resolve_api_key(opt('tos_secret_key'))
+            or resolve_api_key(os.environ.get('BOT_VEFAAS_TOS_SECRET_KEY'))
+            or self._config.get('secret_key')
+        )
+        self._config['tos_session_token'] = (
+            resolve_api_key(opt('tos_session_token'))
+            or resolve_api_key(os.environ.get('BOT_VEFAAS_TOS_SESSION_TOKEN'))
+            or self._config.get('session_token')
+        )
+        tos_cfg = self._config.get('tos_mount')
+        raw_tos_ep = (
+            (tos_cfg.get('endpoint') if isinstance(tos_cfg, Mapping) else None)
+            or opt('tos_endpoint')
+            or os.environ.get('BOT_VEFAAS_TOS_ENDPOINT', '').strip()
+        )
+        self._config['tos_endpoint'] = str(raw_tos_ep).strip() if raw_tos_ep else ''
 
     def _redact(self, value: object) -> str:
         text = super()._redact(value)
+        for key_name in ('tos_access_key', 'tos_secret_key', 'tos_session_token'):
+            secret = self._config.get(key_name)
+            if isinstance(secret, str) and secret:
+                text = redact_secret(text, secret)
+                if secret in text:
+                    text = text.replace(secret, REDACTION_MARKER)
         if self._extra_secrets_fn is not None:
             for secret in self._extra_secrets_fn():
                 if secret:
@@ -235,6 +687,406 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
                     if secret in text:
                         text = text.replace(secret, REDACTION_MARKER)
         return text
+
+    # ── Persisted Quarantine State & Scope Fencing ───────────────────────
+
+    def _load_quarantine_state(self) -> None:
+        state_path: Path | None = self._config.get('quarantine_state_path')
+        if state_path is None or not state_path.exists():
+            return
+        try:
+            raw = json.loads(state_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f'Failed to load veFaaS quarantine state from {state_path}: {exc}') from exc
+        if not isinstance(raw, Mapping) or raw.get('version') != _QUARANTINE_STATE_VERSION:
+            raise RuntimeError(f'Invalid veFaaS quarantine state format in {state_path}')
+        raw_remotes = raw.get('remote_ids') or {}
+        raw_scopes = raw.get('scopes') or []
+        bad_entries = not isinstance(raw_remotes, Mapping) or not isinstance(raw_scopes, list)
+        if bad_entries:
+            raise RuntimeError(f'Invalid veFaaS quarantine state entries in {state_path}')
+        loaded_remotes: dict[str, set[str]] = {}
+        for sid, rids in raw_remotes.items():
+            if not isinstance(sid, str) or not isinstance(rids, list) or not all(isinstance(r, str) and r for r in rids):
+                raise RuntimeError(f'Invalid veFaaS quarantine remote_ids entry in {state_path}')
+            if rids:
+                loaded_remotes[sid] = set(rids)
+        if not all(isinstance(sid, str) and sid for sid in raw_scopes):
+            raise RuntimeError(f'Invalid veFaaS quarantine scopes entry in {state_path}')
+        with self._lock:
+            self._quarantined_remote_ids = loaded_remotes
+            self._quarantined_scopes = set(raw_scopes)
+
+    def _persist_quarantine_state(self) -> None:
+        state_path: Path | None = self._config.get('quarantine_state_path')
+        if state_path is None:
+            return
+        with self._quarantine_file_lock:
+            with self._lock:
+                remote_ids = {sid: sorted(rids) for sid, rids in sorted(self._quarantined_remote_ids.items()) if rids}
+                scopes = sorted(self._quarantined_scopes)
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(
+                {
+                    'version': _QUARANTINE_STATE_VERSION,
+                    'remote_ids': remote_ids,
+                    'scopes': scopes,
+                },
+                sort_keys=True,
+                indent=2,
+            )
+            tmp_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode='w',
+                    encoding='utf-8',
+                    prefix='.vefaas-quarantine-',
+                    dir=state_path.parent,
+                    delete=False,
+                ) as tmp:
+                    tmp_path = Path(tmp.name)
+                    os.chmod(tmp_path, 0o600)
+                    tmp.write(payload)
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                tmp_path.replace(state_path)
+            finally:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+
+    def _fence_unknown_create(self, sandbox_id: str) -> None:
+        with self._lock:
+            self._quarantined_scopes.add(sandbox_id)
+        logger.warning('Fencing veFaaS scope %s after CreateSandbox returned an unknown outcome', sandbox_id)
+        self._persist_quarantine_state()
+
+    def release_quarantine(self, sandbox_id: str, *, confirm_absent: bool = False) -> None:
+        if not confirm_absent:
+            raise ValueError('release_quarantine requires confirm_absent=True')
+        with self._lock:
+            quarantined = sorted(self._quarantined_remote_ids.get(sandbox_id, set()))
+        if quarantined:
+            function_id, _ = self._require_provisioning_settings()
+            for remote_id in quarantined:
+                if not self._confirm_remote_absent(function_id, remote_id):
+                    raise VeFaaSWriterFencedError(
+                        f'Cannot release quarantine for veFaaS sandbox {sandbox_id}: remote {remote_id} is still active',
+                        sandbox_id=sandbox_id,
+                        remote_ids=(remote_id,),
+                    )
+        with self._lock:
+            self._quarantined_remote_ids.pop(sandbox_id, None)
+            self._quarantined_scopes.discard(sandbox_id)
+        self._persist_quarantine_state()
+
+    def _cleanup_rollback(self, *args: Any, **kwargs: Any) -> bool:
+        confirmed = super()._cleanup_rollback(*args, **kwargs)
+        self._persist_quarantine_state()
+        return confirmed
+
+    def _destroy_tracked(self, *args: Any, **kwargs: Any) -> bool:
+        result = super()._destroy_tracked(*args, **kwargs)
+        self._persist_quarantine_state()
+        return result
+
+    def _drain_quarantine_for_scope(self, sandbox_id: str) -> None:
+        with self._lock:
+            quarantined = sorted(self._quarantined_remote_ids.get(sandbox_id, set()))
+            scope_fenced = sandbox_id in self._quarantined_scopes
+        if not quarantined and not scope_fenced:
+            return
+        function_id, _ = self._require_provisioning_settings()
+        client = self._get_client()
+        discovered_any = False
+        if scope_fenced:
+            expected_metadata = {
+                META_KEY_PROVIDER: META_VAL_PROVIDER,
+                META_KEY_SANDBOX_ID: sandbox_id,
+            }
+            try:
+                records = client.list_sandboxes(function_id, metadata=expected_metadata)
+            except Exception as exc:
+                raise VeFaaSWriterFencedError(
+                    f'Cannot reconcile quarantined veFaaS scope {sandbox_id}: {self._redact(exc)}',
+                    sandbox_id=sandbox_id,
+                    remote_ids=tuple(quarantined),
+                ) from exc
+            discovered_ids = [
+                record.id
+                for record in records
+                if not record.is_terminal_failure
+                and all(record.metadata.get(k) == v for k, v in expected_metadata.items())
+            ]
+            if discovered_ids:
+                discovered_any = True
+                with self._lock:
+                    bucket = self._quarantined_remote_ids.setdefault(sandbox_id, set())
+                    bucket.update(discovered_ids)
+                    quarantined = sorted(bucket)
+                self._persist_quarantine_state()
+            elif not quarantined:
+                raise VeFaaSWriterFencedError(
+                    f'veFaaS scope {sandbox_id} is writer-fenced after an unknown-outcome CreateSandbox; '
+                    'confirm absence before calling release_quarantine()',
+                    sandbox_id=sandbox_id,
+                )
+
+        still_present: list[str] = []
+        for remote_id in quarantined:
+            with self._lock:
+                pending_rollback = self._pending_rollbacks.get(remote_id)
+                pending_destroy = self._pending_destroys.get(remote_id)
+            if pending_rollback is not None:
+                if not self._cleanup_rollback(pending_rollback, reason='drain_quarantine', require_pending=True):
+                    with self._lock:
+                        if remote_id in self._quarantined_remote_ids.get(sandbox_id, set()):
+                            still_present.append(remote_id)
+                continue
+            if pending_destroy is not None:
+                self._destroy_tracked(pending_destroy, reason='drain_quarantine', require_pending=True)
+                with self._lock:
+                    if remote_id in self._quarantined_remote_ids.get(sandbox_id, set()):
+                        still_present.append(remote_id)
+                continue
+            try:
+                client.kill_sandbox(function_id, remote_id)
+                if self._confirm_remote_absent(function_id, remote_id):
+                    with self._lock:
+                        bucket = self._quarantined_remote_ids.get(sandbox_id)
+                        if bucket is not None:
+                            bucket.discard(remote_id)
+                            if not bucket:
+                                self._quarantined_remote_ids.pop(sandbox_id, None)
+                    self._persist_quarantine_state()
+                else:
+                    still_present.append(remote_id)
+            except Exception as exc:
+                raise VeFaaSWriterFencedError(
+                    f'Cannot replace quarantined veFaaS sandbox {sandbox_id} (remote={remote_id}): {self._redact(exc)}',
+                    sandbox_id=sandbox_id,
+                    remote_ids=(remote_id,),
+                ) from exc
+        if still_present:
+            raise VeFaaSWriterFencedError(
+                f"Quarantined veFaaS sandbox generation(s) still active for {sandbox_id}: {', '.join(still_present)}",
+                sandbox_id=sandbox_id,
+                remote_ids=tuple(still_present),
+            )
+        if scope_fenced:
+            if not discovered_any:
+                raise VeFaaSWriterFencedError(
+                    f'veFaaS scope {sandbox_id} remains writer-fenced after an unknown-outcome CreateSandbox; '
+                    'confirm absence before calling release_quarantine()',
+                    sandbox_id=sandbox_id,
+                )
+            with self._lock:
+                self._quarantined_scopes.discard(sandbox_id)
+            self._persist_quarantine_state()
+
+    # ── Request-Lifecycle Acquire & Unknown-Create Fencing ───────────────
+
+    def _acquire_scope_locked(
+        self,
+        key: tuple[str, str],
+        sandbox_id: str,
+        *,
+        thread_id: str,
+        user_id: str | None,
+    ) -> str:
+        if self._config.get('lifecycle') != 'request':
+            return super()._acquire_scope_locked(key, sandbox_id, thread_id=thread_id, user_id=user_id)
+        with self._lock:
+            if not self._accepting or self._shutdown_called:
+                raise RuntimeError('VeFaaSSandboxProvider has been shut down')
+            if sandbox_id in self._local_teardown:
+                raise RuntimeError(f'veFaaS sandbox {sandbox_id} is currently being torn down')
+            existing_id = self._thread_sandboxes.get(key)
+            active = self._sandboxes.get(existing_id) if existing_id is not None else None
+            if active is not None:
+                return active.sandbox_id
+            active_direct = self._sandboxes.get(sandbox_id)
+            if active_direct is not None:
+                self._thread_sandboxes[key] = sandbox_id
+                return sandbox_id
+            self._acquire_inflight[sandbox_id] = self._acquire_inflight.get(sandbox_id, 0) + 1
+
+        try:
+            self._drain_quarantine_for_scope(sandbox_id)
+            tracked = self._create_new_sandbox(sandbox_id, thread_id=thread_id, user_id=user_id)
+            with self._lock:
+                if not self._accepting or self._shutdown_called or sandbox_id in self._local_teardown:
+                    rollback = True
+                else:
+                    self._sandboxes[sandbox_id] = tracked
+                    self._thread_sandboxes[key] = sandbox_id
+                    self._bump_acquire_epoch_locked(sandbox_id)
+                    rollback = False
+            if rollback:
+                self._destroy_tracked(tracked, reason='acquire_aborted_during_shutdown')
+                raise RuntimeError('VeFaaSSandboxProvider shut down during acquire')
+            return sandbox_id
+        finally:
+            with self._lock:
+                left = self._acquire_inflight.get(sandbox_id, 1) - 1
+                if left <= 0:
+                    self._acquire_inflight.pop(sandbox_id, None)
+                else:
+                    self._acquire_inflight[sandbox_id] = left
+
+    def _create_new_sandbox(
+        self,
+        sandbox_id: str,
+        *,
+        thread_id: str | None,
+        user_id: str | None,
+    ) -> _TrackedVeFaaSSandbox:
+        function_id, _ = self._require_provisioning_settings()
+        is_request_lifecycle = self._config.get('lifecycle') == 'request'
+        if not is_request_lifecycle:
+            replicas, total = self._replica_count()
+            if total >= replicas:
+                evicted = self._evict_oldest_warm()
+                self._log_replicas_soft_cap(replicas, sandbox_id, evicted)
+
+        client = self._get_client()
+        metadata = self._scoped_metadata(sandbox_id)
+        image_info: dict[str, Any] | None = None
+        if self._config['image'] or self._config['port'] or self._config['command']:
+            image_info = {}
+            if self._config['image']:
+                image_info['Image'] = self._config['image']
+            if self._config['port']:
+                image_info['Port'] = self._config['port']
+            if self._config['command']:
+                image_info['Command'] = self._config['command']
+
+        tos_mount_config = self._build_tos_mount_config(sandbox_id)
+        auto_pause_config: dict[str, Any] | None = None
+        if self._config['auto_pause']:
+            auto_pause_config = {
+                'Enable': True,
+                'SnapshotType': self._config['snapshot_type'],
+            }
+
+        resolved_snapshot_id: str | None = None
+        using_thread_snapshot = False
+        if thread_id is not None and self._config['snapshot_on_idle']:
+            resolved_snapshot_id = self._find_latest_ready_snapshot(function_id, sandbox_id)
+            using_thread_snapshot = resolved_snapshot_id is not None
+        if resolved_snapshot_id is None:
+            resolved_snapshot_id = self._config['snapshot_id']
+
+        create_kwargs: dict[str, Any] = {
+            'cpu_milli': self._config['cpu_milli'],
+            'memory_mb': self._config['memory_mb'],
+            'timeout_minutes': self._config['timeout_minutes'],
+            'metadata': metadata,
+            'envs': self._config['environment'] or None,
+            'instance_image_info': image_info,
+            'instance_tos_mount_config': tos_mount_config,
+            'session_id': sandbox_id,
+            'auto_pause_config': auto_pause_config,
+        }
+        booted_from_snapshot = resolved_snapshot_id is not None
+        try:
+            remote_sandbox_id = client.create_sandbox(
+                function_id,
+                snapshot_id=resolved_snapshot_id,
+                **create_kwargs,
+            )
+        except VeFaaSSnapshotNotFoundError:
+            if not using_thread_snapshot:
+                raise
+            fallback_snapshot_id = self._config['snapshot_id']
+            booted_from_snapshot = fallback_snapshot_id is not None
+            try:
+                remote_sandbox_id = client.create_sandbox(
+                    function_id,
+                    snapshot_id=fallback_snapshot_id,
+                    **create_kwargs,
+                )
+            except Exception as fallback_exc:
+                if thread_id is not None and _is_uncertain_create_error(fallback_exc):
+                    self._fence_unknown_create(sandbox_id)
+                raise
+        except Exception as exc:
+            if thread_id is not None and _is_uncertain_create_error(exc):
+                self._fence_unknown_create(sandbox_id)
+            raise
+
+        sandbox: Any = None
+        ownership_taken = False
+        try:
+            if not self._ownership.take(sandbox_id):
+                raise RuntimeError(f'Refused to hand out veFaaS sandbox {sandbox_id}: peer holds teardown lease')
+            ownership_taken = True
+
+            deadline = time.monotonic() + self._config['ready_timeout']
+            self._wait_for_remote_running_compat(function_id, remote_sandbox_id, deadline=deadline)
+
+            url, headers = self._resolve_data_plane(remote_sandbox_id)
+            remaining = max(1, math.ceil(deadline - time.monotonic()))
+            poll_backoff = getattr(provider_mod, '_poll_sandbox_ready_backoff', None)
+            wait_ready = getattr(provider_mod, 'wait_for_sandbox_ready', wait_for_sandbox_ready)
+            ready = (
+                poll_backoff(url, timeout=remaining, headers=headers)
+                if (is_request_lifecycle and callable(poll_backoff))
+                else wait_ready(url, timeout=remaining, headers=headers)
+            )
+            if not ready:
+                raise TimeoutError(
+                    f"veFaaS sandbox {remote_sandbox_id} did not become HTTP-ready within {self._config['ready_timeout']}s"
+                )
+
+            with self._remote_init_lock(remote_sandbox_id):
+                sandbox = self._build_aio_sandbox(sandbox_id, remote_sandbox_id)
+                init_state = self._probe_init_marker(sandbox, sandbox_id)
+                if init_state == 'invalid':
+                    raise RuntimeError(f'Refused to hand out veFaaS sandbox {sandbox_id}: invalid initialization marker')
+                if init_state == 'missing':
+                    self._initialize_remote_sandbox(
+                        sandbox,
+                        sandbox_id=sandbox_id,
+                        thread_id=thread_id,
+                        user_id=user_id,
+                    )
+                elif booted_from_snapshot and thread_id is not None and user_id:
+                    if not self._uses_tos_for_user_data():
+                        self._restore_thread_uploads(sandbox, thread_id=thread_id, user_id=user_id)
+                    self._upload_shared_skills(sandbox, thread_id=thread_id, user_id=user_id)
+
+            return _TrackedVeFaaSSandbox(
+                sandbox_id=sandbox_id,
+                remote_sandbox_id=remote_sandbox_id,
+                sandbox=sandbox,
+                thread_id=thread_id,
+                user_id=user_id,
+            )
+        except Exception:
+            if sandbox is not None:
+                sandbox.close()
+            self._rollback_remote_sandbox(sandbox_id, remote_sandbox_id, release_ownership=ownership_taken)
+            raise
+
+    def _wait_for_remote_running_compat(self, function_id: str, remote_sandbox_id: str, *, deadline: float) -> None:
+        client = self._get_client()
+        attempt = 0
+        while True:
+            record = client.describe_sandbox(function_id, remote_sandbox_id)
+            if record is None:
+                raise RuntimeError(f'veFaaS sandbox {remote_sandbox_id} disappeared during startup')
+            if record.is_running:
+                return
+            if record.is_terminal_failure:
+                raise RuntimeError(f'veFaaS sandbox {remote_sandbox_id} entered terminal failure state {record.status!r}')
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f'Timed out waiting for veFaaS sandbox {remote_sandbox_id} to reach Running state')
+            delay = _FAST_READY_BACKOFF_SECONDS[min(attempt, len(_FAST_READY_BACKOFF_SECONDS) - 1)]
+            attempt += 1
+            time.sleep(min(delay, remaining))
+
+    # ── Scope Bindings & Fail-Closed Host Mirroring ──────────────────────
 
     def bind_scope(self, binding: _ScopeBinding) -> None:
         with self._bindings_lock:
@@ -294,6 +1146,142 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
         # never project host-global DEER_FLOW_HOME skills across isolated Bot units.
         return
 
+    @staticmethod
+    def _host_tree_parts(remote_path: str, *, remote_root: str) -> tuple[str, ...]:
+        prefix = f'{remote_root}/'
+        if not remote_path.startswith(prefix) or '\\' in remote_path:
+            raise ValueError(f'Path is outside {remote_root}')
+        parts = remote_path[len(prefix) :].split('/')
+        windows_reserved = getattr(provider_mod, '_WINDOWS_RESERVED_NAMES', frozenset())
+        if any(
+            part in {'', '.', '..'}
+            or ':' in part
+            or part.partition('.')[0].rstrip(' ').upper() in windows_reserved
+            or part.endswith((' ', '.'))
+            for part in parts
+        ):
+            raise ValueError('Unsafe remote path')
+        return tuple(parts)
+
+    @classmethod
+    def _host_ambiguous_tree_paths(cls, remote_paths: list[str], *, remote_root: str) -> set[str]:
+        components: dict[tuple[int, str], tuple[str, int]] = {}
+        ambiguous: set[int] = set()
+        path_nodes: dict[str, list[int]] = {}
+        for remote_path in remote_paths:
+            try:
+                parts = cls._host_tree_parts(remote_path, remote_root=remote_root)
+            except ValueError:
+                continue
+            parent = 0
+            nodes = path_nodes.setdefault(remote_path, [])
+            for part in parts:
+                key = (parent, cls._output_name_key(part))
+                spelling, node = components.setdefault(key, (part, len(components) + 1))
+                if spelling != part:
+                    ambiguous.add(node)
+                nodes.append(node)
+                parent = node
+        return {path for path, nodes in path_nodes.items() if ambiguous.intersection(nodes)}
+
+    @classmethod
+    def _host_tree_destination(cls, root: Path, remote_path: str, *, remote_root: str) -> Path:
+        parts = cls._host_tree_parts(remote_path, remote_root=remote_root)
+        target = root.joinpath(*PurePosixPath(*parts).parts)
+        for component in reversed((target, *target.parents)):
+            if component.is_symlink() or getattr(component, 'is_junction', lambda: False)():
+                raise ValueError('Symlinked mirror destination')
+        parent = root
+        for part in parts:
+            if parent.is_dir():
+                key = cls._output_name_key(part)
+                with os.scandir(parent) as entries:
+                    if any(entry.name != part and cls._output_name_key(entry.name) == key for entry in entries):
+                        raise ValueError('Mirror destination aliases an existing path')
+            parent = parent / part
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() and not stat.S_ISREG(target.stat().st_mode):
+            raise ValueError('Mirror destination is not a regular file')
+        return target
+
+    def _sync_directory_to_host(self, sandbox: Any, *, remote_root: str, host_root: Path, label: str) -> None:
+        """Fail-closed sync of ``remote_root`` to ``host_root``.
+
+        Raises ``VeFaaSSyncIncompleteError`` on any command/download/filesystem error OR
+        if any listing/file-count/byte-size/deadline limit is reached, so ``release()``
+        preserves the remote sandbox until the sync completes.
+        """
+        max_listing_bytes = int(self._config.get('max_sync_listing_bytes', _MAX_SYNC_LISTING_BYTES))
+        max_files = int(self._config.get('max_sync_files', _MAX_SYNC_FILES))
+        max_total_bytes = int(self._config.get('max_sync_total_bytes', _MAX_SYNC_TOTAL_BYTES))
+        max_file_bytes = int(self._config.get('max_sync_file_bytes', DEFAULT_DOWNLOAD_LIMIT))
+        deadline = time.monotonic() + float(self._config.get('sync_deadline_seconds', _SYNC_DEADLINE_SECONDS))
+
+        quoted_root = shlex.quote(remote_root)
+        try:
+            listing = sandbox.execute_command(
+                f'[ -d {quoted_root} ] && [ ! -L {quoted_root} ] && '
+                f'find {quoted_root} -type f 2>/dev/null | head -c {max_listing_bytes + 1} || true'
+            )
+        except Exception as exc:
+            raise VeFaaSSyncIncompleteError(
+                f'veFaaS {label} sync listing failed: {self._redact(exc)}'
+            ) from exc
+
+        if not listing:
+            return
+        if len(listing.encode('utf-8', errors='ignore')) > max_listing_bytes:
+            raise VeFaaSSyncIncompleteError(
+                f'veFaaS {label} sync listing exceeded {max_listing_bytes} bytes; keeping sandbox until sync completes'
+            )
+
+        remote_paths = [line.strip() for line in listing.splitlines() if line.strip().startswith(f'{remote_root}/')]
+        ambiguous_paths = self._host_ambiguous_tree_paths(remote_paths, remote_root=remote_root)
+        total = 0
+        synced_count = 0
+        for remote_path in remote_paths:
+            if remote_path in ambiguous_paths:
+                logger.warning('Skipping ambiguous veFaaS %s %r', label, remote_path)
+                continue
+            if synced_count >= max_files:
+                raise VeFaaSSyncIncompleteError(
+                    f'veFaaS {label} sync stopped at file limit ({max_files}); keeping sandbox until sync completes'
+                )
+            if total >= max_total_bytes:
+                raise VeFaaSSyncIncompleteError(
+                    f'veFaaS {label} sync stopped at byte limit ({max_total_bytes}); keeping sandbox until sync completes'
+                )
+            if time.monotonic() >= deadline:
+                raise VeFaaSSyncIncompleteError(
+                    f'veFaaS {label} sync exceeded deadline; keeping sandbox until sync completes'
+                )
+
+            staged: Path | None = None
+            try:
+                target = self._host_tree_destination(host_root, remote_path, remote_root=remote_root)
+                remaining_budget = min(max_file_bytes, max_total_bytes - total)
+                data = sandbox.download_file(remote_path, max_bytes=remaining_budget)
+                if len(data) > remaining_budget:
+                    raise VeFaaSSyncIncompleteError(
+                        f'veFaaS {label} sync exceeded byte limit ({remaining_budget}) on {remote_path}'
+                    )
+                total += len(data)
+                with tempfile.NamedTemporaryFile(prefix='.vefaas-sync-', dir=target.parent, delete=False) as tmp:
+                    staged = Path(tmp.name)
+                    tmp.write(data)
+                self._host_tree_destination(host_root, remote_path, remote_root=remote_root)
+                staged.replace(target)
+                synced_count += 1
+            except VeFaaSSyncIncompleteError:
+                raise
+            except Exception as exc:
+                raise VeFaaSSyncIncompleteError(
+                    f'veFaaS {label} sync failed for {remote_path}: {self._redact(exc)}'
+                ) from exc
+            finally:
+                if staged is not None:
+                    staged.unlink(missing_ok=True)
+
     def _sync_outputs_to_host(self, sandbox: Any, *, thread_id: str, user_id: str) -> None:
         binding = self._require_binding(sandbox.id, user_id=user_id, thread_id=thread_id)
         host_root = binding.paths.sandbox_outputs_dir(binding.owner_thread_id, user_id=binding.owner_user_id)
@@ -303,6 +1291,254 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
         binding = self._require_binding(sandbox.id, user_id=user_id, thread_id=thread_id)
         host_root = binding.paths.sandbox_work_dir(binding.owner_thread_id, user_id=binding.owner_user_id)
         self._sync_directory_to_host(sandbox, remote_root=WORKSPACE_ROOT, host_root=host_root, label='workspace')
+
+    def release(self, sandbox_id: str) -> None:
+        """Sync outputs and workspace to Host before destroying or parking the remote sandbox.
+
+        If any sync operation fails or stops at a limit, ``VeFaaSSyncIncompleteError`` is
+        raised BEFORE popping ``self._sandboxes[sandbox_id]`` or calling ``KillSandbox``.
+        """
+        with self._lock:
+            if sandbox_id not in self._sandboxes:
+                return
+        try:
+            with self._acquire_serializer.hold(sandbox_id):
+                self._release_scope_preserve_on_sync_failure(sandbox_id)
+        except AcquireSerializerClosed:
+            with self._lock:
+                untracked = sandbox_id not in self._sandboxes
+            if not untracked:
+                raise
+
+    def _release_scope_preserve_on_sync_failure(self, sandbox_id: str) -> None:
+        with self._lock:
+            tracked = self._sandboxes.get(sandbox_id)
+        if tracked is None:
+            return
+        if not self._uses_tos_for_user_data() and tracked.thread_id and tracked.user_id:
+            remote_id = tracked.remote_sandbox_id
+            with self._lock:
+                if self._shutdown_called or self._sandboxes.get(sandbox_id) is not tracked:
+                    return
+                self._mirroring_output_ids.add(remote_id)
+            try:
+                self._sync_outputs_to_host(tracked.sandbox, thread_id=tracked.thread_id, user_id=tracked.user_id)
+                if self._config.get('sync_workspace_on_release', True):
+                    self._sync_workspace_to_host(tracked.sandbox, thread_id=tracked.thread_id, user_id=tracked.user_id)
+            except VeFaaSSyncIncompleteError:
+                raise
+            except Exception as exc:
+                raise VeFaaSSyncIncompleteError(
+                    f'Failed to synchronize veFaaS user data for {sandbox_id}: {self._redact(exc)}'
+                ) from exc
+            finally:
+                with self._lock:
+                    self._mirroring_output_ids.discard(remote_id)
+
+        needs_recycle = self._is_sandbox_dirty(tracked.sandbox)
+        is_request_lifecycle = self._config.get('lifecycle') == 'request'
+        with self._lock:
+            if self._sandboxes.get(sandbox_id) is not tracked:
+                return
+            self._sandboxes.pop(sandbox_id)
+            for key in [k for k, v in self._thread_sandboxes.items() if v == sandbox_id]:
+                self._thread_sandboxes.pop(key, None)
+            destroy_now = needs_recycle or is_request_lifecycle or self._shutdown_called or not self._accepting
+            if destroy_now:
+                self._pending_destroys[tracked.remote_sandbox_id] = tracked
+            else:
+                self._warm_pool[sandbox_id] = (tracked, time.monotonic())
+        if destroy_now:
+            if needs_recycle:
+                reason = 'recycle_corrupted'
+            elif is_request_lifecycle:
+                reason = 'request_lifecycle_complete'
+            else:
+                reason = 'released_during_shutdown'
+            self._destroy_tracked(tracked, reason=reason, require_pending=True)
+
+    # ── Verifiable Scoped Unit Teardown ──────────────────────────────────
+
+    def _storage_prefix_for_scope(self, sandbox_id: str) -> str | None:
+        tos_cfg = self._config.get('tos_mount')
+        if not tos_cfg:
+            return None
+        prefix = tos_cfg['prefix']
+        return f"s3://{tos_cfg['bucket']}/{prefix}/{sandbox_id}/" if prefix else f"s3://{tos_cfg['bucket']}/{sandbox_id}/"
+
+    def delete_scoped_unit(
+        self,
+        sandbox_id: str,
+        *,
+        revoke_key: Callable[[], None] | None = None,
+        purge_storage: Callable[[str | None], None] | None = None,
+    ) -> dict[str, Any]:
+        """Run strict verifiable teardown for ``sandbox_id`` and return a structured deletion receipt."""
+        if not isinstance(sandbox_id, str) or not sandbox_id.strip():
+            raise ValueError('sandbox_id must be a non-empty string')
+        target = sandbox_id.strip()
+
+        if revoke_key is not None:
+            revoke_key()
+
+        with self._acquire_serializer.hold(target):
+            function_id, _ = self._require_provisioning_settings()
+            client = self._get_client()
+
+            with self._lock:
+                tracked_entries: list[_TrackedVeFaaSSandbox] = []
+                active = self._sandboxes.get(target)
+                if active is not None:
+                    tracked_entries.append(active)
+                warm_entry = self._warm_pool.get(target)
+                if warm_entry is not None and warm_entry[0] not in tracked_entries:
+                    tracked_entries.append(warm_entry[0])
+                for entry in self._pending_destroys.values():
+                    if entry.sandbox_id == target and entry not in tracked_entries:
+                        tracked_entries.append(entry)
+
+                in_flight_remote_ids = {
+                    entry.remote_sandbox_id
+                    for entry in tracked_entries
+                    if entry.remote_sandbox_id in self._mirroring_output_ids
+                    or entry.remote_sandbox_id in self._snapshotting_remote_ids
+                }
+                if in_flight_remote_ids:
+                    raise VeFaaSWriterFencedError(
+                        f"Cannot delete veFaaS unit {target}: mirror or snapshot in progress for {', '.join(sorted(in_flight_remote_ids))}",
+                        sandbox_id=target,
+                        remote_ids=tuple(sorted(in_flight_remote_ids)),
+                    )
+
+                remote_ids: set[str] = {entry.remote_sandbox_id for entry in tracked_entries}
+                remote_ids.update(rid for rid, rb in self._pending_rollbacks.items() if rb.sandbox_id == target)
+                remote_ids.update(self._quarantined_remote_ids.get(target, set()))
+                scope_fenced = target in self._quarantined_scopes
+
+            fenced_remotes = sorted(rid for rid in remote_ids if self._is_remote_snapshot_fenced(rid))
+            if fenced_remotes:
+                raise VeFaaSWriterFencedError(
+                    f"Cannot delete veFaaS unit {target}: snapshot fence active for {', '.join(fenced_remotes)}",
+                    sandbox_id=target,
+                    remote_ids=tuple(fenced_remotes),
+                )
+
+            if not self._ownership.claim(target, for_destroy=True):
+                raise VeFaaSWriterFencedError(
+                    f'Cannot delete veFaaS unit {target}: owned by a live peer',
+                    sandbox_id=target,
+                    remote_ids=tuple(sorted(remote_ids)),
+                )
+
+            expected_metadata = {
+                META_KEY_PROVIDER: META_VAL_PROVIDER,
+                META_KEY_SANDBOX_ID: target,
+            }
+            try:
+                discovered = client.list_sandboxes(function_id, metadata=expected_metadata)
+                discovered_non_terminal: set[str] = set()
+                for record in discovered:
+                    if record.is_terminal_failure:
+                        continue
+                    if any(record.metadata.get(k) != v for k, v in expected_metadata.items()):
+                        continue
+                    discovered_non_terminal.add(record.id)
+                    remote_ids.add(record.id)
+
+                if scope_fenced and not remote_ids:
+                    raise VeFaaSWriterFencedError(
+                        f'Cannot delete veFaaS unit {target}: writer-fenced after an unknown-outcome CreateSandbox',
+                        sandbox_id=target,
+                    )
+            except Exception:
+                self._release_ownership_best_effort(target, context='aborted delete before teardown')
+                raise
+
+            if remote_ids:
+                with self._lock:
+                    self._local_teardown[target] = self._local_teardown.get(target, 0) + 1
+                    self._quarantined_remote_ids.setdefault(target, set()).update(remote_ids)
+                self._persist_quarantine_state()
+
+            killed_remote_ids: list[str] = []
+            still_present: list[str] = []
+            try:
+                for entry in tracked_entries:
+                    entry.sandbox.close()
+                for remote_id in sorted(remote_ids):
+                    try:
+                        client.kill_sandbox(function_id, remote_id)
+                        if self._confirm_remote_absent(function_id, remote_id):
+                            killed_remote_ids.append(remote_id)
+                            with self._lock:
+                                self._pending_destroys.pop(remote_id, None)
+                                self._pending_rollbacks.pop(remote_id, None)
+                                bucket = self._quarantined_remote_ids.get(target)
+                                if bucket is not None:
+                                    bucket.discard(remote_id)
+                                    if not bucket:
+                                        self._quarantined_remote_ids.pop(target, None)
+                            self._persist_quarantine_state()
+                        else:
+                            still_present.append(remote_id)
+                    except Exception as exc:
+                        raise VeFaaSWriterFencedError(
+                            f'Failed to confirm veFaaS sandbox {remote_id} absent during delete of {target}: {self._redact(exc)}',
+                            sandbox_id=target,
+                            remote_ids=(remote_id,),
+                        ) from exc
+                if still_present:
+                    raise VeFaaSWriterFencedError(
+                        f"Cannot finish deleting veFaaS unit {target}: remote generation(s) still active: {', '.join(still_present)}",
+                        sandbox_id=target,
+                        remote_ids=tuple(still_present),
+                    )
+                with self._lock:
+                    self._sandboxes.pop(target, None)
+                    self._warm_pool.pop(target, None)
+                    for key in [k for k, v in self._thread_sandboxes.items() if v == target]:
+                        self._thread_sandboxes.pop(key, None)
+                    if scope_fenced and discovered_non_terminal:
+                        self._quarantined_scopes.discard(target)
+                self._persist_quarantine_state()
+            finally:
+                if remote_ids:
+                    with self._lock:
+                        remaining_teardowns = self._local_teardown.get(target, 1) - 1
+                        if remaining_teardowns <= 0:
+                            self._local_teardown.pop(target, None)
+                        else:
+                            self._local_teardown[target] = remaining_teardowns
+
+            self._ownership.release(target)
+
+            snapshots = self._list_scoped_snapshots(function_id, target)
+            deleted_snapshot_ids: list[str] = []
+            snapshot_errors: list[str] = []
+            for snap in snapshots:
+                try:
+                    client.delete_sandbox_snapshot(function_id, snap.id)
+                    deleted_snapshot_ids.append(snap.id)
+                except (VeFaaSApiError, httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
+                    snapshot_errors.append(f'{snap.id}: {self._redact(exc)}')
+            if snapshot_errors:
+                raise RuntimeError(
+                    f"Failed to delete metadata-verified snapshots for veFaaS unit {target}: {'; '.join(snapshot_errors)}"
+                )
+
+            storage_prefix = self._storage_prefix_for_scope(target)
+            storage_purged = False
+            if purge_storage is not None:
+                purge_storage(storage_prefix)
+                storage_purged = True
+
+            return {
+                'sandbox_id': target,
+                'killed_remote_ids': killed_remote_ids,
+                'deleted_snapshot_ids': deleted_snapshot_ids,
+                'storage_prefix': storage_prefix,
+                'storage_purged': storage_purged,
+            }
 
 
 class Unit:
@@ -340,7 +1576,7 @@ class Unit:
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
-    timeout = 30
+    timeout = 60
 
     def log_message(self, *args: object) -> None:
         pass
@@ -353,7 +1589,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Connection', 'close')
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != 'HEAD':
+            self.wfile.write(data)
 
     def _extract_key(self) -> str:
         api_key = self.headers.get('X-API-Key', '')
@@ -362,14 +1599,94 @@ class Handler(BaseHTTPRequestHandler):
         scheme, _, token = self.headers.get('Authorization', '').partition(' ')
         return token if scheme == 'Bearer' else ''
 
-    def _read_body(self) -> bytes:
+    def _read_body(self, *, limit: int = MAX_BODY) -> bytes:
         length = int(self.headers.get('Content-Length') or 0)
-        if not 0 <= length <= MAX_BODY:
+        if not 0 <= length <= limit:
             raise OverflowError('unsupported request size')
-        data = self.rfile.read(length)
+        data = self.rfile.read(length) if length > 0 else b''
         if len(data) != length:
             raise ValueError('incomplete request body')
         return data
+
+    def handle_proxy(self, broker: Broker, url: Any) -> None:
+        """Forward data-plane HTTP calls with ``_resolve_data_plane()`` instance & auth headers intact."""
+        raw_segments = url.path.lstrip('/').split('/', 2)
+        proxy_token = raw_segments[1] if len(raw_segments) >= 2 else ''
+        subpath = raw_segments[2] if len(raw_segments) >= 3 else ''
+        if not PROXY_TOKEN_RE.fullmatch(proxy_token):
+            self.reply(401, {'detail': 'unknown or revoked sandbox proxy token'})
+            return
+        if any(seg == '..' for seg in subpath.split('/')):
+            self.reply(422, {'detail': 'unsafe sandbox proxy path'})
+            return
+
+        resolved = broker.enter_proxy_route(proxy_token, self.connection)
+        if resolved is None:
+            self.reply(401, {'detail': 'unknown or revoked sandbox proxy token'})
+            return
+        route, unit = resolved
+        try:
+            req_body = self._read_body(limit=MAX_PROXY_BODY)
+            upstream_base, upstream_headers = broker.provider._resolve_data_plane(route.remote_id)
+            target_url = f"{upstream_base.rstrip('/')}/{subpath}" if subpath else upstream_base.rstrip('/')
+            if url.query:
+                target_url = f'{target_url}?{url.query}'
+
+            reserved_lower = {
+                *_HOP_BY_HOP_HEADERS,
+                'host',
+                'content-length',
+                'accept-encoding',
+                'x-api-key',
+                'authorization',
+                'x-faas-instance-name',
+                *(k.lower() for k in upstream_headers),
+            }
+            forward_headers: dict[str, str] = {'Accept-Encoding': 'identity'}
+            for hdr_key, hdr_val in self.headers.items():
+                if hdr_key.lower() not in reserved_lower:
+                    forward_headers[hdr_key] = hdr_val
+            forward_headers.update(upstream_headers)
+
+            with broker.proxy_http_client.stream(
+                self.command,
+                target_url,
+                content=req_body if req_body else None,
+                headers=forward_headers,
+            ) as upstream_resp:
+                content_type = upstream_resp.headers.get('content-type', '')
+                is_sse = content_type.lower().startswith('text/event-stream')
+                if is_sse:
+                    self.close_connection = True
+                    self.send_response(upstream_resp.status_code)
+                    for rk, rv in upstream_resp.headers.items():
+                        if rk.lower() not in (*_HOP_BY_HOP_HEADERS, 'content-length', 'content-encoding'):
+                            self.send_header(rk, rv)
+                    self.send_header('Connection', 'close')
+                    self.end_headers()
+                    if self.command != 'HEAD':
+                        for chunk in upstream_resp.iter_raw():
+                            if chunk:
+                                self.wfile.write(chunk)
+                                self.wfile.flush()
+                else:
+                    body_bytes = upstream_resp.read()
+                    self.close_connection = True
+                    self.send_response(upstream_resp.status_code)
+                    for rk, rv in upstream_resp.headers.items():
+                        if rk.lower() not in (*_HOP_BY_HOP_HEADERS, 'content-length', 'content-encoding'):
+                            self.send_header(rk, rv)
+                    self.send_header('Content-Length', str(len(body_bytes)))
+                    self.send_header('Connection', 'close')
+                    self.end_headers()
+                    if self.command != 'HEAD':
+                        self.wfile.write(body_bytes)
+        except OverflowError:
+            self.reply(413, {'detail': 'unsupported request size'})
+        except httpx.HTTPError as exc:
+            self.reply(502, {'detail': 'sandbox_data_plane_unavailable', 'message': broker.redact(exc)[:300]})
+        finally:
+            unit.leave(self.connection)
 
     def handle_api(self) -> tuple[int, Mapping[str, Any]]:
         broker: Broker = self.server.broker  # type: ignore[attr-defined]
@@ -409,7 +1726,6 @@ class Handler(BaseHTTPRequestHandler):
                     broker.drain_unit_by_scope(parts[2])
                     return 200, {'unit_scope': parts[2], 'status': 'drained'}
                 return 404, {'detail': 'not found'}
-            # Recovery endpoint
             if not NAME.fullmatch(parts[2]):
                 return 422, {'detail': 'unsafe sandbox id'}
             pod_uid = query.get('pod_uid', [''])[0]
@@ -447,7 +1763,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError('missing JSON request body')
                 payload = json.loads(body)
                 if not isinstance(payload, dict):
-                    raise ValueError('expected JSON object')
+                    raise TypeError('expected JSON object')
                 return 200, broker.create_sandbox(unit, payload)
             case 'GET', []:
                 cells = broker.list_sandboxes(unit)
@@ -461,9 +1777,17 @@ class Handler(BaseHTTPRequestHandler):
                 return 200, broker.delete_sandbox(unit, sandbox_id)
         return 404, {'detail': 'not found'}
 
-    def do_GET(self) -> None:
+    def _dispatch(self) -> None:
         self.close_connection = True
         broker: Broker = self.server.broker  # type: ignore[attr-defined]
+        url = urlsplit(self.path)
+        if url.path == '/proxy' or url.path.startswith('/proxy/'):
+            try:
+                self.handle_proxy(broker, url)
+            except OSError:
+                pass
+            return
+
         try:
             status, body = self.handle_api()
         except OverflowError:
@@ -501,7 +1825,7 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
 
-    do_POST = do_DELETE = do_GET
+    do_GET = do_POST = do_DELETE = do_PUT = do_PATCH = do_HEAD = _dispatch
 
 
 class Broker:
@@ -516,6 +1840,8 @@ class Broker:
         admin_key: str | None = None,
         provider: _HostScopedVeFaaSProvider | None = None,
         client: VeFaaSClient | None = None,
+        data_plane_client: httpx.Client | None = None,
+        tos_http_client: httpx.Client | None = None,
         vefaas_overrides: Mapping[str, Any] | None = None,
         sandbox_overrides: Mapping[str, Any] | None = None,
         purge_storage: Callable[[str | None], None] | None = None,
@@ -524,18 +1850,15 @@ class Broker:
         self.lock = threading.Lock()
         self._scope_file_lock = threading.Lock()
         self.units: dict[str, Unit] = {}
+        self._proxy_routes: dict[str, _ProxyRoute] = {}
+        self._proxy_tokens_by_target: dict[tuple[str, str, str], str] = {}
         self.max_cells = max_cells
-        self.purge_storage = purge_storage
         configured_admin = admin_key or os.environ.get('BOT_VEFAAS_ADMIN_KEY', '').strip()
         self.admin_key = configured_admin or secrets.token_hex(32)
 
         if provider is not None:
             self.provider = provider
         else:
-            if not HAS_VEFAAS_S5_CONTRACT:
-                raise RuntimeError(
-                    'vefaas_cells requires DeerFlow PR #10139 (VeFaaSSandboxProvider.delete_scoped_unit)'
-                )
             app_cfg = build_host_app_config(
                 state_dir=state_dir,
                 quarantine_state_path=quarantine_state_path,
@@ -544,6 +1867,20 @@ class Broker:
             )
             self.provider = _HostScopedVeFaaSProvider(app_config=app_cfg, client=client)
         self.provider._extra_secrets_fn = self._active_broker_secrets
+
+        self._owns_proxy_http_client = data_plane_client is None
+        self.proxy_http_client = data_plane_client or httpx.Client(
+            timeout=httpx.Timeout(600.0, connect=10.0),
+            follow_redirects=False,
+            trust_env=False,
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
+        )
+        self._tos_http_client = tos_http_client
+        self.purge_storage: Callable[[str | None], None] | None = (
+            purge_storage
+            if purge_storage is not None
+            else (self._default_purge_tos_prefix if self.provider._config.get('tos_mount') else None)
+        )
 
         qpath: Path | None = self.provider._config.get('quarantine_state_path')
         self.scope_index_path: Path | None = (
@@ -560,6 +1897,44 @@ class Broker:
         self.url = f'http://{address}:{self.port}'
         threading.Thread(target=self.server.serve_forever, name='vefaas-cell-broker', daemon=True).start()
 
+    # ── Built-in TOS Purge ───────────────────────────────────────────────
+
+    def _resolve_tos_endpoint(self) -> str:
+        configured = str(self.provider._config.get('tos_endpoint') or '').strip()
+        if configured:
+            return configured
+        tos_cfg = self.provider._config.get('tos_mount')
+        if isinstance(tos_cfg, Mapping) and tos_cfg.get('endpoint'):
+            return str(tos_cfg['endpoint']).strip()
+        region = str(self.provider._config.get('region') or '').strip()
+        if not region:
+            raise RuntimeError('TOS storage purge requires region or tos_mount.endpoint')
+        if region.lower().startswith('cn-'):
+            return f'https://tos-s3-{region}.volces.com'
+        return f'https://tos-s3-{region}.bytepluses.com'
+
+    def _default_purge_tos_prefix(self, storage_prefix: str | None) -> None:
+        if not storage_prefix:
+            return
+        access_key = str(self.provider._config.get('tos_access_key') or self.provider._config.get('access_key') or '').strip()
+        secret_key = str(self.provider._config.get('tos_secret_key') or self.provider._config.get('secret_key') or '').strip()
+        session_token = self.provider._config.get('tos_session_token') or self.provider._config.get('session_token')
+        region = str(self.provider._config.get('region') or '').strip()
+        allow_insecure = bool(self.provider._config.get('allow_insecure_http', False))
+        try:
+            purge_tos_prefix(
+                storage_prefix,
+                endpoint=self._resolve_tos_endpoint(),
+                region=region,
+                access_key=access_key,
+                secret_key=secret_key,
+                session_token=str(session_token).strip() if session_token else None,
+                allow_insecure_http=allow_insecure,
+                httpx_client=self._tos_http_client,
+            )
+        except (httpx.HTTPError, ET.ParseError, OSError, RuntimeError, ValueError) as exc:
+            raise RuntimeError(self.redact(exc)) from None
+
     # ── Persistence & Secret Redaction ───────────────────────────────────
 
     def _load_scope_index(self) -> None:
@@ -572,11 +1947,13 @@ class Broker:
         if not isinstance(raw, Mapping) or raw.get('version') != _SCOPE_INDEX_VERSION:
             raise RuntimeError(f'Invalid veFaaS unit scope index in {self.scope_index_path}')
         units = raw.get('units') or {}
-        if not isinstance(units, Mapping):
+        bad_units = not isinstance(units, Mapping)
+        if bad_units:
             raise RuntimeError(f'Invalid veFaaS unit scope entries in {self.scope_index_path}')
         loaded: dict[str, dict[str, str]] = {}
         for u_scope, mapping in units.items():
-            if not isinstance(u_scope, str) or not isinstance(mapping, Mapping):
+            bad_entry = not isinstance(u_scope, str) or not isinstance(mapping, Mapping)
+            if bad_entry:
                 raise RuntimeError(f'Invalid veFaaS unit scope entry in {self.scope_index_path}')
             clean = {
                 str(req_id): str(s_id)
@@ -619,14 +1996,24 @@ class Broker:
                 if tmp_path is not None:
                     tmp_path.unlink(missing_ok=True)
 
+    def _record_unit_scope_id(self, unit_scope: str, key: str, scoped_id: str) -> None:
+        changed = False
+        with self.lock:
+            mapping = self._unit_scopes.setdefault(unit_scope, {})
+            if scoped_id not in mapping.values() or (key not in mapping and not key.startswith('__discovered__:')):
+                mapping[key] = scoped_id
+                changed = True
+        if changed:
+            self._persist_scope_index()
+
     def _active_broker_secrets(self) -> tuple[str, ...]:
         with self.lock:
-            return (self.admin_key, *self.units.keys())
+            return (self.admin_key, *self.units.keys(), *self._proxy_routes.keys())
 
     def redact(self, value: object) -> str:
         return self.provider._redact(value)
 
-    # ── Authentication & Key Lifecycle ───────────────────────────────────
+    # ── Authentication, Key Lifecycle & Data-Plane Proxy Tokens ──────────
 
     def is_admin_key(self, key: str) -> bool:
         return bool(key) and secrets.compare_digest(self.admin_key.encode(), key.encode())
@@ -641,6 +2028,58 @@ class Broker:
                 None,
             )
 
+    def _register_proxy_url(self, unit_scope: str, scoped_id: str, remote_id: str) -> str:
+        target = (unit_scope, scoped_id, remote_id)
+        with self.lock:
+            token = self._proxy_tokens_by_target.get(target)
+            if token is None:
+                token = secrets.token_hex(24)
+                self._proxy_tokens_by_target[target] = token
+                self._proxy_routes[token] = _ProxyRoute(
+                    token=token,
+                    unit_scope=unit_scope,
+                    scoped_id=scoped_id,
+                    remote_id=remote_id,
+                )
+        return f'{self.url}/proxy/{token}'
+
+    def _revoke_proxy_routes_for_unit(self, unit_scope: str) -> None:
+        with self.lock:
+            stale_targets = [t for t in self._proxy_tokens_by_target if t[0] == unit_scope]
+            for target in stale_targets:
+                tok = self._proxy_tokens_by_target.pop(target, None)
+                if tok is not None:
+                    self._proxy_routes.pop(tok, None)
+
+    def _revoke_proxy_routes_for_scope(self, scoped_id: str, *, remote_id: str | None = None) -> None:
+        with self.lock:
+            stale_targets = [
+                t
+                for t in self._proxy_tokens_by_target
+                if t[1] == scoped_id and (remote_id is None or t[2] == remote_id)
+            ]
+            for target in stale_targets:
+                tok = self._proxy_tokens_by_target.pop(target, None)
+                if tok is not None:
+                    self._proxy_routes.pop(tok, None)
+
+    def enter_proxy_route(self, token: str, connection: socket.socket) -> tuple[_ProxyRoute, Unit] | None:
+        encoded = token.encode('ascii')
+        with self.lock:
+            matched: _ProxyRoute | None = None
+            for known, route in self._proxy_routes.items():
+                if secrets.compare_digest(known.encode('ascii'), encoded):
+                    matched = route
+            if matched is None:
+                return None
+            live_unit = next((u for u in self.units.values() if u.unit_scope == matched.unit_scope and u.live), None)
+        if live_unit is None or not live_unit.enter(connection):
+            return None
+        if not live_unit.live:
+            live_unit.leave(connection)
+            return None
+        return matched, live_unit
+
     def admit(self, root: Path, *, owner_id: str | None = None) -> str:
         """Issue a fresh per-boot ``CELL_KEY`` for ``root`` after revoking any earlier key."""
         resolved = Path(root).resolve()
@@ -651,10 +2090,11 @@ class Broker:
         return key
 
     def revoke_key(self, root: Path, *, close_sockets: bool = False) -> None:
-        """Invalidate ``root``'s per-boot ``CELL_KEY`` immediately without blocking on cloud I/O."""
+        """Invalidate ``root``'s per-boot ``CELL_KEY`` and data-plane proxy tokens immediately."""
         self.revoke_key_for_scope(scope(root), close_sockets=close_sockets)
 
     def revoke_key_for_scope(self, unit_scope: str, *, close_sockets: bool = False) -> None:
+        self._revoke_proxy_routes_for_unit(unit_scope)
         with self.lock:
             ended = [unit for unit in self.units.values() if unit.unit_scope == unit_scope]
             self.units = {known: unit for known, unit in self.units.items() if unit.unit_scope != unit_scope}
@@ -665,19 +2105,23 @@ class Broker:
 
     def _describe_sandbox_payload(
         self,
+        unit_scope: str,
         request_sandbox_id: str,
         scoped_id: str,
         remote_id: str,
         status: str,
         binding: _ScopeBinding | None,
     ) -> dict[str, Any]:
-        url, _ = self.provider._resolve_data_plane(remote_id)
+        # Validate data-plane settings and ensure headers (instance routing + access token)
+        # stay on the Host behind a per-boot loopback proxy capability URL.
+        self.provider._resolve_data_plane(remote_id)
+        proxy_url = self._register_proxy_url(unit_scope, scoped_id, remote_id)
         normalized_status = 'Running' if status.strip().lower() in {'running', 'ready'} else status
         capacity = dict(binding.capacity) if binding is not None else {}
         return {
             'sandbox_id': request_sandbox_id,
             'scoped_sandbox_id': scoped_id,
-            'sandbox_url': url,
+            'sandbox_url': proxy_url,
             'status': normalized_status,
             'container_id': remote_id,
             'pod_ready': normalized_status == 'Running',
@@ -730,9 +2174,8 @@ class Broker:
             last_remote_id=existing_binding.last_remote_id if existing_binding else None,
         )
         self.provider.bind_scope(binding)
-        with self.lock:
-            self._unit_scopes.setdefault(u_scope, {})[request_sandbox_id] = s_id
-        self._persist_scope_index()
+        # Durably persist scoped_id BEFORE CreateSandbox so TOS prefix cleanup can never lose it.
+        self._record_unit_scope_id(u_scope, request_sandbox_id, s_id)
 
         acquired_id = self.provider.acquire(request_sandbox_id, user_id=u_scope)
         with self.provider._lock:
@@ -741,6 +2184,7 @@ class Broker:
             raise RuntimeError(f'veFaaS sandbox {acquired_id} vanished immediately after acquire')
         binding.last_remote_id = tracked.remote_sandbox_id
         return self._describe_sandbox_payload(
+            u_scope,
             request_sandbox_id,
             acquired_id,
             tracked.remote_sandbox_id,
@@ -809,9 +2253,12 @@ class Broker:
 
         results: dict[str, dict[str, Any]] = {}
         for req_id, s_id in sorted(known_map.items()):
+            if req_id.startswith('__discovered__:'):
+                continue
             record = self._authoritative_record_for_scope(s_id)
             if record is not None:
                 results[req_id] = self._describe_sandbox_payload(
+                    u_scope,
                     req_id,
                     s_id,
                     record.id,
@@ -832,10 +2279,12 @@ class Broker:
             s_id = record.metadata.get(META_KEY_SANDBOX_ID, '')
             if not req_id or not NAME.fullmatch(req_id) or s_id != scoped_sandbox_id(u_scope, req_id):
                 continue
+            self._record_unit_scope_id(u_scope, req_id, s_id)
             if req_id not in results:
                 verified = client.describe_sandbox(function_id, record.id)
                 if verified is not None and not verified.is_terminal_failure:
                     results[req_id] = self._describe_sandbox_payload(
+                        u_scope,
                         req_id,
                         s_id,
                         verified.id,
@@ -850,6 +2299,7 @@ class Broker:
         if record is None:
             return None
         return self._describe_sandbox_payload(
+            unit.unit_scope,
             request_sandbox_id,
             s_id,
             record.id,
@@ -896,9 +2346,10 @@ class Broker:
                 raise _VeFaaSShutdownIncompleteError(
                     f'veFaaS sandbox {s_id} is currently mirroring workspace/outputs'
                 )
+        # If release() raises VeFaaSSyncIncompleteError, proxy routes and remote sandbox remain intact for retry.
         self.provider.release(s_id)
+        self._revoke_proxy_routes_for_scope(s_id)
         self._destroy_warm_if_present(s_id)
-        # If previously quarantined, attempt one authoritative quarantine drain; raises 409 if still active.
         self.provider._drain_quarantine_for_scope(s_id)
         self._raise_if_scope_fenced(s_id)
         return {'sandbox_id': request_sandbox_id}
@@ -920,7 +2371,6 @@ class Broker:
         if directly_known or self.provider.get_binding(sandbox_id) is not None:
             return sandbox_id
 
-        # Check persisted unit scope mappings for either a direct scoped_id or a matching request_sandbox_id.
         with self.lock:
             matching_scoped: list[str] = []
             for req_map in self._unit_scopes.values():
@@ -977,7 +2427,6 @@ class Broker:
                 )
 
             if known_rids and pod_uid not in known_rids:
-                # Never kill a replacement or unrelated generation when pod_uid mismatches.
                 return 409, {
                     'detail': 'writer_fenced',
                     'sandbox_id': target_scope,
@@ -986,7 +2435,6 @@ class Broker:
                 }
 
             if not known_rids:
-                # Verify against control plane before issuing KillSandbox so a wrong pod_uid cannot kill a foreign sandbox.
                 expected_meta = {META_KEY_PROVIDER: META_VAL_PROVIDER, META_KEY_SANDBOX_ID: target_scope}
                 if scope_fenced:
                     discovered = [
@@ -1041,6 +2489,7 @@ class Broker:
                     'message': f'remote generation {pod_uid} is still active',
                 }
 
+            self._revoke_proxy_routes_for_scope(target_scope, remote_id=pod_uid)
             closed_handles: list[Any] = []
             with self.provider._lock:
                 active = self.provider._sandboxes.get(target_scope)
@@ -1131,8 +2580,9 @@ class Broker:
     def revoke_and_drain(self, root: Path) -> None:
         """Mirror user-data, revoke ``CELL_KEY``, kill unit sandboxes, and verify absence.
 
-        Raises ``_VeFaaSShutdownIncompleteError`` while a mirror/snapshot is still running,
-        or ``VeFaaSWriterFencedError`` if any generation enters/remains in quarantine.
+        Raises ``_VeFaaSShutdownIncompleteError`` (including ``VeFaaSSyncIncompleteError``)
+        if a mirror/snapshot is active or fails/stops at a limit, or ``VeFaaSWriterFencedError``
+        if any generation enters/remains in quarantine.
         """
         self.drain_unit_by_scope(scope(root))
 
@@ -1170,14 +2620,15 @@ class Broker:
         if not isinstance(unit_scope, str) or not NAME.fullmatch(unit_scope):
             raise ValueError('invalid unit scope')
 
-        # Step 1: Revoke per-boot CELL_KEY first so no late unit request can start a replacement sandbox.
+        # Step 1: Revoke per-boot CELL_KEY & proxy URLs first so no late unit request can spawn a replacement.
         self.revoke_key_for_scope(unit_scope, close_sockets=True)
 
         function_id, _ = self.provider._require_provisioning_settings()
         client = self.provider._get_client()
         child_scopes = set(self._collect_unit_child_scopes(unit_scope))
 
-        # Discover any remote sandboxes or snapshots tagged with deer_flow_unit_scope across cold restarts.
+        # Discover any remote sandboxes or snapshots tagged with deer_flow_unit_scope across cold restarts,
+        # persisting discovered scoped IDs to disk BEFORE teardown so per-sandbox TOS prefixes cannot be lost.
         unit_meta = {META_KEY_PROVIDER: META_VAL_PROVIDER, META_KEY_UNIT_SCOPE: unit_scope}
         for record in client.list_sandboxes(function_id, metadata=unit_meta):
             if (
@@ -1186,14 +2637,17 @@ class Broker:
                 and record.metadata.get(META_KEY_UNIT_SCOPE) == unit_scope
             ):
                 s_id = record.metadata.get(META_KEY_SANDBOX_ID, '')
+                req_id = record.metadata.get(META_KEY_REQUEST_SANDBOX_ID, '') or f'__discovered__:{s_id}'
                 if s_id and s_id != unit_scope:
                     child_scopes.add(s_id)
+                    self._record_unit_scope_id(unit_scope, req_id, s_id)
 
         for snap in self.provider._list_scoped_snapshots(function_id):
             if snap.metadata.get(META_KEY_UNIT_SCOPE) == unit_scope:
                 s_id = snap.metadata.get(META_KEY_SANDBOX_ID, '')
                 if s_id and s_id != unit_scope:
                     child_scopes.add(s_id)
+                    self._record_unit_scope_id(unit_scope, f'__discovered__:{s_id}', s_id)
 
         ordered_children = sorted(child_scopes)
         all_scopes = [*ordered_children, unit_scope]
@@ -1205,30 +2659,50 @@ class Broker:
         deleted_snapshot_ids: list[str] = []
         effective_purge = purge_storage if purge_storage is not None else self.purge_storage
 
+        # Steps 3-5 across every child scope AND unit_scope FIRST (before purging any storage prefix).
         for child_id in ordered_children:
             receipt = self.provider.delete_scoped_unit(child_id, revoke_key=None, purge_storage=None)
             killed_remote_ids.extend(receipt['killed_remote_ids'])
             deleted_snapshot_ids.extend(receipt['deleted_snapshot_ids'])
-            self.provider.remove_binding(child_id)
-            with self.lock:
-                mapping = self._unit_scopes.get(unit_scope)
-                if mapping:
-                    for req_id in [k for k, v in mapping.items() if v == child_id]:
-                        mapping.pop(req_id, None)
-                    if not mapping:
-                        self._unit_scopes.pop(unit_scope, None)
-            self._persist_scope_index()
 
-        # Final scope pass runs revoke_key hook and executes Step 6 (purge_storage) ONLY after all steps 1-5 succeed.
         final_receipt = self.provider.delete_scoped_unit(
             unit_scope,
             revoke_key=lambda: self.revoke_key_for_scope(unit_scope, close_sockets=True),
-            purge_storage=effective_purge,
+            purge_storage=None,
         )
         killed_remote_ids.extend(rid for rid in final_receipt['killed_remote_ids'] if rid not in killed_remote_ids)
         deleted_snapshot_ids.extend(
             sid for sid in final_receipt['deleted_snapshot_ids'] if sid not in deleted_snapshot_ids
         )
+
+        # Step 6: Purge every per-sandbox TOS prefix (`s3://bucket/prefix/{child_id}/`) AND unit prefix
+        # (`s3://bucket/prefix/{unit_scope}/`). Remove a child scope from the persisted index ONLY after
+        # its TOS prefix has been purged so partial Step 6 failures remain 100% retryable.
+        unit_storage_prefix = final_receipt['storage_prefix']
+        storage_prefixes: list[str] = []
+        storage_purged = False
+        if effective_purge is not None:
+            if unit_storage_prefix is not None:
+                for child_id in ordered_children:
+                    child_prefix = self.provider._storage_prefix_for_scope(child_id)
+                    effective_purge(child_prefix)
+                    if child_prefix is not None:
+                        storage_prefixes.append(child_prefix)
+                    self.provider.remove_binding(child_id)
+                    with self.lock:
+                        mapping = self._unit_scopes.get(unit_scope)
+                        if mapping:
+                            for req_id in [k for k, v in mapping.items() if v == child_id]:
+                                mapping.pop(req_id, None)
+                    self._persist_scope_index()
+                effective_purge(unit_storage_prefix)
+                storage_prefixes.append(unit_storage_prefix)
+            else:
+                effective_purge(None)
+            storage_purged = True
+
+        for child_id in ordered_children:
+            self.provider.remove_binding(child_id)
         self.provider.remove_binding(unit_scope)
         with self.lock:
             self._unit_scopes.pop(unit_scope, None)
@@ -1238,8 +2712,9 @@ class Broker:
             'sandbox_id': unit_scope,
             'killed_remote_ids': killed_remote_ids,
             'deleted_snapshot_ids': deleted_snapshot_ids,
-            'storage_prefix': final_receipt['storage_prefix'],
-            'storage_purged': final_receipt['storage_purged'],
+            'storage_prefix': unit_storage_prefix,
+            'storage_prefixes': storage_prefixes,
+            'storage_purged': storage_purged,
         }
 
     def residue(self, root: Path) -> list[str]:
@@ -1262,6 +2737,8 @@ class Broker:
     def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+        if self._owns_proxy_http_client:
+            self.proxy_http_client.close()
         try:
             self.provider.shutdown()
         except _VeFaaSShutdownIncompleteError:

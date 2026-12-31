@@ -17,13 +17,6 @@ from typing import Any
 
 import httpx
 import pytest
-
-from bot_host.edge import host as host_mod
-from bot_host.edge import pump as pump_mod
-from bot_host.ledger.control import Control
-from bot_host.units import model_proxy, vefaas_cells
-from bot_host.units import runtime as runtime_mod
-from bot_host.units import sentinel as sentinel_mod
 from deerflow.community.vefaas_sandbox import VeFaaSClient
 from deerflow.community.vefaas_sandbox import provider as provider_mod
 from deerflow.community.vefaas_sandbox.provider import (
@@ -34,10 +27,12 @@ from deerflow.community.vefaas_sandbox.provider import (
 )
 from deerflow.utils.provider_credentials import REDACTION_MARKER
 
-pytestmark = pytest.mark.skipif(
-    not vefaas_cells.HAS_VEFAAS_S5_CONTRACT,
-    reason='needs DeerFlow PR #10139 (veFaaS S5 contract)',
-)
+from bot_host.edge import host as host_mod
+from bot_host.edge import pump as pump_mod
+from bot_host.ledger.control import Control
+from bot_host.units import model_proxy, vefaas_cells
+from bot_host.units import runtime as runtime_mod
+from bot_host.units import sentinel as sentinel_mod
 
 
 class FakeAioSandbox:
@@ -278,8 +273,9 @@ def make_offline_broker(
         return inst
 
     monkeypatch.setattr(provider_mod, 'AioSandbox', fake_aio_ctor)
-    monkeypatch.setattr(provider_mod, '_poll_sandbox_ready_backoff', lambda url, timeout=30, headers=None: True)
+    monkeypatch.setattr(provider_mod, '_poll_sandbox_ready_backoff', lambda url, timeout=30, headers=None: True, raising=False)
     monkeypatch.setattr(provider_mod, 'wait_for_sandbox_ready', lambda url, timeout=30, headers=None: True)
+    monkeypatch.setattr(vefaas_cells, 'wait_for_sandbox_ready', lambda url, timeout=30, headers=None: True)
 
     access_key = 'AK-HOST-SECRET-111'
     secret_key = 'SK-HOST-SECRET-222'
@@ -352,7 +348,8 @@ def test_health_per_unit_scope_auth_isolation_and_secret_redaction(
         assert info['container_id'] == 'vefaas-sb-1'
         assert info['status'] == 'Running'
         assert info['max_bash_sessions'] == 16
-        assert info['sandbox_url'] == 'https://vefaas-sb-1.sandbox.cn-beijing.volces.example'
+        assert info['sandbox_url'].startswith(f'{broker.url}/proxy/')
+        assert 'SB-ACCESS-SECRET-444' not in json.dumps(info)
 
         # Idempotent acquire on active scope returns the same remote container_id.
         again = heron_api.post('/api/sandboxes', json={'sandbox_id': 'probe', 'user_id': 'owner', 'thread_id': 'one'})
@@ -816,12 +813,17 @@ def test_delete_unit_endpoint_strict_6_step_order_and_partial_failure_retry(
             'killed_remote_ids': [],
             'deleted_snapshot_ids': ['snap-heron-2'],
             'storage_prefix': f's3://bot-bucket/units/{heron_u_scope}/',
+            'storage_prefixes': [
+                f's3://bot-bucket/units/{heron_s_id}/',
+                f's3://bot-bucket/units/{heron_u_scope}/',
+            ],
             'storage_purged': True,
         }
-        # Verify DeleteSandboxSnapshot completed BEFORE PurgeStorage in event trace.
+        # Verify DeleteSandboxSnapshot completed BEFORE PurgeStorage of both sandbox and unit prefixes.
         del_idx = server.events.index('DeleteSandboxSnapshot:snap-heron-2')
+        sbx_purge_idx = server.events.index(f'PurgeStorage:s3://bot-bucket/units/{heron_s_id}/')
         purge_idx = server.events.index(f'PurgeStorage:s3://bot-bucket/units/{heron_u_scope}/')
-        assert del_idx < purge_idx
+        assert del_idx < sbx_purge_idx < purge_idx
         assert broker.residue(heron_root) == []
 
         # Neighbour crane's sandbox, key, and snapshot remain completely untouched.
@@ -1165,7 +1167,7 @@ def test_deerflow_remote_sandbox_backend_wire_compatibility_with_vefaas_broker(
         info = backend.create('thread-1', 'dfscope01', user_id='owner')
         assert info.sandbox_id == 'dfscope01'
         assert info.container_id == 'vefaas-sb-1'
-        assert info.sandbox_url == 'https://vefaas-sb-1.sandbox.cn-beijing.volces.example'
+        assert info.sandbox_url.startswith(f'{broker.url}/proxy/')
 
         listed = backend.list_running()
         assert len(listed) == 1 and listed[0].sandbox_id == 'dfscope01'
@@ -1173,9 +1175,392 @@ def test_deerflow_remote_sandbox_backend_wire_compatibility_with_vefaas_broker(
         assert runtime_info is not None and runtime_info.container_id == 'vefaas-sb-1'
         discovered = backend.discover('dfscope01')
         assert discovered is not None and discovered.container_id == 'vefaas-sb-1'
+        assert discovered.sandbox_url == info.sandbox_url
 
         backend.destroy(info)
         assert server.sandboxes == {}
         assert backend.is_absent('dfscope01') is True
     finally:
         broker.close()
+
+
+def test_lazy_backend_loading_and_pinned_86e04276_import_compatibility(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    script = """
+import importlib.abc
+import sys
+from pathlib import Path
+
+class BlockVeFaaSImport(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname == "bot_host.units.vefaas_cells" or fullname.startswith("deerflow.community.vefaas_sandbox"):
+            raise ImportError(f"blocked {fullname}")
+        return None
+
+blocker = BlockVeFaaSImport()
+sys.meta_path.insert(0, blocker)
+try:
+    import bot_host.edge.host as host_mod
+    assert "bot_host.units.vefaas_cells" not in sys.modules
+    h = host_mod.Host(Path(sys.argv[1]), backend="process", idle=60)
+    h.close()
+    assert "bot_host.units.vefaas_cells" not in sys.modules
+finally:
+    sys.meta_path.remove(blocker)
+
+import deerflow.community.vefaas_sandbox.provider as prov
+assert hasattr(prov, "OUTPUTS_ROOT")
+import bot_host.units.vefaas_cells as vc
+assert vc.WORKSPACE_ROOT == "/mnt/user-data/workspace"
+"""
+    done = subprocess.run(
+        [sys.executable, '-c', script, str(tmp_path / 'host-state')],
+        cwd=repo_root,
+        env={**os.environ, 'PYTHONPATH': str(repo_root)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert done.returncode == 0, f'stdout={done.stdout}\nstderr={done.stderr}'
+
+
+def test_data_plane_proxy_forwards_instance_routing_and_access_token_headers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    received: list[dict[str, Any]] = []
+
+    class FakeSandboxDataPlaneHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+        def _handle(self) -> None:
+            length = int(self.headers.get('Content-Length') or 0)
+            raw_body = self.rfile.read(length) if length > 0 else b''
+            received.append(
+                {
+                    'method': self.command,
+                    'path': self.path,
+                    'instance': self.headers.get('X-Faas-Instance-Name'),
+                    'auth': self.headers.get('Authorization'),
+                    'custom_hdr': self.headers.get('X-Unit-Trace'),
+                    'body': raw_body.decode('utf-8', errors='replace'),
+                }
+            )
+            payload = json.dumps({'success': True, 'data': {'stdout': 'ok\n', 'stderr': '', 'exit_code': 0}}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        do_GET = do_POST = do_PUT = do_DELETE = _handle
+
+    dp_server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakeSandboxDataPlaneHandler)
+    dp_server.daemon_threads = True
+    threading.Thread(target=dp_server.serve_forever, daemon=True).start()
+
+    # Unified access domain (NO `{sandbox_id}` placeholder) requires `X-Faas-Instance-Name` + `Authorization` headers.
+    broker, _, _ = make_offline_broker(
+        monkeypatch,
+        tmp_path / 'state',
+        vefaas_overrides={
+            'allow_insecure_http': True,
+            'sandbox_base_url': f'http://127.0.0.1:{dp_server.server_port}',
+            'sandbox_access_token': 'SB-DP-TOKEN-999',
+        },
+    )
+    try:
+        unit_root = (tmp_path / 'units/heron').resolve()
+        prepare_unit_thread(unit_root, 'owner', 'one')
+        key = broker.admit(unit_root, owner_id='owner')
+        api = httpx.Client(base_url=broker.url, headers={'X-API-Key': key}, trust_env=False)
+
+        created = api.post('/api/sandboxes', json={'sandbox_id': 'dp1', 'user_id': 'owner', 'thread_id': 'one'})
+        assert created.status_code == 200
+        info = created.json()
+        remote_id = info['container_id']
+        sandbox_url = info['sandbox_url']
+        assert sandbox_url.startswith(f'{broker.url}/proxy/')
+        assert 'SB-DP-TOKEN-999' not in json.dumps(info)
+
+        # Repeated GET returns the same stable proxy URL for probe_instance compatibility.
+        assert api.get('/api/sandboxes/dp1').json()['sandbox_url'] == sandbox_url
+
+        # Forward GET and POST requests (even with spoofed auth/instance headers from the unit).
+        r_ready = httpx.get(
+            f'{sandbox_url}/v1/sandbox',
+            headers={
+                'Authorization': 'Bearer SPOOFED-BY-UNIT',
+                'X-Faas-Instance-Name': 'vefaas-sb-spoofed',
+                'X-Unit-Trace': 'turn-42',
+            },
+            trust_env=False,
+        )
+        assert r_ready.status_code == 200
+
+        r_exec = httpx.post(
+            f'{sandbox_url}/v1/shell/exec?async_mode=false',
+            json={'command': 'echo ok'},
+            trust_env=False,
+        )
+        assert r_exec.status_code == 200
+        assert len(received) == 2
+        assert received[0] == {
+            'method': 'GET',
+            'path': '/v1/sandbox',
+            'instance': remote_id,
+            'auth': 'Bearer SB-DP-TOKEN-999',
+            'custom_hdr': 'turn-42',
+            'body': '',
+        }
+        assert received[1]['method'] == 'POST'
+        assert received[1]['path'] == '/v1/shell/exec?async_mode=false'
+        assert received[1]['instance'] == remote_id
+        assert received[1]['auth'] == 'Bearer SB-DP-TOKEN-999'
+        assert json.loads(received[1]['body']) == {'command': 'echo ok'}
+
+        # Revoking the unit's CELL_KEY immediately cuts off the data-plane proxy URL too.
+        broker.revoke_key(unit_root, close_sockets=True)
+        assert httpx.get(f'{sandbox_url}/v1/sandbox', trust_env=False).status_code == 401
+    finally:
+        broker.close()
+        dp_server.shutdown()
+        dp_server.server_close()
+
+
+def test_sync_failure_or_limit_preserves_remote_sandbox_until_sync_completes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    broker, server, created_aio = make_offline_broker(
+        monkeypatch,
+        tmp_path / 'state',
+        vefaas_overrides={
+            'max_sync_files': 2,
+            'max_sync_total_bytes': 32,
+            'max_sync_listing_bytes': 256,
+        },
+    )
+    try:
+        unit_root = (tmp_path / 'units/heron').resolve()
+        user_data = prepare_unit_thread(unit_root, 'owner', 'one')
+        u_scope = vefaas_cells.scope(unit_root)
+        key = broker.admit(unit_root, owner_id='owner')
+        api = httpx.Client(base_url=broker.url, headers={'X-API-Key': key}, trust_env=False)
+        admin_api = httpx.Client(base_url=broker.url, headers={'X-API-Key': broker.admin_key}, trust_env=False)
+
+        created = api.post('/api/sandboxes', json={'sandbox_id': 'sync1', 'user_id': 'owner', 'thread_id': 'one'})
+        assert created.status_code == 200
+        remote_id = created.json()['container_id']
+        aio = created_aio[-1]
+        aio.remote_workspace['/mnt/user-data/workspace/a.txt'] = b'alpha-10b\n'
+        aio.remote_workspace['/mnt/user-data/workspace/b.txt'] = b'bravo-10b\n'
+        aio.remote_workspace['/mnt/user-data/workspace/c.txt'] = b'charlie-10b'
+
+        # 1. File-count limit (3 files > max_sync_files=2): release stops at limit and KEEPS remote sandbox!
+        del_limit_files = api.delete('/api/sandboxes/sync1')
+        assert del_limit_files.status_code == 503
+        assert del_limit_files.json()['detail'] == 'drain_incomplete'
+        assert remote_id in server.sandboxes
+        assert not any(action == 'KillSandbox' for action, _ in server.requests)
+
+        # 2. Byte-size limit (raise max_sync_files=10, but 31 bytes + 10 bytes output > max_sync_total_bytes=32 in workspace):
+        broker.provider._config['max_sync_files'] = 10
+        aio.remote_workspace['/mnt/user-data/workspace/c.txt'] = b'charlie-exceeds-32-byte-cap!!'
+        del_limit_bytes = api.delete('/api/sandboxes/sync1')
+        assert del_limit_bytes.status_code == 503
+        assert del_limit_bytes.json()['detail'] == 'drain_incomplete'
+        assert remote_id in server.sandboxes
+        assert not any(action == 'KillSandbox' for action, _ in server.requests)
+
+        # 3. Listing byte limit exceeded: still preserves remote sandbox!
+        broker.provider._config['max_sync_listing_bytes'] = 20
+        del_limit_listing = api.delete('/api/sandboxes/sync1')
+        assert del_limit_listing.status_code == 503
+        assert remote_id in server.sandboxes
+        assert not any(action == 'KillSandbox' for action, _ in server.requests)
+
+        # 4. Transient download I/O failure during Host drain: still preserves remote sandbox!
+        broker.provider._config['max_sync_listing_bytes'] = 4096
+        broker.provider._config['max_sync_total_bytes'] = 4096
+        orig_download = aio.download_file
+
+        def failing_download(path: str, *, max_bytes: int | None = None) -> bytes:
+            if path.endswith('c.txt'):
+                raise OSError('transient data-plane read reset')
+            return orig_download(path, max_bytes=max_bytes)
+
+        monkeypatch.setattr(aio, 'download_file', failing_download)
+        drain_fail = admin_api.post(f'/api/units/{u_scope}/drain')
+        assert drain_fail.status_code == 503
+        assert drain_fail.json()['detail'] == 'drain_incomplete'
+        assert remote_id in server.sandboxes
+        assert not any(action == 'KillSandbox' for action, _ in server.requests)
+
+        # 5. Transient error clears -> retry drain syncs ALL 3 files to Host and THEN destroys the remote sandbox!
+        monkeypatch.setattr(aio, 'download_file', orig_download)
+        drain_ok = admin_api.post(f'/api/units/{u_scope}/drain')
+        assert drain_ok.status_code == 200
+        assert server.sandboxes == {}
+        assert any(action == 'KillSandbox' for action, _ in server.requests)
+        assert (user_data / 'workspace/a.txt').read_bytes() == b'alpha-10b\n'
+        assert (user_data / 'workspace/b.txt').read_bytes() == b'bravo-10b\n'
+        assert (user_data / 'workspace/c.txt').read_bytes() == b'charlie-exceeds-32-byte-cap!!'
+    finally:
+        broker.close()
+
+
+def test_default_tos_s3_purge_cleans_all_per_sandbox_and_unit_prefixes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import xml.etree.ElementTree as ET
+    from urllib.parse import parse_qs, urlsplit
+
+    objects: dict[tuple[str, str], bytes] = {}
+    tos_state = {'fail_prefix': ''}
+    tos_calls: list[tuple[str, str]] = []
+
+    class FakeTosS3Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+        def _reply_xml(self, code: int, xml_text: str) -> None:
+            raw = xml_text.encode('utf-8')
+            self.send_response(code)
+            self.send_header('Content-Type', 'application/xml')
+            self.send_header('Content-Length', str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _check_sigv4(self) -> bool:
+            auth = self.headers.get('Authorization', '')
+            return auth.startswith('AWS4-HMAC-SHA256 Credential=AK-HOST-SECRET-111/') and bool(
+                self.headers.get('x-amz-date') and self.headers.get('x-amz-content-sha256')
+            )
+
+        def do_GET(self) -> None:
+            if not self._check_sigv4():
+                return self._reply_xml(403, '<Error><Code>AccessDenied</Code></Error>')
+            parsed = urlsplit(self.path)
+            bucket = parsed.path.strip('/')
+            q = parse_qs(parsed.query)
+            assert q.get('list-type') == ['2']
+            prefix = q.get('prefix', [''])[0]
+            token = int(q.get('continuation-token', ['0'])[0])
+            tos_calls.append(('LIST', f'{bucket}/{prefix}'))
+            if tos_state['fail_prefix'] and prefix.startswith(tos_state['fail_prefix']):
+                return self._reply_xml(500, '<Error><Code>InternalError</Code></Error>')
+
+            matching = sorted(k for (b, k) in objects if b == bucket and k.startswith(prefix))
+            page = matching[token : token + 2]
+            next_idx = token + 2
+            truncated = next_idx < len(matching)
+            parts = [
+                '<?xml version="1.0" encoding="UTF-8"?>',
+                '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">',
+                f'<Name>{bucket}</Name><Prefix>{prefix}</Prefix>',
+                f'<IsTruncated>{"true" if truncated else "false"}</IsTruncated>',
+            ]
+            if truncated:
+                parts.append(f'<NextContinuationToken>{next_idx}</NextContinuationToken>')
+            for k in page:
+                parts.append(f'<Contents><Key>{k}</Key><Size>{len(objects[(bucket, k)])}</Size></Contents>')
+            parts.append('</ListBucketResult>')
+            self._reply_xml(200, ''.join(parts))
+
+        def do_POST(self) -> None:
+            if not self._check_sigv4() or not self.headers.get('Content-MD5'):
+                return self._reply_xml(403, '<Error><Code>AccessDenied</Code></Error>')
+            parsed = urlsplit(self.path)
+            bucket = parsed.path.strip('/')
+            assert 'delete' in parse_qs(parsed.query, keep_blank_values=True)
+            length = int(self.headers.get('Content-Length') or 0)
+            body = self.rfile.read(length)
+            root = ET.fromstring(body.decode('utf-8'))
+            for obj_el in root.findall('.//Object'):
+                key = obj_el.findtext('Key') or ''
+                tos_calls.append(('DELETE', f'{bucket}/{key}'))
+                objects.pop((bucket, key), None)
+            self._reply_xml(200, '<?xml version="1.0" encoding="UTF-8"?><DeleteResult/>')
+
+    tos_httpd = http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakeTosS3Handler)
+    tos_httpd.daemon_threads = True
+    threading.Thread(target=tos_httpd.serve_forever, daemon=True).start()
+    tos_url = f'http://127.0.0.1:{tos_httpd.server_port}'
+
+    # Pass `purge_storage=None` so Broker uses its built-in default TOS/S3v4 purge implementation!
+    broker, server, _ = make_offline_broker(
+        monkeypatch,
+        tmp_path / 'state',
+        vefaas_overrides={
+            'allow_insecure_http': True,
+            'tos_mount': {
+                'enabled': True,
+                'bucket': 'bots-tos',
+                'prefix': 'prod',
+                'endpoint': tos_url,
+            },
+        },
+        purge_storage=None,
+    )
+    try:
+        heron_root = (tmp_path / 'units/heron').resolve()
+        crane_root = (tmp_path / 'units/crane').resolve()
+        prepare_unit_thread(heron_root, 'owner', 't1')
+        prepare_unit_thread(heron_root, 'owner', 't2')
+        prepare_unit_thread(crane_root, 'owner', 't1')
+
+        heron_key = broker.admit(heron_root, owner_id='owner')
+        crane_key = broker.admit(crane_root, owner_id='owner')
+        heron_api = httpx.Client(base_url=broker.url, headers={'X-API-Key': heron_key}, trust_env=False)
+        crane_api = httpx.Client(base_url=broker.url, headers={'X-API-Key': crane_key}, trust_env=False)
+        admin_api = httpx.Client(base_url=broker.url, headers={'X-API-Key': broker.admin_key}, trust_env=False)
+
+        sb1 = heron_api.post('/api/sandboxes', json={'sandbox_id': 'sbx-1', 'user_id': 'owner', 'thread_id': 't1'}).json()
+        sb2 = heron_api.post('/api/sandboxes', json={'sandbox_id': 'sbx-2', 'user_id': 'owner', 'thread_id': 't2'}).json()
+        crane_sb = crane_api.post('/api/sandboxes', json={'sandbox_id': 'sbx-1', 'user_id': 'owner', 'thread_id': 't1'}).json()
+
+        # Release sbx-1 before unit delete: its scoped_id must remain tracked so its TOS objects are still purged!
+        assert heron_api.delete('/api/sandboxes/sbx-1').status_code == 200
+
+        heron_u_scope = vefaas_cells.scope(heron_root)
+        s1_scope = sb1['scoped_sandbox_id']
+        s2_scope = sb2['scoped_sandbox_id']
+        crane_s_scope = crane_sb['scoped_sandbox_id']
+
+        # Seed >= 3 objects under s1_scope to exercise ListObjectsV2 pagination (page size 2 in FakeTosS3Handler).
+        for idx in range(3):
+            objects[('bots-tos', f'prod/{s1_scope}/workspace/file-{idx}.txt')] = f's1-{idx}'.encode()
+        objects[('bots-tos', f'prod/{s2_scope}/outputs/report.md')] = b's2-report'
+        objects[('bots-tos', f'prod/{heron_u_scope}/meta.json')] = b'unit-meta'
+        objects[('bots-tos', f'prod/{crane_s_scope}/workspace/keep.txt')] = b'crane-keep'
+
+        # Fail-closed check: if TOS fails partway (on s2_scope), unit delete returns 500 and retains s2_scope for retry!
+        tos_state['fail_prefix'] = f'prod/{s2_scope}/'
+        partial = admin_api.delete(f'/api/units/{heron_u_scope}')
+        assert partial.status_code == 500
+        assert ('bots-tos', f'prod/{s2_scope}/outputs/report.md') in objects
+
+        # TOS recovers -> retry purges remaining sbx-2 and unit prefixes cleanly!
+        tos_state['fail_prefix'] = ''
+        ok_del = admin_api.delete(f'/api/units/{heron_u_scope}')
+        assert ok_del.status_code == 200
+        del_json = ok_del.json()
+        assert del_json['storage_purged'] is True
+        assert f's3://bots-tos/prod/{heron_u_scope}/' in del_json['storage_prefixes']
+
+        # Every object under sbx-1, sbx-2, and unit_scope is purged; neighbour crane's TOS object is untouched!
+        assert list(objects) == [('bots-tos', f'prod/{crane_s_scope}/workspace/keep.txt')]
+        assert broker.residue(heron_root) == []
+        assert sb2['container_id'] not in server.sandboxes
+    finally:
+        broker.close()
+        tos_httpd.shutdown()
+        tos_httpd.server_close()
