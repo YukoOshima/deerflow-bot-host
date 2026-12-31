@@ -8,6 +8,7 @@ This file is for coding agents. It sets up a Bot Host and the Bots page for one 
 - Do not run `deploy/quickstart` yourself. It needs a real terminal and the user's answers.
 - Do not install system packages, use `sudo`, or stop a running program without the user's consent.
 - Do not overwrite existing settings. All steps can be repeated.
+- Never run `make setup` in a checkout that has a `config.yaml`. It writes a new file, and the Bots page and other settings are lost.
 - If a step fails, stop. Say what failed and give the smallest next action.
 
 ## Part 1: prepare
@@ -50,7 +51,7 @@ Tell the user:
 
 1. What you prepared, and what is still missing.
 2. To open <http://localhost:2026>, sign in, open **Bots** in the sidebar and press **Allow Bots**. The first reply takes longer. If the user answered no above, there is no button; see [OWNER.md](OWNER.md#deploy).
-3. The normal chats of DeerFlow need a model under `models:` in `config.yaml`. The Bots do not use it.
+3. The normal chats of DeerFlow need a model under `models:` in `config.yaml`. The Bots do not use it. It must be added by hand, not with `make setup`.
 4. After a restart of the Mac: `~/bot-host/current/deploy/botctl --instance ~/bot start`.
 
 For problems, see [this table](https://github.com/deer-flow/deerflow-extension-bots/blob/main/docs/install.md#if-something-does-not-work).
