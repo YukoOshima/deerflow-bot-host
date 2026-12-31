@@ -1,0 +1,4 @@
+-r requirements-cloud.txt
+moto==5.2.7
+pytest-xdist==3.8.0
+ruff==0.17.8
