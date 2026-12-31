@@ -666,7 +666,7 @@ def test_revocation_stops_a_real_turn_and_its_stream_then_replays_it(tmp_path, c
             thread.start()
             try:
                 service.ingress(['enroll-owner', write_token(tmp_path, 'alice')])
-                service.execute('register-for', ALICE, 'heron', 'chat')
+                host.request_host(control, ['register-for', ALICE, 'heron', 'chat'])  # with the command lock: the server loop starts workers too
                 service.execute('send', 'chat', '1', 'hello')
                 worker = service.pumps['heron']
                 until(lambda: provider.seen or worker.error, timeout=90)
