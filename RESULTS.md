@@ -376,7 +376,7 @@ CELL_TESTS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q test
 .venv/bin/python -u demo.py cells
 ```
 
-`AioSandboxProvider` starts containers itself when it has a Docker socket. A socket inside the unit would give the unit control of the host, so [cells.py](cells.py) implements the provisioner HTTP API on the host instead, with at most four cells per unit. The unit gets `provisioner_url` and a key that is new for every boot. The broker selects the unit by the key, derives the three thread mounts from that unit's own root, and ignores host paths in the request.
+`AioSandboxProvider` starts containers itself when it has a Docker socket. A socket inside the unit would give the unit control of the host, so [cells.py](bot_host/units/cells.py) implements the provisioner HTTP API on the host instead, with at most four cells per unit. The unit gets `provisioner_url` and a key that is new for every boot. The broker selects the unit by the key, derives the three thread mounts from that unit's own root, and ignores host paths in the request.
 
 | Checked | Result |
 | --- | --- |
