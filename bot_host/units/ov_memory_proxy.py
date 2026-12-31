@@ -42,11 +42,49 @@ from bot_host.units.ov_session_id import (
     sequence_digest,
     session_id,
 )
-from unit.ov_outbox import OutboxFlusher, UnitOutboxStore, is_external_thread, purge_unit_outbox_files
+from unit.ov_outbox import (
+    OutboxFlusher,
+    UnitOutboxStore,
+    is_external_thread,
+    purge_unit_outbox_files,
+)
 
 LIMIT = 4 * 1024 * 1024
 LOCAL = ("127.0.0.1", "localhost")
+OV_BATCH_MAX_MESSAGES = 100
+DEFAULT_RECALL_MAX_TOKENS = 2000
+MIN_RECALL_MAX_TOKENS = 64
+MAX_RECALL_MAX_TOKENS = 32000
 _UNSET = object()
+_ROLE_MAP = {"human": "user", "ai": "assistant"}
+
+
+def _to_ov_batch_message(message: dict[str, Any], peer_id: str) -> dict[str, Any]:
+    """Normalize a transcript/outbox message to OpenViking 0.6.0 `AddMessageRequest` shape."""
+    raw_role = str(message.get("role") or message.get("type") or "user").strip().lower()
+    role = _ROLE_MAP.get(raw_role, raw_role or "user")
+    spec: dict[str, Any] = {
+        "role": role,
+        "peer_id": str(message.get("peer_id") or peer_id),
+    }
+    parts = message.get("parts")
+    if isinstance(parts, list):
+        spec["parts"] = parts
+    else:
+        content = message.get("content")
+        spec["content"] = content if isinstance(content, str) else json.dumps(content if content is not None else "", ensure_ascii=False)
+    turn_id = message.get("turn_id")
+    if isinstance(turn_id, str) and turn_id.strip():
+        spec["turn_id"] = turn_id.strip()
+    created_at = message.get("created_at")
+    if isinstance(created_at, str) and created_at.strip():
+        spec["created_at"] = created_at.strip()
+    source_ids = message.get("source_message_ids")
+    if isinstance(source_ids, list) and all(isinstance(x, str) and x for x in source_ids):
+        spec["source_message_ids"] = list(source_ids)
+    elif isinstance(message.get("id"), str) and message["id"]:
+        spec["source_message_ids"] = [message["id"]]
+    return spec
 
 LEDGER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS proxy_receipts (
@@ -419,6 +457,20 @@ class MemoryProxy:
         )
         return resolved_peer, sid
 
+    def _record_session(self, unit_scope: str, ov_session_id: str) -> None:
+        """Persist `(unit_scope, ov_session_id)` durably BEFORE contacting OpenViking `:1933`."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE;")
+            try:
+                self._db.execute(
+                    "INSERT OR IGNORE INTO unit_sessions (unit_scope, session_id) VALUES (?, ?)",
+                    (unit_scope, ov_session_id),
+                )
+                self._db.execute("COMMIT;")
+            except BaseException:
+                self._db.execute("ROLLBACK;")
+                raise
+
     def _handle_recall(self, unit: _MemoryUnit, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         binding = unit.binding
         requested_scope = body.get("unit_scope")
@@ -441,29 +493,98 @@ class MemoryProxy:
             except ValueError:
                 return 400, {"error": "invalid peer scope"}
         supplied_sid = body.get("session_id")
-        if supplied_sid is not None:
-            if not sid or supplied_sid != sid:
-                return 403, {"error": "session_id does not match authenticated unit scope"}
+        if supplied_sid is not None and (not sid or supplied_sid != sid):
+            return 403, {"error": "session_id does not match authenticated unit scope"}
 
+        raw_limit = body.get("limit", body.get("top_k", 8))
         try:
-            top_k = int(body.get("top_k", 8))
+            limit = int(raw_limit)
         except (TypeError, ValueError):
             return 400, {"error": "invalid top_k"}
-        if not 1 <= top_k <= 100:
+        if not 1 <= limit <= 100:
             return 400, {"error": "top_k out of range"}
 
-        payload = {
+        raw_max_tokens = body.get("max_tokens", DEFAULT_RECALL_MAX_TOKENS)
+        try:
+            max_tokens = int(raw_max_tokens)
+        except (TypeError, ValueError):
+            return 400, {"error": "invalid max_tokens"}
+        if not MIN_RECALL_MAX_TOKENS <= max_tokens <= MAX_RECALL_MAX_TOKENS:
+            return 400, {"error": "max_tokens out of range"}
+
+        # OpenViking 0.6.0 (`4e38a6e`) context assembly endpoint:
+        # `POST /api/v1/search/search` (`SearchRequest`, `extra="forbid"`, `mode="context"`).
+        ov_payload: dict[str, Any] = {
             "query": str(body.get("query", "")),
-            "top_k": top_k,
-            "session_id": sid,
+            "mode": "context",
+            "max_tokens": max_tokens,
+            "limit": limit,
         }
-        status, data = self._ov_request("POST", "/api/v1/memory/recall", binding.ov_api_key, payload)
-        if status != 200:
+        if sid is not None:
+            ov_payload["session_id"] = sid
+
+        status, data = self._ov_request("POST", "/api/v1/search/search", binding.ov_api_key, ov_payload)
+        if status != 200 or not isinstance(data, dict) or data.get("status") not in (None, "ok"):
             return 502, {"error": "openviking recall error", "upstream_status": status}
-        results = data.get("results") if isinstance(data, dict) else None
-        if not isinstance(results, list):
+
+        result_obj = data.get("result")
+        if not isinstance(result_obj, dict) or not isinstance(result_obj.get("entries"), list):
             return 502, {"error": "openviking recall invalid payload", "upstream_status": 502}
-        return 200, {"results": results}
+
+        normalized_entries: list[dict[str, Any]] = []
+        compat_results: list[dict[str, Any]] = []
+        for entry in result_obj["entries"]:
+            if not isinstance(entry, dict):
+                continue
+            uri = str(entry.get("uri", ""))
+            category = str(entry.get("category", "memory"))
+            try:
+                score = float(entry.get("score", 0.0))
+            except (TypeError, ValueError):
+                score = 0.0
+            detail = str(entry.get("detail", "l2"))
+            text = str(entry.get("text", entry.get("content", "")))
+            normalized_entries.append(
+                {
+                    "uri": uri,
+                    "category": category,
+                    "score": score,
+                    "detail": detail,
+                    "text": text,
+                }
+            )
+            compat_results.append(
+                {
+                    "uri": uri,
+                    "content": text,
+                    "text": text,
+                    "category": category,
+                    "score": score,
+                    "detail": detail,
+                }
+            )
+
+        rendered = str(result_obj.get("rendered") or "")
+        if not rendered and normalized_entries:
+            rendered = "\n".join(e["text"] for e in normalized_entries if e["text"])
+        digest = str(result_obj.get("digest") or "")
+
+        response_payload: dict[str, Any] = {
+            "entries": normalized_entries,
+            "rendered": rendered,
+            "digest": digest,
+            "results": compat_results,
+        }
+        if sid is not None and body.get("include_session_context"):
+            ctx_status, ctx_data = self._ov_request(
+                "GET",
+                f"/api/v1/sessions/{sid}/context",
+                binding.ov_api_key,
+                None,
+            )
+            if ctx_status == 200 and isinstance(ctx_data, dict):
+                response_payload["session_context"] = ctx_data.get("result")
+        return 200, response_payload
 
     def _handle_outbox_batch(self, unit: _MemoryUnit, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         binding = unit.binding
@@ -489,7 +610,7 @@ class MemoryProxy:
             return 400, {"error": "messages must be a list of objects"}
 
         try:
-            _, expected_sid = self._expected_session_id(
+            resolved_peer, expected_sid = self._expected_session_id(
                 binding,
                 thread_id=raw_thread,
                 agent_name=raw_agent,
@@ -501,6 +622,9 @@ class MemoryProxy:
         supplied_sid = body.get("session_id")
         if supplied_sid is not None and supplied_sid != expected_sid:
             return 403, {"error": "session_id does not match authenticated unit scope"}
+
+        if not messages:
+            return 400, {"error": "messages must not be empty"}
 
         computed_digest = sequence_digest([message_signature(m) for m in messages])
         supplied_digest = body.get("sequence_digest")
@@ -524,27 +648,39 @@ class MemoryProxy:
                     "receipt_id": str(existing["receipt_id"]),
                 }
 
-        append_status, _ = self._ov_request(
-            "POST",
-            f"/api/v1/sessions/{expected_sid}/messages",
-            binding.ov_api_key,
-            {"messages": messages},
-            extra_headers={"Idempotency-Key": f"{expected_sid}:{computed_digest}"},
-        )
-        if append_status != 200:
-            return 502, {"error": "openviking append failed", "upstream_status": append_status}
+        # Persist `expected_sid` durably BEFORE `/messages/batch` (which `auto_create=True` creates on `:1933`)
+        # and `/commit`, so a mid-flight commit error or crash never leaves an untracked remote session.
+        self._record_session(binding.unit_scope, expected_sid)
 
-        commit_status, _ = self._ov_request(
+        ov_messages = [_to_ov_batch_message(m, resolved_peer) for m in messages]
+        for offset in range(0, len(ov_messages), OV_BATCH_MAX_MESSAGES):
+            chunk = ov_messages[offset : offset + OV_BATCH_MAX_MESSAGES]
+            idem_key = (
+                f"{expected_sid}:{computed_digest}"
+                if len(ov_messages) <= OV_BATCH_MAX_MESSAGES
+                else f"{expected_sid}:{computed_digest}:{offset}"
+            )
+            append_status, append_data = self._ov_request(
+                "POST",
+                f"/api/v1/sessions/{expected_sid}/messages/batch",
+                binding.ov_api_key,
+                {"messages": chunk},
+                extra_headers={"Idempotency-Key": idem_key},
+            )
+            if append_status != 200 or (isinstance(append_data, dict) and append_data.get("status") not in (None, "ok")):
+                return 502, {"error": "openviking append failed", "upstream_status": append_status}
+
+        commit_status, commit_data = self._ov_request(
             "POST",
             f"/api/v1/sessions/{expected_sid}/commit",
             binding.ov_api_key,
             {},
         )
-        if commit_status != 200:
+        if commit_status != 200 or (isinstance(commit_data, dict) and commit_data.get("status") not in (None, "ok")):
             return 502, {"error": "openviking commit failed", "upstream_status": commit_status}
 
         receipt_id = "rcpt_" + hashlib.sha256(
-            f"{binding.unit_scope}\x00{expected_sid}\x00{computed_digest}".encode("utf-8")
+            f"{binding.unit_scope}\x00{expected_sid}\x00{computed_digest}".encode()
         ).hexdigest()[:24]
         now = time.time()
         with self._lock:
@@ -686,7 +822,7 @@ class MemoryProxy:
             f"{unit_scope}\x00{resolved_owner}\x00{resolved_tenant or ''}\x00"
             f"{int(key_revoked)}\x00{outbox_deleted}\x00{ledger_deleted}\x00"
             f"{remote_json}\x00{erased_at:.6f}"
-        ).encode("utf-8")
+        ).encode()
         proof_sha256 = hashlib.sha256(proof_input).hexdigest()
         receipt_id = f"tomb_{proof_sha256[:24]}"
 

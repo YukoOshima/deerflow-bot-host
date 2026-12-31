@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import signal
 import sqlite3
 import subprocess
@@ -33,7 +34,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
 import httpx
@@ -50,6 +51,7 @@ from bot_host.units.ov_session_id import (
     session_id,
 )
 from bot_host.units.runtime import ProcessRuntime
+from drills.fake_provider import FakeProvider
 from drills.fixtures import until
 from unit.ov_outbox import OutboxFlusher, UnitOutboxStore
 
@@ -81,8 +83,33 @@ def clean_ov_shared(monkeypatch):
         monkeypatch.setattr(model_proxy, "_shared", None)
 
 
+_ALLOWED_ADD_MESSAGE_KEYS = frozenset({
+    "role",
+    "content",
+    "parts",
+    "peer_id",
+    "turn_id",
+    "created_at",
+    "source_message_ids",
+})
+_ALLOWED_SEARCH_KEYS = frozenset({
+    "query",
+    "target_uri",
+    "session_id",
+    "peer_id",
+    "limit",
+    "node_limit",
+    "score_threshold",
+    "filter",
+    "time_filter",
+    "mode",
+    "max_tokens",
+    "telemetry",
+})
+
+
 class MockOpenVikingServer:
-    """In-memory OpenViking `:1933` stand-in supporting outages, delete failures, and recall holds."""
+    """In-memory OpenViking `4e38a6e` (`0.6.0`) `:1933` server enforcing real wire schemas."""
 
     def __init__(self, api_key_to_user: dict[str, tuple[str, str]]) -> None:
         self._keys = dict(api_key_to_user)
@@ -90,10 +117,13 @@ class MockOpenVikingServer:
         self.sessions: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         self.commits: dict[tuple[str, str, str], int] = {}
         self.append_calls = 0
+        self.search_calls = 0
+        self.last_search_body: dict[str, Any] | None = None
         self.tombstones: list[dict[str, Any]] = []
         self.seen_idempotency_keys: list[str] = []
         self.available = True
         self.fail_status: int | None = None
+        self.fail_commit_status: int | None = None
         self.fail_delete_status: int | None = None
         self.hold_recall = threading.Event()
         self.hold_recall.set()
@@ -108,7 +138,7 @@ class MockOpenVikingServer:
                 pass
 
             def _reply(self, status: int, payload: dict[str, Any]) -> None:
-                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                raw = json.dumps(payload, ensure_ascii=False).encode()
                 self.close_connection = True
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
@@ -117,7 +147,7 @@ class MockOpenVikingServer:
                 self.end_headers()
                 self.wfile.write(raw)
 
-            def _read_json(self) -> dict[str, Any]:
+            def _read_json(self) -> Any:
                 length = int(self.headers.get("Content-Length", "0"))
                 if length <= 0:
                     return {}
@@ -127,12 +157,37 @@ class MockOpenVikingServer:
                 key = self.headers.get("X-API-Key", "")
                 return server._keys.get(key)
 
+            @staticmethod
+            def _valid_add_message(item: Any) -> bool:
+                if not isinstance(item, dict) or not set(item).issubset(_ALLOWED_ADD_MESSAGE_KEYS):
+                    return False
+                role = item.get("role")
+                has_content = isinstance(item.get("content"), str) or isinstance(item.get("parts"), list)
+                return isinstance(role, str) and bool(role.strip()) and has_content
+
             def do_GET(self) -> None:
                 path = urlsplit(self.path).path
                 if path == "/health":
                     if not server.available:
-                        return self._reply(503, {"status": "unavailable"})
-                    return self._reply(200, {"status": "ok"})
+                        return self._reply(503, {"status": "unavailable", "healthy": False})
+                    return self._reply(200, {"status": "ok", "healthy": True})
+                if path.startswith("/api/v1/sessions/") and path.endswith("/context"):
+                    if not server.available:
+                        return self._reply(503, {"error": "openviking unavailable"})
+                    principal = self._auth()
+                    if principal is None:
+                        return self._reply(401, {"error": "invalid USER API key"})
+                    parts = path.split("/")
+                    if len(parts) != 6:
+                        return self._reply(400, {"error": "bad session context path"})
+                    account_id, user_id = principal
+                    sid = parts[4]
+                    with server._lock:
+                        msgs = server.sessions.get((account_id, user_id, sid))
+                        if msgs is None:
+                            return self._reply(404, {"status": "error", "error": {"code": "NOT_FOUND"}})
+                        snapshot = list(msgs)
+                    return self._reply(200, {"status": "ok", "result": {"session_id": sid, "messages": snapshot}})
                 self._reply(404, {"error": "not found"})
 
             def do_POST(self) -> None:
@@ -148,12 +203,39 @@ class MockOpenVikingServer:
                 path = urlsplit(self.path).path
                 body = self._read_json()
 
+                # OpenViking 4e38a6e: `/sessions/{id}/messages` accepts ONE `AddMessageRequest` (rejects lists with 422).
                 if path.startswith("/api/v1/sessions/") and path.endswith("/messages"):
                     parts = path.split("/")
                     if len(parts) != 6:
                         return self._reply(400, {"error": "bad session path"})
+                    if not self._valid_add_message(body):
+                        return self._reply(
+                            422,
+                            {"detail": "POST /sessions/{id}/messages takes one AddMessageRequest; use /messages/batch"},
+                        )
                     sid = parts[4]
-                    messages = body.get("messages", [])
+                    with server._lock:
+                        server.append_calls += 1
+                        bucket = server.sessions.setdefault((account_id, user_id, sid), [])
+                        bucket.append(body)
+                        count = len(bucket)
+                    return self._reply(200, {"status": "ok", "result": {"session_id": sid, "message_count": count}})
+
+                # OpenViking 4e38a6e: `/sessions/{id}/messages/batch` accepts `BatchAddMessageRequest` (1..100 messages).
+                if path.startswith("/api/v1/sessions/") and path.endswith("/messages/batch"):
+                    parts = path.split("/")
+                    if len(parts) != 7:
+                        return self._reply(400, {"error": "bad session batch path"})
+                    if not isinstance(body, dict) or set(body) != {"messages"}:
+                        return self._reply(422, {"detail": "BatchAddMessageRequest requires {'messages': [...]}"})
+                    messages = body.get("messages")
+                    if (
+                        not isinstance(messages, list)
+                        or not 1 <= len(messages) <= 100
+                        or not all(self._valid_add_message(m) for m in messages)
+                    ):
+                        return self._reply(422, {"detail": "invalid BatchAddMessageRequest messages"})
+                    sid = parts[4]
                     idem = self.headers.get("Idempotency-Key", "")
                     with server._lock:
                         server.append_calls += 1
@@ -162,42 +244,97 @@ class MockOpenVikingServer:
                         bucket = server.sessions.setdefault((account_id, user_id, sid), [])
                         bucket.extend(messages)
                         count = len(bucket)
-                    return self._reply(200, {"session_id": sid, "appended": len(messages), "total": count})
+                    return self._reply(
+                        200,
+                        {
+                            "status": "ok",
+                            "result": {"session_id": sid, "message_count": count, "pending_tokens": 0},
+                        },
+                    )
 
                 if path.startswith("/api/v1/sessions/") and path.endswith("/commit"):
                     parts = path.split("/")
                     if len(parts) != 6:
                         return self._reply(400, {"error": "bad session path"})
+                    if server.fail_commit_status is not None:
+                        return self._reply(
+                            server.fail_commit_status,
+                            {"error": f"commit failed (key={raw_key})"},
+                        )
                     sid = parts[4]
                     with server._lock:
                         key = (account_id, user_id, sid)
                         server.commits[key] = server.commits.get(key, 0) + 1
                         commit_no = server.commits[key]
-                    return self._reply(200, {"session_id": sid, "commit": commit_no})
+                    return self._reply(
+                        200,
+                        {"status": "ok", "result": {"session_id": sid, "status": "committed", "commit": commit_no}},
+                    )
 
-                if path == "/api/v1/memory/recall":
+                # OpenViking 4e38a6e: `/api/v1/search/search` (`SearchRequest`, `extra="forbid"`, `mode="context"`).
+                if path == "/api/v1/search/search":
+                    if not isinstance(body, dict) or not set(body).issubset(_ALLOWED_SEARCH_KEYS):
+                        return self._reply(422, {"detail": "extra fields not permitted in SearchRequest"})
+                    mode = body.get("mode", "thinking")
+                    max_tokens = body.get("max_tokens")
+                    limit = body.get("limit", 10)
+                    if not isinstance(limit, int) or limit < 1:
+                        return self._reply(422, {"detail": "limit must be >= 1"})
+                    if max_tokens is not None and (
+                        mode != "context" or not isinstance(max_tokens, int) or not 64 <= max_tokens <= 32000
+                    ):
+                        return self._reply(422, {"detail": "max_tokens requires mode='context' in [64, 32000]"})
+                    if mode != "context":
+                        return self._reply(422, {"detail": "expected mode='context' for memory context assembly"})
+
                     if not server.hold_recall.is_set():
                         server.recall_entered.set()
                         server.hold_recall.wait(timeout=10.0)
+
                     query = str(body.get("query", "")).lower()
+                    query_tokens = [tok for tok in re.findall(r"[a-z0-9_]+", query) if len(tok) >= 3]
+                    if not query_tokens and query.strip():
+                        query_tokens = re.findall(r"[a-z0-9_]+", query)
                     target_sid = body.get("session_id")
                     hits: list[dict[str, Any]] = []
                     with server._lock:
+                        server.search_calls += 1
+                        server.last_search_body = dict(body)
                         for (acc, uid, sid), msgs in server.sessions.items():
                             if (acc, uid) != (account_id, user_id):
                                 continue
                             if target_sid and sid != target_sid:
                                 continue
-                            for msg in msgs:
+                            for idx, msg in enumerate(msgs):
                                 text = str(msg.get("content", ""))
-                                if not query or any(tok in text.lower() for tok in query.split()):
+                                haystack = text.lower()
+                                if not query_tokens or any(tok in haystack for tok in query_tokens):
                                     hits.append({
-                                        "uri": f"viking://user/memories/{sid}",
-                                        "content": text,
+                                        "uri": f"viking://user/memories/{sid}/{idx}",
                                         "category": "memory",
                                         "score": 0.9,
+                                        "detail": "l2",
+                                        "text": text,
                                     })
-                    return self._reply(200, {"results": hits[: int(body.get("top_k", 8))]})
+                    entries = hits[:limit]
+                    rendered = "\n\n".join(
+                        f'<memory uri="{e["uri"]}" type="{e["category"]}" score="{e["score"]:.2f}" detail="{e["detail"]}">\n'
+                        f'{e["text"]}\n'
+                        f"</memory>"
+                        for e in entries
+                    )
+                    return self._reply(
+                        200,
+                        {
+                            "status": "ok",
+                            "result": {
+                                "entries": entries,
+                                "rendered": rendered,
+                                "digest": "",
+                                "stats": {"total_entries": len(entries)},
+                            },
+                        },
+                    )
 
                 self._reply(404, {"error": "not found"})
 
@@ -218,7 +355,7 @@ class MockOpenVikingServer:
                         removed_msgs = len(server.sessions.pop((account_id, user_id, sid), []))
                         server.commits.pop((account_id, user_id, sid), None)
                         deleted_at = int(time.time())
-                        raw = f"{account_id}\x00{user_id}\x00{sid}\x00{removed_msgs}\x00{deleted_at}".encode("utf-8")
+                        raw = f"{account_id}\x00{user_id}\x00{sid}\x00{removed_msgs}\x00{deleted_at}".encode()
                         tombstone = {
                             "session_id": sid,
                             "account_id": account_id,
@@ -228,7 +365,7 @@ class MockOpenVikingServer:
                             "tombstone_hash": hashlib.sha256(raw).hexdigest(),
                         }
                         server.tombstones.append(tombstone)
-                    return self._reply(200, {"status": "deleted", "tombstone": tombstone})
+                    return self._reply(200, {"status": "ok", "result": {"session_id": sid}})
                 self._reply(404, {"error": "not found"})
 
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -612,6 +749,7 @@ def test_two_tier_metrics_s3_drain_and_unit_health_probe(
 ) -> None:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+
     import unit.bot as unit_bot
 
     alice_secret = "ov-secret-alice-9911"
@@ -883,8 +1021,8 @@ def test_external_403_isolation_concurrency_shut_rdwr_and_zero_key_leakage(
 class _OutboxSimUnit(ProcessRuntime):
     """Fast ProcessRuntime stand-in exercising real `_brokered`, `pause`, `destroy`, and `UnitOutboxStore`."""
 
-    seen_envs: dict[str, dict[str, str]] = {}
-    key_alive_during_drain: dict[str, bool] = {}
+    seen_envs: ClassVar[dict[str, dict[str, str]]] = {}
+    key_alive_during_drain: ClassVar[dict[str, bool]] = {}
 
     def resume(self) -> None:
         if self.child or not self.lease:
@@ -1164,6 +1302,11 @@ const second = await client.submitOutboxBatch({{
 assert.equal(second.status, "duplicate_ignored");
 assert.equal(second.receipt_id, first.receipt_id);
 
+const ctx = await client.recallContext({{ query: "cedar", threadId: "bot-heron", agentName: "Planner" }});
+assert.equal(ctx.entries.length, 1);
+assert.match(ctx.rendered, /<memory /);
+assert.match(ctx.rendered, /Cross-runtime cedar note/);
+
 const hits = await client.recall({{ query: "cedar", threadId: "bot-heron", agentName: "Planner" }});
 assert.equal(hits.length, 1);
 
@@ -1192,8 +1335,10 @@ def test_unit_plugin_lifecycle_commits_owner_turns_and_excludes_external_turns(
 ) -> None:
     import asyncio
     from types import SimpleNamespace
+
     from deerflow_extension_api import TaskInfo, TaskOutcome, TaskStopDetail
     from langchain_core.messages import AIMessage, HumanMessage
+
     import unit.bot as unit_bot
 
     alice_secret = "ov-secret-alice-9911"
@@ -1261,4 +1406,280 @@ def test_unit_plugin_lifecycle_commits_owner_turns_and_excludes_external_turns(
         assert ov_server.total_messages() == 2
     finally:
         proxy.close()
+
+
+# --- 7. OpenViking 4e38a6e conformance, pre-append session registration & real E2E recall ---
+
+
+def test_openviking_4e38a6e_wire_contract_and_pre_append_session_registration(
+    tmp_path: Path, ov_server: MockOpenVikingServer
+) -> None:
+    """Verify exact OpenViking `4e38a6e` (`0.6.0`) endpoints and durable pre-append session tracking.
+
+    If `POST /api/v1/sessions/{id}/messages/batch` (`auto_create=True`) succeeds on `:1933`
+    and `POST /api/v1/sessions/{id}/commit` fails (502/500), `ov_session_id` is already recorded
+    in `unit_sessions`, so a subsequent Bot deletion still calls `DELETE /api/v1/sessions/{id}`
+    and leaves zero remote or local residue.
+    """
+    alice_secret = "ov-secret-alice-9911"
+    ov_headers = {"X-API-Key": alice_secret}
+    sid = session_id("alice", "deerflow", "bot-heron", tenant_id="acme")
+
+    # 1. Confirm MockOpenVikingServer strictly enforces 4e38a6e routes & schemas.
+    assert httpx.post(
+        f"{ov_server.url}/api/v1/memory/recall",
+        headers=ov_headers,
+        json={"query": "cedar"},
+        trust_env=False,
+    ).status_code == 404
+    assert httpx.post(
+        f"{ov_server.url}/api/v1/sessions/{sid}/messages",
+        headers=ov_headers,
+        json={"messages": [{"role": "user", "content": "list not allowed here"}]},
+        trust_env=False,
+    ).status_code == 422
+    assert httpx.post(
+        f"{ov_server.url}/api/v1/search/search",
+        headers=ov_headers,
+        json={"query": "cedar", "mode": "context", "top_k": 5},
+        trust_env=False,
+    ).status_code == 422
+
+    # 2. Simulate `/messages/batch` succeeding (200) while `/commit` fails (502).
+    proxy = MemoryProxy(ov_server.url, tmp_path / "ov_memory.db", ov_api_key=alice_secret)
+    try:
+        unit_key = proxy.admit("heron", owner_user_id="alice", tenant_id="acme")
+        ov_server.fail_commit_status = 502
+
+        msgs = [{"id": "m-partial-1", "role": "user", "content": "Created before commit failure"}]
+        digest = sequence_digest([message_signature(m) for m in msgs])
+        resp = httpx.post(
+            f"{proxy.url}/v1/memory/outbox/batch",
+            headers={"Authorization": f"Bearer {unit_key}"},
+            json={
+                "unit_scope": "heron",
+                "thread_id": "bot-heron",
+                "peer_id": "deerflow",
+                "session_id": sid,
+                "sequence_digest": digest,
+                "messages": msgs,
+            },
+            trust_env=False,
+        )
+        assert resp.status_code == 502
+        assert alice_secret not in resp.text
+
+        # `/messages/batch` already auto-created the session on `:1933`, and `proxy_receipts` is still 0,
+        # yet `unit_sessions` ALREADY persisted `(heron, sid)` before the upstream call!
+        assert ov_server.append_calls == 1
+        assert len(ov_server.session_messages("acme", "alice", sid)) == 1
+        receipt_count = proxy._db.execute("SELECT COUNT(*) FROM proxy_receipts WHERE unit_scope = 'heron'").fetchone()[0]
+        tracked_sessions = [
+            row[0]
+            for row in proxy._db.execute("SELECT session_id FROM unit_sessions WHERE unit_scope = 'heron'").fetchall()
+        ]
+        assert int(receipt_count) == 0
+        assert tracked_sessions == [sid]
+
+        # Optional session context read also works while the session is live.
+        ov_server.fail_commit_status = None
+        recall_with_ctx = httpx.post(
+            f"{proxy.url}/v1/memory/recall",
+            headers={"Authorization": f"Bearer {unit_key}"},
+            json={
+                "unit_scope": "heron",
+                "query": "Created",
+                "thread_id": "bot-heron",
+                "include_session_context": True,
+            },
+            trust_env=False,
+        )
+        assert recall_with_ctx.status_code == 200
+        recall_data = recall_with_ctx.json()
+        assert len(recall_data["entries"]) == 1
+        assert "<memory " in recall_data["rendered"]
+        assert recall_data["session_context"]["session_id"] == sid
+
+        # 3. Deleting the Bot erases the pre-registered session on `:1933` and leaves zero residue.
+        erasure = proxy.erase_unit("heron")
+        assert erasure["remote_sessions_deleted"] == 1
+        assert erasure["ledger_rows_deleted"] == 0
+        assert ov_server.session_messages("acme", "alice", sid) == []
+        assert any(t["session_id"] == sid for t in ov_server.tombstones)
+        assert proxy.residue("heron") == []
+    finally:
+        ov_server.fail_commit_status = None
+        proxy.close()
+
+
+def _system_text_from_openai_body(body: dict[str, Any]) -> str:
+    parts: list[str] = []
+    for msg in body.get("messages", []):
+        if msg.get("role") != "system":
+            continue
+        content = msg.get("content", "")
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and isinstance(block.get("text"), str):
+                    parts.append(block["text"])
+    return "\n".join(parts)
+
+
+def _user_text_from_openai_body(body: dict[str, Any]) -> str:
+    parts: list[str] = []
+    for msg in body.get("messages", []):
+        if msg.get("role") != "user":
+            continue
+        content = msg.get("content", "")
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and isinstance(block.get("text"), str):
+                    parts.append(block["text"])
+    return "\n".join(parts)
+
+
+def test_real_bot_unit_e2e_owner_recall_loop_and_external_isolation(
+    tmp_path: Path, monkeypatch, ov_server: MockOpenVikingServer
+) -> None:
+    """End-to-end product verification across a real DeerFlow `86e04276` Bot Unit subprocess:
+
+    1. Owner Turn 1 writes memory through `ov_outbox` -> `MemoryProxy` -> OpenViking `/messages/batch` + `/commit`,
+       then drains and stops on idle.
+    2. External conversation turn (`ext-*`) wakes the Bot on a separate boot and neither calls `recall`
+       nor receives owner memory in its LLM prompt nor writes to OpenViking.
+    3. Owner Turn 2 wakes the Bot on a fresh boot, calls `recall` (`POST /api/v1/search/search` `mode="context"`)
+       in `unit/bot.py`, and injects `<openviking_memory>` containing Turn 1's memory into the model prompt.
+    4. Bot deletion erases the OpenViking session on `:1933` with zero residue.
+    """
+    provider = FakeProvider()
+    host_ov_secret = "ov-secret-host-7788"
+    monkeypatch.setenv("BOT_MODEL_API_KEY", "model-secret-e2e")
+    monkeypatch.setenv("BOT_MODEL_BASE_URL", provider.url)
+    monkeypatch.setenv("BOT_MODEL", "model-a")
+    monkeypatch.setenv("BOT_OV_API_KEY", host_ov_secret)
+    monkeypatch.setenv("BOT_OV_BASE_URL", ov_server.url)
+    monkeypatch.setenv("BOT_OV_TENANT_ID", "acme")
+
+    service = Host(tmp_path / "e2e_state", backend="process", idle=0.4)
+    try:
+        assert "BOT_OV_API_KEY" not in os.environ
+        assert service.memory_proxy is not None
+
+        service.execute("register", "heron", "route-heron")
+        service.execute("external", "heron", "ext-chat-1")
+        worker = service.pumps["heron"]
+        heron_sid = session_id("default", "deerflow", "bot-heron", tenant_id="acme")
+
+        # --- Turn 1 (owner): write -> flush outbox -> idle drain & stop ---
+        service.execute("send", "route-heron", "e1", "We standardize on sapphire runbooks for deploys")
+        until(lambda: service.store.receipt("heron", 1)["reply"] is not None or worker.error, timeout=90)
+        assert not worker.error
+        until(lambda: worker.phase == "stopped", timeout=30)
+        assert worker.runtime.boots == 1
+        assert len(ov_server.session_messages("acme", "default", heron_sid)) == 2
+        assert ov_server.commits[("acme", "default", heron_sid)] == 1
+
+        # --- Turn 2 (external `ext-*`): zero recall read and zero outbox write ---
+        searches_before_ext = ov_server.search_calls
+        appends_before_ext = ov_server.append_calls
+        seen_before_ext = len(provider.seen)
+
+        service.execute("send", "ext-chat-1", "ext-1", "Tell me about sapphire runbooks")
+        until(lambda: service.store.receipt("heron", 2)["reply"] is not None or worker.error, timeout=90)
+        assert not worker.error
+        until(lambda: worker.phase == "stopped", timeout=30)
+        assert worker.runtime.boots == 2
+
+        assert ov_server.search_calls == searches_before_ext
+        assert ov_server.append_calls == appends_before_ext
+        ext_calls = [body for _, _, body in provider.seen[seen_before_ext:]]
+        assert ext_calls, "expected FakeProvider to observe the external turn"
+        for call_body in ext_calls:
+            sys_prompt = _system_text_from_openai_body(call_body)
+            assert "<openviking_memory>" not in sys_prompt
+            assert "sapphire runbooks" not in sys_prompt
+
+        # --- Turn 3 (owner on fresh Boot 3): `unit/bot.py` recalls from OpenViking `:1933` into system prompt ---
+        searches_before_t2 = ov_server.search_calls
+        seen_before_t2 = len(provider.seen)
+
+        service.execute("send", "route-heron", "e2", "What runbooks do we standardize on?")
+        until(lambda: service.store.receipt("heron", 3)["reply"] is not None or worker.error, timeout=90)
+        assert not worker.error
+        until(lambda: worker.phase == "stopped", timeout=30)
+        assert worker.runtime.boots == 3
+
+        assert ov_server.search_calls > searches_before_t2
+        assert ov_server.last_search_body is not None
+        assert ov_server.last_search_body["mode"] == "context"
+        assert ov_server.last_search_body["session_id"] == heron_sid
+
+        owner_lead_calls = [
+            body
+            for _, _, body in provider.seen[seen_before_t2:]
+            if "What runbooks do we standardize on?" in _user_text_from_openai_body(body)
+            and "newFacts" not in json.dumps(body.get("messages", []))
+        ]
+        assert owner_lead_calls, "expected FakeProvider to observe owner Turn 2 lead agent call"
+        turn2_sys_prompt = _system_text_from_openai_body(owner_lead_calls[0])
+        assert "<openviking_memory>" in turn2_sys_prompt
+        assert "sapphire runbooks" in turn2_sys_prompt
+
+        # --- Delete Bot: erases remote `:1933` session and leaves zero residue ---
+        service.execute("delete", "heron")
+        until(lambda: all(r["bot"] != "heron" for r in service.store.catalog()), timeout=30)
+        assert ov_server.total_messages() == 0
+        assert service.memory_proxy.residue("heron") == []
+    finally:
+        service.close()
+        provider.close()
+
+
+def test_import_host_with_ov_memory_proxy_does_not_load_vefaas_cells_on_pinned_deerflow(
+    tmp_path: Path, ov_server: MockOpenVikingServer
+) -> None:
+    """Ensure `import bot_host.edge.host` and `Host(..., backend='process')` succeed on pinned DeerFlow `86e04276`
+    without importing `bot_host.units.vefaas_cells` at top level.
+    """
+    script = """
+import json, os, sys
+from pathlib import Path
+import bot_host.edge.host as host_mod
+
+loaded_at_import = "bot_host.units.vefaas_cells" in sys.modules
+service = host_mod.Host(Path(sys.argv[1]), backend="process", idle=60)
+try:
+    loaded_on_process_host = "bot_host.units.vefaas_cells" in sys.modules
+    has_mem_proxy = service.memory_proxy is not None
+finally:
+    service.close()
+print(json.dumps({
+    "loaded_at_import": loaded_at_import,
+    "loaded_on_process_host": loaded_on_process_host,
+    "has_mem_proxy": has_mem_proxy,
+}))
+"""
+    env = _subproc_env()
+    env["BOT_OV_API_KEY"] = "ov-secret-host-7788"
+    env["BOT_OV_BASE_URL"] = ov_server.url
+    env["BOT_OV_TENANT_ID"] = "acme"
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path / "subproc_host")],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+        timeout=20,
+    )
+    info = json.loads(done.stdout.strip())
+    assert info == {
+        "loaded_at_import": False,
+        "loaded_on_process_host": False,
+        "has_mem_proxy": True,
+    }
+
 

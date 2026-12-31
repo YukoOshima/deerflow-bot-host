@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { canonicalPeerId, sequenceDigest, sessionId } from "./client.ts";
+import { MemoryProxyClient, canonicalPeerId, sequenceDigest, sessionId } from "./client.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const vectorsPath = resolve(__dirname, "..", "shared_vectors.json");
@@ -71,5 +73,76 @@ test("v1 and v2 tenant session IDs are disjoint for identical owner/peer/thread"
 test("sequenceDigest matches Python length-prefixed SHA-256 vectors byte-for-byte", () => {
   for (const c of vectors.sequence_digest) {
     assert.equal(sequenceDigest(c.signatures), c.expected);
+  }
+});
+
+test("MemoryProxyClient recallContext and recall send OpenViking 0.6.0 context parameters", async () => {
+  let seenBody: Record<string, unknown> | null = null;
+  let seenAuth = "";
+  const server = createServer((req, res) => {
+    seenAuth = req.headers.authorization ?? "";
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      seenBody = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          entries: [
+            {
+              uri: "viking://user/memories/df_1/0",
+              category: "memory",
+              score: 0.91,
+              detail: "l2",
+              text: "Standardize on sapphire runbooks",
+            },
+          ],
+          rendered:
+            '<memory uri="viking://user/memories/df_1/0" type="memory" score="0.91" detail="l2">\nStandardize on sapphire runbooks\n</memory>',
+          digest: "",
+          results: [
+            {
+              uri: "viking://user/memories/df_1/0",
+              content: "Standardize on sapphire runbooks",
+              text: "Standardize on sapphire runbooks",
+              category: "memory",
+              score: 0.91,
+              detail: "l2",
+            },
+          ],
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  try {
+    const { port } = server.address() as AddressInfo;
+    const client = new MemoryProxyClient({
+      baseUrl: `http://127.0.0.1:${port}`,
+      memoryKey: "unit-mem-key-123",
+      unitScope: "heron",
+    });
+    const ctx = await client.recallContext({
+      query: "runbooks",
+      threadId: "bot-heron",
+      topK: 4,
+      maxTokens: 1500,
+    });
+    assert.equal(seenAuth, "Bearer unit-mem-key-123");
+    assert.deepEqual(seenBody, {
+      unit_scope: "heron",
+      query: "runbooks",
+      thread_id: "bot-heron",
+      agent_name: null,
+      limit: 4,
+      max_tokens: 1500,
+    });
+    assert.equal(ctx.entries.length, 1);
+    assert.match(ctx.rendered, /sapphire runbooks/);
+    const hits = await client.recall({ query: "runbooks", threadId: "bot-heron" });
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].content, "Standardize on sapphire runbooks");
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
   }
 });

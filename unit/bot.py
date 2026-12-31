@@ -11,7 +11,6 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
-from answers import answer_text
 from deerflow_extension_api import (
     AgentRun,
     AgentRunError,
@@ -32,13 +31,27 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
 from langgraph.errors import GraphBubbleUp
-from ov_outbox import (
-    OutboxFlusher,
-    UnitOutboxStore,
-    canonical_peer_id,
-    is_external_thread,
-    session_id,
-)
+
+try:
+    from answers import answer_text
+    from ov_outbox import (
+        OutboxFlusher,
+        UnitOutboxStore,
+        canonical_peer_id,
+        is_external_thread,
+        recall_endpoint,
+        session_id,
+    )
+except ImportError:  # Host-side tests import `unit.bot` without `unit/` on sys.path.
+    from unit.answers import answer_text
+    from unit.ov_outbox import (
+        OutboxFlusher,
+        UnitOutboxStore,
+        canonical_peer_id,
+        is_external_thread,
+        recall_endpoint,
+        session_id,
+    )
 
 DISPLAY_NAME = os.environ.pop('BOT_DISPLAY_NAME', 'Heron')
 INSTRUCTIONS = os.environ.pop('BOT_INSTRUCTIONS', '')
@@ -74,6 +87,26 @@ MEMORY_KEY = os.environ.pop('MEMORY_KEY', '').strip()
 UNIT_SCOPE = os.environ.pop('BOT_UNIT_SCOPE', '').strip() or Path.cwd().name
 OV_OWNER_ID = os.environ.pop('BOT_OV_OWNER_ID', 'default').strip() or 'default'
 OV_TENANT_ID = os.environ.pop('BOT_OV_TENANT_ID', '').strip() or None
+OV_RECALL_TIMEOUT = 3.0
+OV_RECALL_MAX_TOKENS = 2000
+
+
+def _normalize_owner_agent(agent_name: object) -> str | None:
+    """Map DeerFlow's built-in `lead_agent` assistant ID to the default owner peer (`None` -> `deerflow`)."""
+    if agent_name is None or agent_name == 'lead_agent':
+        return None
+    return agent_name if isinstance(agent_name, str) else None
+
+
+def _extract_owner_prompt_query(messages) -> str:
+    """Extract the owner's latest prompt text for OpenViking recall."""
+    humans = [m for m in messages if isinstance(m, HumanMessage)]
+    if not humans:
+        return ''
+    raw = getattr(humans[-1], 'text', None) or str(humans[-1].content or '')
+    if re.search(r'(?:IM|Web): ', raw):
+        raw = re.split(r'(?:IM|Web): ', raw, maxsplit=1)[1]
+    return raw.split('--- END USER INPUT ---', maxsplit=1)[0].strip()
 
 
 class _OutboxRuntime:
@@ -88,6 +121,7 @@ class _OutboxRuntime:
         self._idle_event = threading.Event()
         self._idle_event.set()
         self._staged_turns: dict[str, tuple[str, list[dict]]] = {}
+        self._recalled_runs: dict[str, str] = {}
 
     def _db_path(self) -> Path:
         return Path(os.environ.get('BOT_UNIT_OUTBOX_DB', 'db/deerflow.db'))
@@ -113,17 +147,77 @@ class _OutboxRuntime:
         with self._lock:
             return self._drain_state != 'active'
 
+    def recall_owner_context(self, request) -> str:
+        """Query the Host Memory Proxy on owner turns only; returns rendered OpenViking context or ''."""
+        if not (MEMORY_URL and MEMORY_KEY) or self.draining:
+            return ''
+        ctx = getattr(request.runtime, 'context', None) or {}
+        thread_id = ctx.get('thread_id')
+        run_id = ctx.get('run_id')
+        raw_agent = ctx.get('agent_name')
+        if (
+            not isinstance(thread_id, str)
+            or not thread_id.startswith('bot-')
+            or is_external_thread(thread_id, raw_agent if isinstance(raw_agent, str) else None)
+        ):
+            return ''
+        agent_name = _normalize_owner_agent(raw_agent)
+        if isinstance(run_id, str) and run_id:
+            with self._lock:
+                if run_id in self._recalled_runs:
+                    return self._recalled_runs[run_id]
+
+        query = _extract_owner_prompt_query(getattr(request, 'messages', ()))
+        if not query:
+            return ''
+
+        recalled = ''
+        try:
+            response = httpx.post(
+                recall_endpoint(MEMORY_URL),
+                headers={'Authorization': f'Bearer {MEMORY_KEY}'},
+                json={
+                    'unit_scope': UNIT_SCOPE,
+                    'query': query,
+                    'thread_id': thread_id,
+                    'agent_name': agent_name,
+                    'max_tokens': OV_RECALL_MAX_TOKENS,
+                },
+                timeout=OV_RECALL_TIMEOUT,
+                trust_env=False,
+            )
+            if response.status_code == 200:
+                payload = response.json()
+                if isinstance(payload, dict):
+                    rendered = str(payload.get('rendered') or '').strip()
+                    if not rendered and isinstance(payload.get('entries'), list):
+                        rendered = '\n'.join(
+                            str(e.get('text') or '').strip()
+                            for e in payload['entries']
+                            if isinstance(e, dict) and str(e.get('text') or '').strip()
+                        )
+                    recalled = rendered
+        except (httpx.HTTPError, ValueError):
+            recalled = ''
+
+        if isinstance(run_id, str) and run_id:
+            with self._lock:
+                if len(self._recalled_runs) >= 64:
+                    self._recalled_runs.pop(next(iter(self._recalled_runs)), None)
+                self._recalled_runs[run_id] = recalled
+        return recalled
+
     def stage_owner_turn(self, request, response) -> None:
         if not (MEMORY_URL and MEMORY_KEY):
             return
         ctx = getattr(request.runtime, 'context', None) or {}
         thread_id = ctx.get('thread_id')
         run_id = ctx.get('run_id')
-        agent_name = ctx.get('agent_name')
+        raw_agent = ctx.get('agent_name')
         if (
             not isinstance(thread_id, str)
             or not thread_id.startswith('bot-')
-            or is_external_thread(thread_id, agent_name)
+            or is_external_thread(thread_id, raw_agent if isinstance(raw_agent, str) else None)
             or not isinstance(run_id, str)
             or not run_id
         ):
@@ -164,6 +258,7 @@ class _OutboxRuntime:
             return
         try:
             with self._lock:
+                self._recalled_runs.pop(info.run_id, None)
                 staged = self._staged_turns.pop(info.run_id, None)
             if (
                 staged is not None
@@ -175,7 +270,7 @@ class _OutboxRuntime:
                 and not is_external_thread(info.thread_id, info.agent_name)
             ):
                 reply_text, messages = staged
-                peer = canonical_peer_id(info.agent_name)
+                peer = canonical_peer_id(_normalize_owner_agent(info.agent_name))
                 sid = session_id(OV_OWNER_ID, peer, info.thread_id, tenant_id=OV_TENANT_ID)
                 store = self.ensure_store()
                 store.commit_turn_and_outbox(
@@ -336,7 +431,7 @@ class Guards:
 class Persona(AgentMiddleware):
     tools = selected_tools()
 
-    def _prepare(self, request):
+    def _prepare(self, request, recalled_context: str = ''):
         if is_external(request.runtime):
             # Only what was said in this chat. DeerFlow marks what it adds itself, such as a memory block.
             messages = [self._sent(msg) for msg in request.messages
@@ -344,6 +439,8 @@ class Persona(AgentMiddleware):
             system = SystemMessage(content=f'{EXTERNAL_PERSONA} Today is {date.today():%A, %Y-%m-%d}.')
             return request.override(system_message=system, messages=messages, tools=[])
         blocks = [*request.system_message.content_blocks, {'type': 'text', 'text': PERSONA}]
+        if recalled_context:
+            blocks.append({'type': 'text', 'text': f'<openviking_memory>\n{recalled_context}\n</openviking_memory>'})
         tools = request.tools if ALLOWED is None else [item for item in request.tools if getattr(item, 'name', None) in ALLOWED]
         return request.override(system_message=SystemMessage(content=blocks), tools=tools)
 
@@ -377,14 +474,18 @@ class Persona(AgentMiddleware):
         return replace(response, result=[kept(msg) for msg in response.result if isinstance(msg, AIMessage)])
 
     def wrap_model_call(self, request, handler):
-        response = self._answer(request, handler(self._prepare(request)))
-        if not is_external(request.runtime):
+        external = is_external(request.runtime)
+        recalled = '' if external else _OUTBOX_RUNTIME.recall_owner_context(request)
+        response = self._answer(request, handler(self._prepare(request, recalled)))
+        if not external:
             _OUTBOX_RUNTIME.stage_owner_turn(request, response)
         return response
 
     async def awrap_model_call(self, request, handler):
-        response = self._answer(request, await handler(self._prepare(request)))
-        if not is_external(request.runtime):
+        external = is_external(request.runtime)
+        recalled = '' if external else await asyncio.to_thread(_OUTBOX_RUNTIME.recall_owner_context, request)
+        response = self._answer(request, await handler(self._prepare(request, recalled)))
+        if not external:
             _OUTBOX_RUNTIME.stage_owner_turn(request, response)
         return response
 

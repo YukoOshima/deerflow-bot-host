@@ -16,6 +16,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -97,10 +98,10 @@ except ImportError:  # Docker/container unit mounts `unit/` at `/plugin` without
 
 
 __all__ = [
+    "SCHEMA_SQL",
     "OutboxFlusher",
     "OutboxMetrics",
     "OutboxRow",
-    "SCHEMA_SQL",
     "UnitOutboxStore",
     "batch_endpoint",
     "canonical_peer_id",
@@ -108,6 +109,7 @@ __all__ = [
     "is_safe_peer_id",
     "message_signature",
     "purge_unit_outbox_files",
+    "recall_endpoint",
     "sequence_digest",
     "session_id",
 ]
@@ -151,9 +153,7 @@ def is_external_thread(thread_id: str | None, peer_id: str | None = None) -> boo
     """Return True when *thread_id* or *peer_id* belongs to an external conversation."""
     if isinstance(thread_id, str) and thread_id.startswith("ext-"):
         return True
-    if isinstance(peer_id, str) and peer_id.strip().lower() == "external":
-        return True
-    return False
+    return bool(isinstance(peer_id, str) and peer_id.strip().lower() == "external")
 
 
 def batch_endpoint(memory_url: str) -> str:
@@ -162,6 +162,14 @@ def batch_endpoint(memory_url: str) -> str:
     if base.endswith("/v1/memory"):
         return f"{base}/outbox/batch"
     return f"{base}/v1/memory/outbox/batch"
+
+
+def recall_endpoint(memory_url: str) -> str:
+    """Normalize either `http://host:port/v1/memory` or `http://host:port` to the recall route."""
+    base = memory_url.rstrip("/")
+    if base.endswith("/v1/memory"):
+        return f"{base}/recall"
+    return f"{base}/v1/memory/recall"
 
 
 @dataclass(frozen=True, slots=True)
@@ -459,10 +467,8 @@ class OutboxFlusher:
             self._wake.clear()
             if self._stop.is_set():
                 break
-            try:
+            with suppress(sqlite3.Error, OSError, ValueError):
                 self.flush_once()
-            except Exception:
-                pass
 
     def flush_once(
         self,

@@ -20,6 +20,9 @@ from urllib.parse import urlsplit
 
 import httpx
 import pytest
+from deerflow.utils.provider_credentials import REDACTION_MARKER
+from test_ov_memory_proxy import MockOpenVikingServer
+from test_vefaas_cells import FakeVeFaaSServer, make_offline_broker, prepare_unit_thread
 
 from bot_host.edge import host as host_mod
 from bot_host.edge import pump as pump_mod
@@ -29,17 +32,9 @@ from bot_host.units import runtime as runtime_mod
 from bot_host.units import sentinel as sentinel_mod
 from bot_host.units.ov_memory_proxy import MemoryProxy
 from bot_host.units.ov_session_id import message_signature, sequence_digest, session_id
-from deerflow.utils.provider_credentials import REDACTION_MARKER
 from drills.fake_provider import FakeProvider
 from drills.fixtures import until
-from test_ov_memory_proxy import MockOpenVikingServer
-from test_vefaas_cells import FakeVeFaaSServer, make_offline_broker, prepare_unit_thread
 from unit.ov_outbox import OutboxFlusher, UnitOutboxStore
-
-pytestmark = pytest.mark.skipif(
-    not vefaas_cells.HAS_VEFAAS_S5_CONTRACT,
-    reason='needs DeerFlow PR #10139 (veFaaS S5 contract)',
-)
 
 
 @pytest.fixture(autouse=True)
@@ -761,7 +756,10 @@ def test_partial_failure_delete_matrix_a_s5_succeeds_ov_502_blocks_then_idempote
         ).status_code == 401
         assert heron['sandbox']['container_id'] not in vefaas_server.sandboxes
         assert heron['snapshot_id'] not in vefaas_server.snapshots
-        assert purged_prefixes == [f"s3://bots-s5-bucket/units/{heron['unit_scope']}/"]
+        assert purged_prefixes == [
+            f"s3://bots-s5-bucket/units/{heron['sandbox']['scoped_sandbox_id']}/",
+            f"s3://bots-s5-bucket/units/{heron['unit_scope']}/",
+        ]
         assert heron['unit_root'].exists()
         assert service.memory_proxy.tombstones('heron') == []
         assert any(item.startswith('ov-session:heron:') for item in blocked_pump.runtime.residue())
@@ -898,14 +896,19 @@ def test_partial_failure_delete_matrix_b_s5_409_writer_fenced_preserves_ov_until
         service.tick()
 
         # Verify BOTH S5 structured receipt AND OV verifiable SHA-256 tombstone receipt with zero residue!
+        expected_prefixes = [
+            f"s3://bots-s5-bucket/units/{heron['sandbox']['scoped_sandbox_id']}/",
+            f"s3://bots-s5-bucket/units/{heron['unit_scope']}/",
+        ]
         assert final_runtime.last_s5_delete_receipt == {
             'sandbox_id': heron['unit_scope'],
             'killed_remote_ids': [],
             'deleted_snapshot_ids': [heron['snapshot_id']],
             'storage_prefix': f"s3://bots-s5-bucket/units/{heron['unit_scope']}/",
+            'storage_prefixes': expected_prefixes,
             'storage_purged': True,
         }
-        assert purged_prefixes == [f"s3://bots-s5-bucket/units/{heron['unit_scope']}/"]
+        assert purged_prefixes == expected_prefixes
         assert final_runtime.last_erasure_receipt is not None
         _verify_tombstone_proof(final_runtime.last_erasure_receipt)
         assert final_runtime.last_erasure_receipt['outbox_rows_deleted'] == heron['expected_outbox_rows']

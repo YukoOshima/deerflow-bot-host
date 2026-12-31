@@ -73,11 +73,28 @@ export interface MemoryProxyClientOptions {
   unitScope: string;
 }
 
+export interface MemoryRecallEntry {
+  uri: string;
+  category: string;
+  score: number;
+  detail: string;
+  text: string;
+}
+
 export interface MemoryRecallResult {
   uri: string;
   content: string;
+  text?: string;
   category: string;
   score: number;
+  detail?: string;
+}
+
+export interface MemoryRecallResponse {
+  entries: MemoryRecallEntry[];
+  rendered: string;
+  digest: string;
+  results: MemoryRecallResult[];
 }
 
 export class MemoryProxyClient {
@@ -110,26 +127,39 @@ export class MemoryProxyClient {
     return (await res.json()) as { status: string; unit_scope: string; draining: boolean };
   }
 
-  async recall(params: {
+  async recallContext(params: {
     query: string;
     threadId?: string;
     agentName?: string | null;
     topK?: number;
-  }): Promise<MemoryRecallResult[]> {
+    maxTokens?: number;
+  }): Promise<MemoryRecallResponse> {
     const res = await fetch(`${this.baseUrl}/recall`, {
       method: "POST",
       headers: this.headers(),
       body: JSON.stringify({
+        unit_scope: this.unitScope,
         query: params.query,
         thread_id: params.threadId,
         agent_name: params.agentName ?? null,
-        top_k: params.topK ?? 8,
+        limit: params.topK ?? 8,
+        max_tokens: params.maxTokens ?? 2000,
       }),
     });
     if (!res.ok) {
       throw new Error(`Memory Proxy recall failed: HTTP ${res.status}`);
     }
-    const data = (await res.json()) as { results: MemoryRecallResult[] };
+    return (await res.json()) as MemoryRecallResponse;
+  }
+
+  async recall(params: {
+    query: string;
+    threadId?: string;
+    agentName?: string | null;
+    topK?: number;
+    maxTokens?: number;
+  }): Promise<MemoryRecallResult[]> {
+    const data = await this.recallContext(params);
     return data.results;
   }
 
