@@ -56,6 +56,8 @@ class FakeAioSandbox:
         self.remote_workspace: dict[str, bytes] = {}
         self.remote_outputs: dict[str, bytes] = {}
         self.downloads: list[str] = []
+        self.rescue_archives: dict[str, bytes] = {}
+        self.listing_override: str | None = None
         self.closed = False
 
     def execute_command(self, command: str) -> str:
@@ -69,6 +71,30 @@ class FakeAioSandbox:
             return 'INIT_MARKER:MISSING\n'
         if 'UPLOAD_OK' in command:
             return 'UPLOAD_OK\n'
+        if 'SYNC_LIST_BEGIN' in command:
+            if self.listing_override is not None:
+                return self.listing_override
+            if '/mnt/user-data/workspace' in command:
+                body = '\n'.join(self.remote_workspace)
+            elif '/mnt/user-data/outputs' in command:
+                body = '\n'.join(self.remote_outputs)
+            else:
+                body = ''
+            return f'DEERFLOW_VEFAAS_SYNC_LIST_BEGIN\n{body}\nDEERFLOW_VEFAAS_SYNC_LIST_OK\n'
+        if 'RESCUE_BEGIN' in command:
+            import re
+
+            match = re.search(r'rm -f ([^;\s]+)', command)
+            tar_path = match.group(1).strip("'\"") if match else '/tmp/rescue.tar.gz'
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode='w:gz') as archive:
+                for full_path, data in sorted({**self.remote_workspace, **self.remote_outputs}.items()):
+                    rel = full_path.removeprefix('/mnt/user-data/')
+                    info = tarfile.TarInfo(name=rel)
+                    info.size = len(data)
+                    archive.addfile(info, io.BytesIO(data))
+            self.rescue_archives[tar_path] = buf.getvalue()
+            return f'DEERFLOW_VEFAAS_RESCUE_BEGIN\n{tar_path}\nDEERFLOW_VEFAAS_RESCUE_OK\n'
         if 'find /mnt/user-data/workspace' in command:
             return '\n'.join(self.remote_workspace)
         if 'find /mnt/user-data/outputs' in command:
@@ -80,7 +106,9 @@ class FakeAioSandbox:
 
     def download_file(self, path: str, *, max_bytes: int | None = None) -> bytes:
         self.downloads.append(path)
-        if path in self.remote_workspace:
+        if path in self.rescue_archives:
+            data = self.rescue_archives[path]
+        elif path in self.remote_workspace:
             data = self.remote_workspace[path]
         else:
             data = self.remote_outputs[path]
@@ -527,9 +555,8 @@ def test_workspace_outputs_round_trip_sync_and_503_drain_incomplete_while_mirror
         assert not any(action == 'ListSandboxes' for action, _ in server.requests)
 
         aio_1 = created_aio[0]
+        aio_1.remote_workspace['/mnt/user-data/workspace/seed.py'] = b'SEED = 1\n'
         aio_1.remote_workspace['/mnt/user-data/workspace/app/main.py'] = b"print('synced')\n"
-        aio_1.remote_workspace['/mnt/user-data/workspace/Collide/a.txt'] = b'upper'
-        aio_1.remote_workspace['/mnt/user-data/workspace/collide/a.txt'] = b'lower'
         aio_1.remote_outputs['/mnt/user-data/outputs/report.md'] = b'# Final Report\n'
 
         started = threading.Event()
@@ -567,8 +594,6 @@ def test_workspace_outputs_round_trip_sync_and_503_drain_incomplete_while_mirror
         assert server.sandboxes == {}
         assert (user_data / 'workspace/app/main.py').read_bytes() == b"print('synced')\n"
         assert (user_data / 'outputs/report.md').read_bytes() == b'# Final Report\n'
-        assert not (user_data / 'workspace/Collide').exists()
-        assert not (user_data / 'workspace/collide').exists()
 
         # Re-admit unit for next boot and confirm round-trip upload tar includes mirrored workspace + outputs + uploads.
         key_2 = broker.admit(unit_root, owner_id='owner')
@@ -1564,3 +1589,220 @@ def test_default_tos_s3_purge_cleans_all_per_sandbox_and_unit_prefixes(
         broker.close()
         tos_httpd.shutdown()
         tos_httpd.server_close()
+
+
+def test_sync_listing_plain_text_error_and_empty_output_preserve_sandbox(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    broker, server, created_aio = make_offline_broker(monkeypatch, tmp_path / 'state')
+    try:
+        unit_root = (tmp_path / 'units/heron').resolve()
+        user_data = prepare_unit_thread(unit_root, 'owner', 'one')
+        key = broker.admit(unit_root, owner_id='owner')
+        api = httpx.Client(base_url=broker.url, headers={'X-API-Key': key}, trust_env=False)
+
+        created = api.post('/api/sandboxes', json={'sandbox_id': 'lst1', 'user_id': 'owner', 'thread_id': 'one'})
+        assert created.status_code == 200
+        remote_id = created.json()['container_id']
+        aio = created_aio[-1]
+        aio.remote_workspace['/mnt/user-data/workspace/precious.txt'] = b'do-not-lose-me'
+
+        for bad_output in (
+            '',
+            'Error: Connection timed out while executing command',
+            'DEERFLOW_VEFAAS_SYNC_LIST_BEGIN\n/mnt/user-data/workspace/precious.txt\n',
+            'DEERFLOW_VEFAAS_SYNC_LIST_BEGIN\n/etc/passwd\nDEERFLOW_VEFAAS_SYNC_LIST_OK\n',
+        ):
+            aio.listing_override = bad_output
+            resp = api.delete('/api/sandboxes/lst1')
+            assert resp.status_code == 503
+            body = resp.json()
+            assert body['detail'] == 'drain_incomplete'
+            assert body['reason_code'] == 'listing_incomplete'
+            assert remote_id in server.sandboxes
+            assert not any(action == 'KillSandbox' for action, _ in server.requests)
+
+        # Once listing completes with markers, sync finishes and destroys the sandbox.
+        aio.listing_override = None
+        ok = api.delete('/api/sandboxes/lst1')
+        assert ok.status_code == 200
+        assert remote_id not in server.sandboxes
+        assert (user_data / 'workspace/precious.txt').read_bytes() == b'do-not-lose-me'
+    finally:
+        broker.close()
+
+
+def test_sync_case_collision_preserves_sandbox_and_lossless_rescue_unblocks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    broker, server, created_aio = make_offline_broker(monkeypatch, tmp_path / 'state')
+    try:
+        unit_root = (tmp_path / 'units/heron').resolve()
+        user_data = prepare_unit_thread(unit_root, 'owner', 'one')
+        u_scope = vefaas_cells.scope(unit_root)
+        key = broker.admit(unit_root, owner_id='owner')
+        api = httpx.Client(base_url=broker.url, headers={'X-API-Key': key}, trust_env=False)
+        admin_api = httpx.Client(base_url=broker.url, headers={'X-API-Key': broker.admin_key}, trust_env=False)
+
+        created = api.post('/api/sandboxes', json={'sandbox_id': 'case1', 'user_id': 'owner', 'thread_id': 'one'})
+        assert created.status_code == 200
+        remote_id = created.json()['container_id']
+        aio = created_aio[-1]
+        aio.remote_workspace['/mnt/user-data/workspace/README.md'] = b'UPPERCASE'
+        aio.remote_workspace['/mnt/user-data/workspace/readme.md'] = b'lowercase'
+
+        # Normal release must fail closed instead of dropping both files and destroying the sandbox.
+        blocked = api.delete('/api/sandboxes/case1')
+        assert blocked.status_code == 503
+        body = blocked.json()
+        assert body['reason_code'] == 'case_collision'
+        assert '/mnt/user-data/workspace/README.md' in body['blocking_paths']
+        assert '/mnt/user-data/workspace/readme.md' in body['blocking_paths']
+        assert remote_id in server.sandboxes
+        assert not any(action == 'KillSandbox' for action, _ in server.requests)
+
+        # Unit CELL_KEY cannot invoke admin rescue endpoint.
+        assert api.post(f'/api/units/{u_scope}/rescue').status_code == 403
+
+        # Admin rescue archives both colliding files into a verified tarball and destroys the sandbox.
+        rescued = admin_api.post(f'/api/units/{u_scope}/rescue')
+        assert rescued.status_code == 200
+        receipt = rescued.json()
+        assert receipt['rescued'] is True
+        assert receipt['killed_remote_ids'] == [remote_id]
+        assert remote_id not in server.sandboxes
+        assert broker.sync_blocks(u_scope) == {}
+
+        archive_info = receipt['archives'][0]
+        archive_path = Path(archive_info['archive_path'])
+        assert archive_path.is_file()
+        assert archive_path.is_relative_to(user_data / 'sync-rescues')
+        assert archive_path.with_suffix('.tar.gz.sha256').is_file()
+        with tarfile.open(archive_path, mode='r:gz') as tar:
+            members = {m.name: tar.extractfile(m).read() for m in tar.getmembers() if m.isfile()}  # type: ignore[union-attr]
+        assert members == {
+            'workspace/README.md': b'UPPERCASE',
+            'workspace/readme.md': b'lowercase',
+        }
+    finally:
+        broker.close()
+
+
+def test_sync_workspace_propagates_deletions_and_renames_while_outputs_additive(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    broker, _, created_aio = make_offline_broker(monkeypatch, tmp_path / 'state')
+    try:
+        unit_root = (tmp_path / 'units/heron').resolve()
+        user_data = prepare_unit_thread(unit_root, 'owner', 'one')
+        key = broker.admit(unit_root, owner_id='owner')
+        api = httpx.Client(base_url=broker.url, headers={'X-API-Key': key}, trust_env=False)
+
+        # Request 1: create keep.txt, old.txt, sub/gone.txt in workspace and report1.txt in outputs.
+        assert api.post('/api/sandboxes', json={'sandbox_id': 'del1', 'user_id': 'owner', 'thread_id': 'one'}).status_code == 200
+        aio1 = created_aio[-1]
+        aio1.remote_workspace = {
+            '/mnt/user-data/workspace/keep.txt': b'keep',
+            '/mnt/user-data/workspace/old.txt': b'old-data',
+            '/mnt/user-data/workspace/sub/gone.txt': b'nested',
+        }
+        aio1.remote_outputs = {'/mnt/user-data/outputs/report1.txt': b'r1'}
+        assert api.delete('/api/sandboxes/del1').status_code == 200
+        assert (user_data / 'workspace/keep.txt').read_bytes() == b'keep'
+        assert (user_data / 'workspace/old.txt').read_bytes() == b'old-data'
+        assert (user_data / 'workspace/sub/gone.txt').read_bytes() == b'nested'
+        assert (user_data / 'outputs/report1.txt').read_bytes() == b'r1'
+
+        # Request 2: delete old.txt and sub/gone.txt, rename keep.txt -> kept.txt; outputs stays additive.
+        assert api.post('/api/sandboxes', json={'sandbox_id': 'del1', 'user_id': 'owner', 'thread_id': 'one'}).status_code == 200
+        aio2 = created_aio[-1]
+        aio2.remote_workspace = {'/mnt/user-data/workspace/kept.txt': b'keep-renamed'}
+        aio2.remote_outputs = {'/mnt/user-data/outputs/report2.txt': b'r2'}
+        assert api.delete('/api/sandboxes/del1').status_code == 200
+
+        assert (user_data / 'workspace/kept.txt').read_bytes() == b'keep-renamed'
+        assert not (user_data / 'workspace/keep.txt').exists()
+        assert not (user_data / 'workspace/old.txt').exists()
+        assert not (user_data / 'workspace/sub').exists()
+        assert (user_data / 'outputs/report1.txt').read_bytes() == b'r1'
+        assert (user_data / 'outputs/report2.txt').read_bytes() == b'r2'
+
+        # Request 3: restored workspace tarball must NOT resurrect deleted files!
+        assert api.post('/api/sandboxes', json={'sandbox_id': 'del1', 'user_id': 'owner', 'thread_id': 'one'}).status_code == 200
+        aio3 = created_aio[-1]
+        tar_bytes = next(data for p, data in aio3.uploaded_files.items() if p.endswith('.tar.gz'))
+        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode='r:gz') as tar:
+            names = set(tar.getnames())
+        assert 'workspace/kept.txt' in names
+        assert 'workspace/old.txt' not in names
+        assert 'workspace/keep.txt' not in names
+    finally:
+        broker.close()
+
+
+def test_sync_posix_colon_filename_and_over_limit_escape_hatches(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    broker, server, created_aio = make_offline_broker(monkeypatch, tmp_path / 'state')
+    try:
+        unit_root = (tmp_path / 'units/heron').resolve()
+        user_data = prepare_unit_thread(unit_root, 'owner', 'one')
+        u_scope = vefaas_cells.scope(unit_root)
+        key = broker.admit(unit_root, owner_id='owner')
+        api = httpx.Client(base_url=broker.url, headers={'X-API-Key': key}, trust_env=False)
+        admin_api = httpx.Client(base_url=broker.url, headers={'X-API-Key': broker.admin_key}, trust_env=False)
+
+        # 1. POSIX-valid colon filename `a:b.txt` syncs cleanly without getting stuck on POSIX hosts.
+        assert api.post('/api/sandboxes', json={'sandbox_id': 'posix1', 'user_id': 'owner', 'thread_id': 'one'}).status_code == 200
+        aio1 = created_aio[-1]
+        aio1.remote_workspace['/mnt/user-data/workspace/a:b.txt'] = b'colon-ok'
+        assert api.delete('/api/sandboxes/posix1').status_code == 200
+        if os.name == 'posix':
+            assert (user_data / 'workspace/a:b.txt').read_bytes() == b'colon-ok'
+
+        # 2. >2000 files (e.g. node_modules) fails closed on normal release, then unblocks cleanly via lossless rescue.
+        created2 = api.post('/api/sandboxes', json={'sandbox_id': 'nm1', 'user_id': 'owner', 'thread_id': 'one'})
+        assert created2.status_code == 200
+        rid2 = created2.json()['container_id']
+        aio2 = created_aio[-1]
+        for i in range(2005):
+            aio2.remote_workspace[f'/mnt/user-data/workspace/node_modules/pkg/f{i}.js'] = b'x'
+        blocked_nm = api.delete('/api/sandboxes/nm1')
+        assert blocked_nm.status_code == 503
+        assert blocked_nm.json()['reason_code'] == 'file_limit'
+        assert rid2 in server.sandboxes
+
+        rescued = admin_api.post(f'/api/units/{u_scope}/rescue')
+        assert rescued.status_code == 200
+        assert rescued.json()['archives'][0]['member_count'] == 2005
+        assert rid2 not in server.sandboxes
+
+        # 3. Unreachable data plane: re-admit after rescue revoked the prior boot key; explicit admin
+        # force-discard requires ADMIN_KEY + confirm_discard=true.
+        key2 = broker.admit(unit_root, owner_id='owner')
+        api2 = httpx.Client(base_url=broker.url, headers={'X-API-Key': key2}, trust_env=False)
+        created3 = api2.post('/api/sandboxes', json={'sandbox_id': 'dead1', 'user_id': 'owner', 'thread_id': 'one'})
+        assert created3.status_code == 200
+        rid3 = created3.json()['container_id']
+        aio3 = created_aio[-1]
+        aio3.listing_override = 'connection refused'
+        assert api2.delete('/api/sandboxes/dead1').status_code == 503
+        assert rid3 in server.sandboxes
+
+        assert api2.post(f'/api/units/{u_scope}/discard-unsynced', json={'confirm_discard': True}).status_code == 403
+        assert admin_api.post(f'/api/units/{u_scope}/discard-unsynced', json={}).status_code == 422
+        assert admin_api.post(f'/api/units/{u_scope}/discard-unsynced', json={'confirm_discard': False}).status_code == 422
+        assert rid3 in server.sandboxes
+
+        discarded = admin_api.post(f'/api/units/{u_scope}/discard-unsynced', json={'confirm_discard': True})
+        assert discarded.status_code == 200
+        assert discarded.json()['discarded_unsynced'] is True
+        assert discarded.json()['killed_remote_ids'] == [rid3]
+        assert rid3 not in server.sandboxes
+        assert broker.sync_blocks(u_scope) == {}
+    finally:
+        broker.close()

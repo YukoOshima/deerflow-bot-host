@@ -586,6 +586,17 @@ class VeFaaSCellRuntime(ProcessRuntime):
         """Confirm remote veFaaS sandboxes are mirrored and absent BEFORE ProcessRuntime.pause() releases self.lease."""
         self.broker.revoke_and_drain(self.root)
 
+    def rescue_and_pause(self):
+        """Losslessly archive stuck remote sandboxes to Host tarballs, destroy them, and pause cleanly."""
+        receipt = self.broker.rescue_unit_sandboxes(self.broker_scope())
+        self.pause()
+        return receipt
+
+    def broker_scope(self):
+        from bot_host.units import vefaas_cells
+
+        return vefaas_cells.scope(self.root)
+
     def destroy(self):
         """Verifiably tear down remote veFaaS sandboxes/snapshots/storage before deleting local root or releasing .lock."""
         if self.sentinel:

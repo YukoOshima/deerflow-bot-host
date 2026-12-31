@@ -97,6 +97,28 @@ else:
 class VeFaaSSyncIncompleteError(_VeFaaSShutdownIncompleteError):
     """Raised when syncing remote workspace/outputs to the Host fails or stops at a limit."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason_code: str = 'sync_incomplete',
+        blocking_paths: tuple[str, ...] = (),
+        sandbox_id: str | None = None,
+        remote_id: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
+        self.blocking_paths = blocking_paths
+        self.sandbox_id = sandbox_id
+        self.remote_id = remote_id
+
+
+_SYNC_LIST_BEGIN_MARKER = 'DEERFLOW_VEFAAS_SYNC_LIST_BEGIN'
+_SYNC_LIST_OK_MARKER = 'DEERFLOW_VEFAAS_SYNC_LIST_OK'
+_RESCUE_BEGIN_MARKER = 'DEERFLOW_VEFAAS_RESCUE_BEGIN'
+_RESCUE_OK_MARKER = 'DEERFLOW_VEFAAS_RESCUE_OK'
+_DEFAULT_MAX_RESCUE_BYTES = 256 * 1024 * 1024
+
 
 HAS_VEFAAS_S5_CONTRACT = True
 
@@ -1149,18 +1171,20 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
     @staticmethod
     def _host_tree_parts(remote_path: str, *, remote_root: str) -> tuple[str, ...]:
         prefix = f'{remote_root}/'
-        if not remote_path.startswith(prefix) or '\\' in remote_path:
+        if not remote_path.startswith(prefix) or '\\' in remote_path or '\x00' in remote_path:
             raise ValueError(f'Path is outside {remote_root}')
         parts = remote_path[len(prefix) :].split('/')
-        windows_reserved = getattr(provider_mod, '_WINDOWS_RESERVED_NAMES', frozenset())
-        if any(
-            part in {'', '.', '..'}
-            or ':' in part
-            or part.partition('.')[0].rstrip(' ').upper() in windows_reserved
-            or part.endswith((' ', '.'))
-            for part in parts
-        ):
-            raise ValueError('Unsafe remote path')
+        is_windows = os.name == 'nt'
+        windows_reserved = getattr(provider_mod, '_WINDOWS_RESERVED_NAMES', frozenset()) if is_windows else frozenset()
+        for part in parts:
+            if part in {'', '.', '..'}:
+                raise ValueError('Unsafe remote path')
+            if is_windows and (
+                ':' in part
+                or part.partition('.')[0].rstrip(' ').upper() in windows_reserved
+                or part.endswith((' ', '.'))
+            ):
+                raise ValueError('Unsafe remote path')
         return tuple(parts)
 
     @classmethod
@@ -1204,12 +1228,72 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
             raise ValueError('Mirror destination is not a regular file')
         return target
 
-    def _sync_directory_to_host(self, sandbox: Any, *, remote_root: str, host_root: Path, label: str) -> None:
+    def _list_remote_files(
+        self,
+        sandbox: Any,
+        *,
+        remote_root: str,
+        max_listing_bytes: int,
+    ) -> tuple[bool, list[str], str]:
+        """List regular files under ``remote_root`` with completion and truncation verification."""
+        quoted_root = shlex.quote(remote_root)
+        script = (
+            'set +e; ( '
+            f'if [ -L {quoted_root} ]; then exit 2; fi; '
+            "printf 'DEERFLOW_VEFAAS_%s\\n' 'SYNC_LIST_BEGIN'; "
+            f'if [ -d {quoted_root} ]; then '
+            f'{{ rc=$( {{ {{ find {quoted_root} -type f 2>/dev/null; printf "%s" "$?" >&3; }} '
+            f'| {{ head -c {max_listing_bytes + 2} >&4; cat >/dev/null; }}; }} 3>&1 ); }} 4>&1; '
+            '[ "$rc" = "0" ] || exit 3; '
+            'fi; '
+            "printf '\\nDEERFLOW_VEFAAS_%s\\n' 'SYNC_LIST_OK' )"
+        )
+        raw_output = sandbox.execute_command(script)
+        if not isinstance(raw_output, str) or not raw_output:
+            return False, [], 'empty listing output'
+        lines = raw_output.splitlines()
+        try:
+            begin_idx = next(i for i, line in enumerate(lines) if line.strip() == _SYNC_LIST_BEGIN_MARKER)
+        except StopIteration:
+            return False, [], 'missing listing begin marker'
+        end_idx: int | None = None
+        for i in range(len(lines) - 1, begin_idx, -1):
+            if lines[i].strip() == _SYNC_LIST_OK_MARKER:
+                end_idx = i
+                break
+        if end_idx is None:
+            return False, [], 'missing listing end marker'
+        body_lines = lines[begin_idx + 1 : end_idx]
+        body_bytes = '\n'.join(body_lines).encode('utf-8', errors='ignore')
+        if len(body_bytes) > max_listing_bytes:
+            return False, [], f'listing exceeded {max_listing_bytes} bytes'
+        prefix = f'{remote_root}/'
+        remote_paths: list[str] = []
+        for raw_line in body_lines:
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            if not stripped.startswith(prefix):
+                return False, [], f'unexpected listing line outside {remote_root}'
+            remote_paths.append(stripped)
+        return True, remote_paths, ''
+
+    def _sync_directory_to_host(
+        self,
+        sandbox: Any,
+        *,
+        remote_root: str,
+        host_root: Path,
+        label: str,
+        prune_deleted: bool = False,
+    ) -> None:
         """Fail-closed sync of ``remote_root`` to ``host_root``.
 
-        Raises ``VeFaaSSyncIncompleteError`` on any command/download/filesystem error OR
-        if any listing/file-count/byte-size/deadline limit is reached, so ``release()``
-        preserves the remote sandbox until the sync completes.
+        Raises ``VeFaaSSyncIncompleteError`` on any command/download/filesystem error,
+        unverified listing (including connection errors/timeouts returned as text),
+        case-colliding filenames, or any listing/file-count/byte-size/deadline limit.
+        When ``prune_deleted=True``, stages every file first and prunes deleted Host
+        files only after the full verified transfer succeeds.
         """
         max_listing_bytes = int(self._config.get('max_sync_listing_bytes', _MAX_SYNC_LISTING_BYTES))
         max_files = int(self._config.get('max_sync_files', _MAX_SYNC_FILES))
@@ -1217,80 +1301,262 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
         max_file_bytes = int(self._config.get('max_sync_file_bytes', DEFAULT_DOWNLOAD_LIMIT))
         deadline = time.monotonic() + float(self._config.get('sync_deadline_seconds', _SYNC_DEADLINE_SECONDS))
 
-        quoted_root = shlex.quote(remote_root)
         try:
-            listing = sandbox.execute_command(
-                f'[ -d {quoted_root} ] && [ ! -L {quoted_root} ] && '
-                f'find {quoted_root} -type f 2>/dev/null | head -c {max_listing_bytes + 1} || true'
+            listing_ok, remote_paths, reason = self._list_remote_files(
+                sandbox,
+                remote_root=remote_root,
+                max_listing_bytes=max_listing_bytes,
             )
         except Exception as exc:
             raise VeFaaSSyncIncompleteError(
-                f'veFaaS {label} sync listing failed: {self._redact(exc)}'
+                f'veFaaS {label} sync listing failed: {self._redact(exc)}',
+                reason_code='listing_incomplete',
+                sandbox_id=getattr(sandbox, 'id', None),
             ) from exc
 
-        if not listing:
-            return
-        if len(listing.encode('utf-8', errors='ignore')) > max_listing_bytes:
+        if not listing_ok:
             raise VeFaaSSyncIncompleteError(
-                f'veFaaS {label} sync listing exceeded {max_listing_bytes} bytes; keeping sandbox until sync completes'
+                f'veFaaS {label} sync listing incomplete ({reason}); keeping sandbox until sync completes',
+                reason_code='listing_incomplete',
+                sandbox_id=getattr(sandbox, 'id', None),
             )
 
-        remote_paths = [line.strip() for line in listing.splitlines() if line.strip().startswith(f'{remote_root}/')]
-        ambiguous_paths = self._host_ambiguous_tree_paths(remote_paths, remote_root=remote_root)
-        total = 0
-        synced_count = 0
+        unsafe_paths: list[str] = []
         for remote_path in remote_paths:
-            if remote_path in ambiguous_paths:
-                logger.warning('Skipping ambiguous veFaaS %s %r', label, remote_path)
-                continue
-            if synced_count >= max_files:
-                raise VeFaaSSyncIncompleteError(
-                    f'veFaaS {label} sync stopped at file limit ({max_files}); keeping sandbox until sync completes'
-                )
-            if total >= max_total_bytes:
-                raise VeFaaSSyncIncompleteError(
-                    f'veFaaS {label} sync stopped at byte limit ({max_total_bytes}); keeping sandbox until sync completes'
-                )
-            if time.monotonic() >= deadline:
-                raise VeFaaSSyncIncompleteError(
-                    f'veFaaS {label} sync exceeded deadline; keeping sandbox until sync completes'
-                )
-
-            staged: Path | None = None
             try:
-                target = self._host_tree_destination(host_root, remote_path, remote_root=remote_root)
-                remaining_budget = min(max_file_bytes, max_total_bytes - total)
-                data = sandbox.download_file(remote_path, max_bytes=remaining_budget)
-                if len(data) > remaining_budget:
+                self._host_tree_parts(remote_path, remote_root=remote_root)
+            except ValueError:
+                unsafe_paths.append(remote_path)
+        if unsafe_paths:
+            raise VeFaaSSyncIncompleteError(
+                f'veFaaS {label} sync found unsupported path(s): {", ".join(unsafe_paths[:5])}; keeping sandbox until rescued',
+                reason_code='unsafe_path',
+                blocking_paths=tuple(unsafe_paths[:20]),
+                sandbox_id=getattr(sandbox, 'id', None),
+            )
+
+        ambiguous_paths = sorted(self._host_ambiguous_tree_paths(remote_paths, remote_root=remote_root))
+        if ambiguous_paths:
+            raise VeFaaSSyncIncompleteError(
+                f'veFaaS {label} sync found case-colliding path(s): {", ".join(ambiguous_paths[:5])}; keeping sandbox until rescued',
+                reason_code='case_collision',
+                blocking_paths=tuple(ambiguous_paths[:20]),
+                sandbox_id=getattr(sandbox, 'id', None),
+            )
+
+        if len(remote_paths) > max_files:
+            raise VeFaaSSyncIncompleteError(
+                f'veFaaS {label} sync stopped at file limit ({len(remote_paths)} > {max_files}); keeping sandbox until rescued',
+                reason_code='file_limit',
+                sandbox_id=getattr(sandbox, 'id', None),
+            )
+
+        if not prune_deleted:
+            total = 0
+            for remote_path in remote_paths:
+                if total >= max_total_bytes:
                     raise VeFaaSSyncIncompleteError(
-                        f'veFaaS {label} sync exceeded byte limit ({remaining_budget}) on {remote_path}'
+                        f'veFaaS {label} sync stopped at byte limit ({max_total_bytes}); keeping sandbox until rescued',
+                        reason_code='byte_limit',
+                        blocking_paths=(remote_path,),
+                        sandbox_id=getattr(sandbox, 'id', None),
                     )
-                total += len(data)
-                with tempfile.NamedTemporaryFile(prefix='.vefaas-sync-', dir=target.parent, delete=False) as tmp:
-                    staged = Path(tmp.name)
-                    tmp.write(data)
-                self._host_tree_destination(host_root, remote_path, remote_root=remote_root)
-                staged.replace(target)
-                synced_count += 1
-            except VeFaaSSyncIncompleteError:
-                raise
-            except Exception as exc:
+                if time.monotonic() >= deadline:
+                    raise VeFaaSSyncIncompleteError(
+                        f'veFaaS {label} sync exceeded deadline; keeping sandbox until sync completes',
+                        reason_code='deadline_exceeded',
+                        sandbox_id=getattr(sandbox, 'id', None),
+                    )
+
+                staged: Path | None = None
+                try:
+                    target = self._host_tree_destination(host_root, remote_path, remote_root=remote_root)
+                    remaining_budget = min(max_file_bytes, max_total_bytes - total)
+                    data = sandbox.download_file(remote_path, max_bytes=remaining_budget)
+                    if len(data) > remaining_budget:
+                        raise VeFaaSSyncIncompleteError(
+                            f'veFaaS {label} sync exceeded byte limit ({remaining_budget}) on {remote_path}',
+                            reason_code='byte_limit',
+                            blocking_paths=(remote_path,),
+                            sandbox_id=getattr(sandbox, 'id', None),
+                        )
+                    total += len(data)
+                    with tempfile.NamedTemporaryFile(prefix='.vefaas-sync-', dir=target.parent, delete=False) as tmp:
+                        staged = Path(tmp.name)
+                        tmp.write(data)
+                    self._host_tree_destination(host_root, remote_path, remote_root=remote_root)
+                    staged.replace(target)
+                except VeFaaSSyncIncompleteError:
+                    raise
+                except ValueError as exc:
+                    msg = str(exc)
+                    is_alias = 'aliases an existing path' in msg
+                    is_size = 'max_bytes' in msg or 'exceeded' in msg
+                    raise VeFaaSSyncIncompleteError(
+                        f'veFaaS {label} sync failed for {remote_path}: {self._redact(exc)}',
+                        reason_code='case_collision' if is_alias else ('byte_limit' if is_size else 'sync_incomplete'),
+                        blocking_paths=(remote_path,),
+                        sandbox_id=getattr(sandbox, 'id', None),
+                    ) from exc
+                except Exception as exc:
+                    raise VeFaaSSyncIncompleteError(
+                        f'veFaaS {label} sync failed for {remote_path}: {self._redact(exc)}',
+                        reason_code='download_failed',
+                        blocking_paths=(remote_path,),
+                        sandbox_id=getattr(sandbox, 'id', None),
+                    ) from exc
+                finally:
+                    if staged is not None:
+                        staged.unlink(missing_ok=True)
+            return
+
+        # Pruned workspace reconciliation: stage ALL files before mutating host_root.
+        for component in reversed((host_root, *host_root.parents)):
+            if component.is_symlink() or getattr(component, 'is_junction', lambda: False)():
                 raise VeFaaSSyncIncompleteError(
-                    f'veFaaS {label} sync failed for {remote_path}: {self._redact(exc)}'
-                ) from exc
-            finally:
-                if staged is not None:
-                    staged.unlink(missing_ok=True)
+                    f'Refusing symlinked veFaaS {label} destination',
+                    reason_code='unsafe_path',
+                    sandbox_id=getattr(sandbox, 'id', None),
+                )
+        if not remote_paths and not host_root.exists():
+            return
+
+        total = 0
+        host_root.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='.vefaas-ws-sync-', dir=host_root.parent) as stage_dir_str:
+            stage_root = Path(stage_dir_str)
+            staged_files: dict[tuple[str, ...], Path] = {}
+            for remote_path in remote_paths:
+                if total >= max_total_bytes:
+                    raise VeFaaSSyncIncompleteError(
+                        f'veFaaS {label} sync stopped at byte limit ({max_total_bytes}); keeping sandbox until rescued',
+                        reason_code='byte_limit',
+                        blocking_paths=(remote_path,),
+                        sandbox_id=getattr(sandbox, 'id', None),
+                    )
+                if time.monotonic() >= deadline:
+                    raise VeFaaSSyncIncompleteError(
+                        f'veFaaS {label} sync exceeded deadline; keeping sandbox until sync completes',
+                        reason_code='deadline_exceeded',
+                        sandbox_id=getattr(sandbox, 'id', None),
+                    )
+                parts = self._host_tree_parts(remote_path, remote_root=remote_root)
+                try:
+                    remaining_budget = min(max_file_bytes, max_total_bytes - total)
+                    data = sandbox.download_file(remote_path, max_bytes=remaining_budget)
+                    if len(data) > remaining_budget:
+                        raise VeFaaSSyncIncompleteError(
+                            f'veFaaS {label} sync exceeded byte limit ({remaining_budget}) on {remote_path}',
+                            reason_code='byte_limit',
+                            blocking_paths=(remote_path,),
+                            sandbox_id=getattr(sandbox, 'id', None),
+                        )
+                    total += len(data)
+                    stage_target = stage_root.joinpath(*PurePosixPath(*parts).parts)
+                    stage_target.parent.mkdir(parents=True, exist_ok=True)
+                    stage_target.write_bytes(data)
+                    staged_files[parts] = stage_target
+                except VeFaaSSyncIncompleteError:
+                    raise
+                except ValueError as exc:
+                    msg = str(exc)
+                    is_size = 'max_bytes' in msg or 'exceeded' in msg
+                    raise VeFaaSSyncIncompleteError(
+                        f'veFaaS {label} sync failed for {remote_path}: {self._redact(exc)}',
+                        reason_code='byte_limit' if is_size else 'sync_incomplete',
+                        blocking_paths=(remote_path,),
+                        sandbox_id=getattr(sandbox, 'id', None),
+                    ) from exc
+                except Exception as exc:
+                    raise VeFaaSSyncIncompleteError(
+                        f'veFaaS {label} sync failed for {remote_path}: {self._redact(exc)}',
+                        reason_code='download_failed',
+                        blocking_paths=(remote_path,),
+                        sandbox_id=getattr(sandbox, 'id', None),
+                    ) from exc
+
+            # Validate target tree contains no symlinks before any deletion or replacement.
+            for parts in staged_files:
+                probe = host_root
+                for part in parts:
+                    probe = probe / part
+                    if probe.is_symlink() or getattr(probe, 'is_junction', lambda: False)():
+                        raise VeFaaSSyncIncompleteError(
+                            f'Refusing symlinked veFaaS {label} destination',
+                            reason_code='unsafe_path',
+                            sandbox_id=getattr(sandbox, 'id', None),
+                        )
+
+            needed_dirs: set[tuple[str, ...]] = {
+                parts[:idx] for parts in staged_files for idx in range(1, len(parts))
+            }
+            if host_root.exists():
+                if not host_root.is_dir():
+                    raise VeFaaSSyncIncompleteError(
+                        f'veFaaS {label} mirror destination is not a directory',
+                        reason_code='unsafe_path',
+                        sandbox_id=getattr(sandbox, 'id', None),
+                    )
+                for dirpath, dirnames, filenames in os.walk(host_root, topdown=False, followlinks=False):
+                    cur_dir = Path(dirpath)
+                    for fname in filenames:
+                        fpath = cur_dir / fname
+                        if fpath.is_symlink() or getattr(fpath, 'is_junction', lambda: False)():
+                            continue
+                        rel_parts = fpath.relative_to(host_root).parts
+                        if rel_parts not in staged_files and stat.S_ISREG(fpath.lstat().st_mode):
+                            fpath.unlink()
+                    for dname in dirnames:
+                        dpath = cur_dir / dname
+                        if dpath.is_symlink() or getattr(dpath, 'is_junction', lambda: False)():
+                            continue
+                        rel_dir_parts = dpath.relative_to(host_root).parts
+                        if rel_dir_parts not in needed_dirs:
+                            try:
+                                dpath.rmdir()
+                            except OSError:
+                                # Keep non-empty directories containing protected or non-regular entries.
+                                logger.debug('Keeping non-empty workspace directory %s during prune', dpath)
+
+            for parts, staged_path in staged_files.items():
+                target = host_root.joinpath(*PurePosixPath(*parts).parts)
+                for component in reversed((target, *target.parents)):
+                    if component.is_symlink() or getattr(component, 'is_junction', lambda: False)():
+                        raise VeFaaSSyncIncompleteError(
+                            f'Refusing symlinked veFaaS {label} destination',
+                            reason_code='unsafe_path',
+                            sandbox_id=getattr(sandbox, 'id', None),
+                        )
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists() and not stat.S_ISREG(target.lstat().st_mode):
+                    raise VeFaaSSyncIncompleteError(
+                        f'veFaaS {label} mirror destination is not a regular file',
+                        reason_code='unsafe_path',
+                        sandbox_id=getattr(sandbox, 'id', None),
+                    )
+                staged_path.replace(target)
 
     def _sync_outputs_to_host(self, sandbox: Any, *, thread_id: str, user_id: str) -> None:
         binding = self._require_binding(sandbox.id, user_id=user_id, thread_id=thread_id)
         host_root = binding.paths.sandbox_outputs_dir(binding.owner_thread_id, user_id=binding.owner_user_id)
-        self._sync_directory_to_host(sandbox, remote_root=OUTPUTS_ROOT, host_root=host_root, label='output')
+        self._sync_directory_to_host(
+            sandbox,
+            remote_root=OUTPUTS_ROOT,
+            host_root=host_root,
+            label='output',
+            prune_deleted=False,
+        )
 
     def _sync_workspace_to_host(self, sandbox: Any, *, thread_id: str, user_id: str) -> None:
         binding = self._require_binding(sandbox.id, user_id=user_id, thread_id=thread_id)
         host_root = binding.paths.sandbox_work_dir(binding.owner_thread_id, user_id=binding.owner_user_id)
-        self._sync_directory_to_host(sandbox, remote_root=WORKSPACE_ROOT, host_root=host_root, label='workspace')
+        self._sync_directory_to_host(
+            sandbox,
+            remote_root=WORKSPACE_ROOT,
+            host_root=host_root,
+            label='workspace',
+            prune_deleted=True,
+        )
 
     def release(self, sandbox_id: str) -> None:
         """Sync outputs and workspace to Host before destroying or parking the remote sandbox.
@@ -1574,6 +1840,11 @@ class Unit:
                 pass
 
 
+class _BrokerHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 64
+    daemon_threads = True
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     timeout = 60
@@ -1701,6 +1972,8 @@ class Handler(BaseHTTPRequestHandler):
         # Host-admin-only endpoints:
         #   DELETE /api/units/{unit_scope}
         #   POST   /api/units/{unit_scope}/drain
+        #   POST   /api/units/{unit_scope}/rescue
+        #   POST   /api/units/{unit_scope}/discard-unsynced
         #   DELETE /api/sandboxes/{sandbox_id}/recovery?pod_uid=<generation>
         is_unit_admin = len(parts) in (3, 4) and parts[:2] == ['api', 'units']
         is_recovery_admin = (
@@ -1716,7 +1989,7 @@ class Handler(BaseHTTPRequestHandler):
                 if broker.unit(key) is not None:
                     return 403, {'detail': 'unit key cannot access admin endpoint'}
                 return 401, {'detail': 'invalid admin key'}
-            self._read_body()
+            raw_body = self._read_body()
             if is_unit_admin:
                 if not all(NAME.fullmatch(p) for p in parts[2:]):
                     return 422, {'detail': 'invalid unit scope'}
@@ -1725,6 +1998,13 @@ class Handler(BaseHTTPRequestHandler):
                 if self.command == 'POST' and len(parts) == 4 and parts[3] == 'drain':
                     broker.drain_unit_by_scope(parts[2])
                     return 200, {'unit_scope': parts[2], 'status': 'drained'}
+                if self.command == 'POST' and len(parts) == 4 and parts[3] == 'rescue':
+                    return 200, broker.rescue_unit_sandboxes(parts[2])
+                if self.command == 'POST' and len(parts) == 4 and parts[3] == 'discard-unsynced':
+                    payload = json.loads(raw_body) if raw_body else {}
+                    if not isinstance(payload, dict) or payload.get('confirm_discard') is not True:
+                        return 422, {'detail': 'confirm_discard: true is required'}
+                    return 200, broker.discard_unsynced_unit(parts[2], confirm_discard=True)
                 return 404, {'detail': 'not found'}
             if not NAME.fullmatch(parts[2]):
                 return 422, {'detail': 'unsafe sandbox id'}
@@ -1799,6 +2079,15 @@ class Handler(BaseHTTPRequestHandler):
                 'detail': 'writer_fenced',
                 'sandbox_id': error.sandbox_id,
                 'remote_ids': list(error.remote_ids),
+                'message': broker.redact(error)[:300],
+            }
+        except VeFaaSSyncIncompleteError as error:
+            status, body = 503, {
+                'detail': 'drain_incomplete',
+                'reason_code': error.reason_code,
+                'blocking_paths': list(error.blocking_paths),
+                'sandbox_id': error.sandbox_id,
+                'remote_id': error.remote_id,
                 'message': broker.redact(error)[:300],
             }
         except _VeFaaSShutdownIncompleteError as error:
@@ -1888,10 +2177,10 @@ class Broker:
         )
         # unit_scope -> {request_sandbox_id: scoped_id}
         self._unit_scopes: dict[str, dict[str, str]] = {}
+        self._sync_blocks: dict[str, dict[str, dict[str, Any]]] = {}
         self._load_scope_index()
 
-        self.server = ThreadingHTTPServer((address, 0), Handler)
-        self.server.daemon_threads = True
+        self.server = _BrokerHTTPServer((address, 0), Handler)
         self.server.broker = self  # type: ignore[attr-defined]
         self.port = self.server.server_port
         self.url = f'http://{address}:{self.port}'
@@ -2338,16 +2627,52 @@ class Broker:
                 remote_ids=tuple(fenced_ids),
             )
 
+    def _record_sync_block(self, unit_scope: str, scoped_id: str, remote_id: str | None, err: VeFaaSSyncIncompleteError) -> None:
+        # Redact outside `self.lock` because `provider._redact()` calls `_active_broker_secrets()` which acquires `self.lock`.
+        message = self.redact(err)[:300]
+        with self.lock:
+            self._sync_blocks.setdefault(unit_scope, {})[scoped_id] = {
+                'sandbox_id': scoped_id,
+                'remote_id': remote_id,
+                'reason_code': err.reason_code,
+                'blocking_paths': list(err.blocking_paths),
+                'message': message,
+                'recorded_at': time.time(),
+            }
+
+    def _clear_sync_block(self, unit_scope: str, scoped_id: str | None = None) -> None:
+        with self.lock:
+            if scoped_id is None:
+                self._sync_blocks.pop(unit_scope, None)
+            elif unit_scope in self._sync_blocks:
+                self._sync_blocks[unit_scope].pop(scoped_id, None)
+                if not self._sync_blocks[unit_scope]:
+                    self._sync_blocks.pop(unit_scope, None)
+
+    def sync_blocks(self, unit_scope: str) -> dict[str, dict[str, Any]]:
+        with self.lock:
+            return {k: dict(v) for k, v in self._sync_blocks.get(unit_scope, {}).items()}
+
     def delete_sandbox(self, unit: Unit, request_sandbox_id: str) -> dict[str, Any]:
         s_id = scoped_sandbox_id(unit.unit_scope, request_sandbox_id)
+        remote_id: str | None = None
         with self.provider._lock:
             tracked = self.provider._sandboxes.get(s_id)
-            if tracked is not None and tracked.remote_sandbox_id in self.provider._mirroring_output_ids:
-                raise _VeFaaSShutdownIncompleteError(
-                    f'veFaaS sandbox {s_id} is currently mirroring workspace/outputs'
-                )
+            if tracked is not None:
+                remote_id = tracked.remote_sandbox_id
+                if remote_id in self.provider._mirroring_output_ids:
+                    raise _VeFaaSShutdownIncompleteError(
+                        f'veFaaS sandbox {s_id} is currently mirroring workspace/outputs'
+                    )
         # If release() raises VeFaaSSyncIncompleteError, proxy routes and remote sandbox remain intact for retry.
-        self.provider.release(s_id)
+        try:
+            self.provider.release(s_id)
+        except VeFaaSSyncIncompleteError as err:
+            err.sandbox_id = err.sandbox_id or s_id
+            err.remote_id = err.remote_id or remote_id
+            self._record_sync_block(unit.unit_scope, s_id, err.remote_id, err)
+            raise
+        self._clear_sync_block(unit.unit_scope, s_id)
         self._revoke_proxy_routes_for_scope(s_id)
         self._destroy_warm_if_present(s_id)
         self.provider._drain_quarantine_for_scope(s_id)
@@ -2593,10 +2918,221 @@ class Broker:
         self._check_scopes_not_in_flight(scopes, as_shutdown_incomplete=True)
 
         for s_id in scopes:
-            self.provider.release(s_id)
+            with self.provider._lock:
+                tracked = self.provider._sandboxes.get(s_id)
+                remote_id = tracked.remote_sandbox_id if tracked is not None else None
+            try:
+                self.provider.release(s_id)
+            except VeFaaSSyncIncompleteError as err:
+                err.sandbox_id = err.sandbox_id or s_id
+                err.remote_id = err.remote_id or remote_id
+                self._record_sync_block(unit_scope, s_id, err.remote_id, err)
+                raise
+            self._clear_sync_block(unit_scope, s_id)
             self._destroy_warm_if_present(s_id)
             self.provider._drain_quarantine_for_scope(s_id)
             self._raise_if_scope_fenced(s_id)
+
+    def _rescue_tracked_sandbox(self, tracked: _TrackedVeFaaSSandbox, binding: _ScopeBinding) -> dict[str, Any]:
+        """Archive remote workspace/outputs into a verified Host tarball before killing the sandbox."""
+        import tarfile
+
+        remote_id = tracked.remote_sandbox_id
+        s_id = tracked.sandbox_id
+        remote_tar = f'/tmp/.deerflow-rescue-{s_id}-{secrets.token_hex(6)}.tar.gz'
+        quoted_tar = shlex.quote(remote_tar)
+        script = (
+            'set +e; ( '
+            f'rm -f {quoted_tar}; '
+            "printf 'DEERFLOW_VEFAAS_%s\\n' 'RESCUE_BEGIN'; "
+            'dirs=""; '
+            f'for d in workspace outputs; do if [ -d {shlex.quote(USER_DATA_ROOT)}/"$d" ] && [ ! -L {shlex.quote(USER_DATA_ROOT)}/"$d" ]; then dirs="$dirs $d"; fi; done; '
+            f'if [ -n "$dirs" ]; then tar -czf {quoted_tar} -C {shlex.quote(USER_DATA_ROOT)} $dirs; rc=$?; '
+            f'else tar -czf {quoted_tar} -T /dev/null; rc=$?; fi; '
+            '[ "$rc" = "0" ] || exit 3; '
+            f'printf "%s\\n" {quoted_tar}; '
+            "printf 'DEERFLOW_VEFAAS_%s\\n' 'RESCUE_OK' )"
+        )
+        raw_out = tracked.sandbox.execute_command(script)
+        if not isinstance(raw_out, str) or not raw_out:
+            raise VeFaaSSyncIncompleteError(
+                f'veFaaS rescue archive command returned empty output for {s_id}',
+                reason_code='rescue_failed',
+                sandbox_id=s_id,
+                remote_id=remote_id,
+            )
+        lines = raw_out.splitlines()
+        try:
+            begin_idx = next(i for i, line in enumerate(lines) if line.strip() == _RESCUE_BEGIN_MARKER)
+            end_idx = next(i for i in range(len(lines) - 1, begin_idx, -1) if lines[i].strip() == _RESCUE_OK_MARKER)
+        except StopIteration as exc:
+            raise VeFaaSSyncIncompleteError(
+                f'veFaaS rescue archive command did not complete for {s_id}',
+                reason_code='rescue_failed',
+                sandbox_id=s_id,
+                remote_id=remote_id,
+            ) from exc
+        body = [line.strip() for line in lines[begin_idx + 1 : end_idx] if line.strip()]
+        if body != [remote_tar]:
+            raise VeFaaSSyncIncompleteError(
+                f'veFaaS rescue archive returned unexpected path for {s_id}',
+                reason_code='rescue_failed',
+                sandbox_id=s_id,
+                remote_id=remote_id,
+            )
+
+        max_rescue_bytes = int(self.provider._config.get('max_rescue_archive_bytes', _DEFAULT_MAX_RESCUE_BYTES))
+        data = tracked.sandbox.download_file(remote_tar, max_bytes=max_rescue_bytes)
+        if len(data) > max_rescue_bytes:
+            raise VeFaaSSyncIncompleteError(
+                f'veFaaS rescue archive exceeded {max_rescue_bytes} bytes for {s_id}',
+                reason_code='rescue_size_limit',
+                sandbox_id=s_id,
+                remote_id=remote_id,
+            )
+
+        user_data_dir = validate_thread_dirs(binding.unit_root, binding.owner_user_id, binding.owner_thread_id)
+        rescue_dir = user_data_dir / 'sync-rescues'
+        rescue_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        stamp = datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')
+        archive_path = rescue_dir / f'{stamp}-{remote_id}.tar.gz'
+        sha_path = archive_path.with_suffix('.tar.gz.sha256')
+        digest = hashlib.sha256(data).hexdigest()
+
+        tmp_archive: Path | None = None
+        tmp_sha: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(prefix='.rescue-', dir=rescue_dir, delete=False) as tf:
+                tmp_archive = Path(tf.name)
+                os.chmod(tmp_archive, 0o600)
+                tf.write(data)
+                tf.flush()
+                os.fsync(tf.fileno())
+            with tarfile.open(tmp_archive, mode='r:gz') as verified:
+                members = verified.getmembers()
+                member_count = len(members)
+                for member in members:
+                    if member.isfile():
+                        stream = verified.extractfile(member)
+                        if stream is not None:
+                            while stream.read(65536):
+                                pass
+            tmp_archive.replace(archive_path)
+            tmp_archive = None
+
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', prefix='.rescue-sha-', dir=rescue_dir, delete=False) as sf:
+                tmp_sha = Path(sf.name)
+                os.chmod(tmp_sha, 0o600)
+                sf.write(f'{digest}  {archive_path.name}\n')
+                sf.flush()
+                os.fsync(sf.fileno())
+            tmp_sha.replace(sha_path)
+            tmp_sha = None
+        finally:
+            if tmp_archive is not None:
+                tmp_archive.unlink(missing_ok=True)
+            if tmp_sha is not None:
+                tmp_sha.unlink(missing_ok=True)
+
+        return {
+            'sandbox_id': s_id,
+            'remote_id': remote_id,
+            'archive_path': str(archive_path),
+            'sha256': digest,
+            'member_count': member_count,
+            'size_bytes': len(data),
+        }
+
+    def rescue_unit_sandboxes(self, unit_scope: str) -> dict[str, Any]:
+        """Lossless escape hatch: archive stuck remote sandboxes to verified Host tarballs, then kill them."""
+        if not isinstance(unit_scope, str) or not NAME.fullmatch(unit_scope):
+            raise ValueError('invalid unit scope')
+        self.revoke_key_for_scope(unit_scope, close_sockets=True)
+        scopes = [*self._collect_unit_child_scopes(unit_scope), unit_scope]
+        self._check_scopes_not_in_flight(scopes, as_shutdown_incomplete=True)
+
+        archives: list[dict[str, Any]] = []
+        killed_remote_ids: list[str] = []
+        for s_id in scopes:
+            with self.provider._lock:
+                tracked = self.provider._sandboxes.get(s_id)
+            if tracked is None:
+                continue
+            binding = self.provider.get_binding(s_id)
+            if binding is None:
+                raise VeFaaSSyncIncompleteError(
+                    f'Missing scope binding for rescuing veFaaS sandbox {s_id}',
+                    reason_code='rescue_failed',
+                    sandbox_id=s_id,
+                    remote_id=tracked.remote_sandbox_id,
+                )
+            with self.provider._lock:
+                self.provider._mirroring_output_ids.add(tracked.remote_sandbox_id)
+            try:
+                archive_info = self._rescue_tracked_sandbox(tracked, binding)
+            finally:
+                with self.provider._lock:
+                    self.provider._mirroring_output_ids.discard(tracked.remote_sandbox_id)
+            archives.append(archive_info)
+
+            # Only AFTER verified Host tarball is fsynced on disk, detach & destroy remote sandbox.
+            with self.provider._lock:
+                if self.provider._sandboxes.get(s_id) is tracked:
+                    self.provider._sandboxes.pop(s_id, None)
+                    for key in [k for k, v in self.provider._thread_sandboxes.items() if v == s_id]:
+                        self.provider._thread_sandboxes.pop(key, None)
+                    self.provider._pending_destroys[tracked.remote_sandbox_id] = tracked
+            self.provider._destroy_tracked(tracked, reason='rescue_archived', require_pending=True)
+            self._revoke_proxy_routes_for_scope(s_id, remote_id=tracked.remote_sandbox_id)
+            killed_remote_ids.append(tracked.remote_sandbox_id)
+            self._clear_sync_block(unit_scope, s_id)
+
+        for s_id in scopes:
+            self._destroy_warm_if_present(s_id)
+            self.provider._drain_quarantine_for_scope(s_id)
+            self._raise_if_scope_fenced(s_id)
+
+        return {
+            'unit_scope': unit_scope,
+            'rescued': True,
+            'archives': archives,
+            'killed_remote_ids': killed_remote_ids,
+        }
+
+    def discard_unsynced_unit(self, unit_scope: str, *, confirm_discard: bool = False) -> dict[str, Any]:
+        """Explicit operator escape hatch: tear down stuck remote sandboxes without syncing."""
+        if not confirm_discard:
+            raise ValueError('discard_unsynced_unit requires confirm_discard=True')
+        if not isinstance(unit_scope, str) or not NAME.fullmatch(unit_scope):
+            raise ValueError('invalid unit scope')
+
+        self.revoke_key_for_scope(unit_scope, close_sockets=True)
+        scopes = [*self._collect_unit_child_scopes(unit_scope), unit_scope]
+        self._check_scopes_not_in_flight(scopes, as_shutdown_incomplete=False)
+
+        killed_remote_ids: list[str] = []
+        for s_id in scopes:
+            with self.provider._lock:
+                has_tracked = (
+                    s_id in self.provider._sandboxes
+                    or s_id in self.provider._warm_pool
+                    or s_id in self.provider._quarantined_remote_ids
+                    or s_id in self.provider._quarantined_scopes
+                    or any(e.sandbox_id == s_id for e in self.provider._pending_destroys.values())
+                )
+            if not has_tracked:
+                continue
+            receipt = self.provider.delete_scoped_unit(s_id, revoke_key=None, purge_storage=None)
+            killed_remote_ids.extend(receipt['killed_remote_ids'])
+            self._revoke_proxy_routes_for_scope(s_id)
+            self._clear_sync_block(unit_scope, s_id)
+        self._clear_sync_block(unit_scope)
+
+        return {
+            'unit_scope': unit_scope,
+            'discarded_unsynced': True,
+            'killed_remote_ids': killed_remote_ids,
+        }
 
     def revoke(self, root: Path) -> None:
         """Alias matching ``cells.Broker.revoke``, enforcing fail-closed veFaaS absence proof."""
