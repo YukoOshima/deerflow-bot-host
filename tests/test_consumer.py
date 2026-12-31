@@ -67,6 +67,66 @@ def test_an_external_message_never_uses_the_admission_of_the_owner(monkeypatch, 
     assert asked == ['/api/bot-unit/' + route]
 
 
+def serve(monkeypatch, answers, admission=()):
+    """Deliver one new message to a unit that gives these pages of messages, and these answers before it admits the Run."""
+    admission, answers, asked = list(admission), list(answers), []
+
+    def request(req):
+        asked.append(req.url.path.rsplit('/', 1)[-1])
+        if req.method == 'POST':
+            return httpx.Response(409, text=admission.pop(0)) if admission else httpx.Response(200, json={'run_id': 'run-1'})
+        if req.url.path.endswith('/messages'):
+            page = answers.pop(0) if len(answers) > 1 else answers[0]
+            return httpx.Response(200, json={'data': [{'content': message} for message in page]})
+        return httpx.Response(200, json={'run_id': 'run-1', 'status': 'success'})
+
+    client = httpx.Client(base_url='http://unit', transport=httpx.MockTransport(request))
+    monkeypatch.setattr(consumer, 'httpx', SimpleNamespace(Client=lambda **kwargs: client, TransportError=httpx.TransportError))
+    monkeypatch.setattr(consumer, 'time', SimpleNamespace(monotonic=lambda: 0, sleep=lambda delay: None))
+    monkeypatch.setattr('builtins.input', lambda: 'imported')
+    job = {'url': 'http://unit', 'headers': {}, 'cookies': {}, 'event': {'thread': 'bot-heron', 'run_id': None}}
+    return lambda: consumer.deliver(job), asked
+
+
+CALL = {'type': 'ai', 'content': '', 'tool_calls': [{'name': 'read_file', 'args': {}, 'id': '1'}]}
+
+
+@pytest.mark.parametrize('early', [[], [CALL]])
+def test_an_answer_that_is_stored_after_the_success_is_awaited(monkeypatch, early):
+    deliver, asked = serve(monkeypatch, [early, early, [CALL, {'type': 'ai', 'content': 'late'}]])
+    assert deliver() == {'status': 'success', 'reply': 'late'} and asked.count('messages') == 3
+
+
+def test_only_the_messages_from_the_answer_on_are_judged(monkeypatch):
+    malformed, answer = {'type': 'ai', 'content': None}, {'type': 'ai', 'content': 'ok'}
+    deliver, asked = serve(monkeypatch, [[malformed, answer]])
+    assert deliver() == {'status': 'success', 'reply': 'ok'} and asked.count('messages') == 1
+    deliver, asked = serve(monkeypatch, [[answer, malformed]])
+    with pytest.raises(RuntimeError, match='malformed'):
+        deliver()
+    assert asked.count('messages') == 1
+
+
+def test_a_success_without_any_message_still_holds_the_queue(monkeypatch):
+    deliver, asked = serve(monkeypatch, [[]])
+    with pytest.raises(RuntimeError, match='missing Run-scoped response'):
+        deliver()
+    assert asked.count('messages') == consumer.REPLY_TRIES
+
+
+def test_a_repeated_admission_waits_for_the_run_of_the_earlier_attempt(monkeypatch):
+    deliver, asked = serve(monkeypatch, [[{'type': 'ai', 'content': 'ok'}]], ['Thread x already has an active run'] * 2)
+    assert deliver()['reply'] == 'ok' and asked.count('admit') == 3
+
+
+@pytest.mark.parametrize(('text', 'tries'), [('Thread x already has an active run', None), ('Thread changed', 1)])
+def test_a_refused_admission_ends(monkeypatch, text, tries):
+    deliver, asked = serve(monkeypatch, [[]], [text] * 1000)
+    with pytest.raises(RuntimeError, match='409'):
+        deliver()
+    assert asked.count('admit') == (tries or consumer.ADMISSION_TRIES)
+
+
 @pytest.mark.parametrize(('message', 'reason'), [
     ({'content': [{'type': 'thinking', 'text': 'private'}]}, 'missing visible text'), ({'content': ' '}, 'missing visible text'),
     ({}, 'malformed'), ({'content': None}, 'malformed'), ({'content': {'text': 'secret'}}, 'malformed'), ({'content': [5]}, 'malformed'),

@@ -9,6 +9,9 @@ import httpx
 from bot_host.units.runtime import checked
 from unit.answers import answer_text
 
+ADMISSION_TRIES = 300
+REPLY_TRIES = 50
+
 
 def turn_timeout():
     seconds = int(os.environ.get('BOT_TURN_TIMEOUT', '1800'))
@@ -68,6 +71,29 @@ def read_messages(client, path):
         return checked(client.get(path, timeout=5))['data']
 
 
+def admit(client, path, event):
+    """Start the Run of a message, or find the one that an earlier attempt started.
+
+    DeerFlow can still answer that the thread is busy while an earlier Run ends. A repeat has the same key, so it starts no second Run.
+    """
+    for _ in range(ADMISSION_TRIES):
+        response = client.post(path, json=event)
+        if response.status_code != 409 or 'already has an active run' not in response.text:
+            break
+        time.sleep(.2)
+    return checked(response)
+
+
+def read_reply(client, path):
+    """A Run can report success shortly before its last messages are stored, so a missing answer is read again."""
+    for _ in range(REPLY_TRIES):
+        messages = read_messages(client, path)
+        if any(row['content']['type'] == 'ai' and answer_text(row['content']) is not None for row in reversed(messages)):
+            break
+        time.sleep(.2)
+    return reply_text(messages)
+
+
 def deliver(job, *, watchdog=False):
     budget = turn_timeout()
     event = job['event']
@@ -78,7 +104,7 @@ def deliver(job, *, watchdog=False):
         if not run_id:
             # A route of its own: a unit from before external conversations answers 404 instead of running it as the owner's.
             path = '/api/bot-unit/admit' + ('-external' if event.get('external') else '')
-            admission = checked(client.post(path, json=event))
+            admission = admit(client, path, event)
             run_id = admission['run_id']
             interrupted = admission.get('status') == 'interrupted' and admission.get('stop_reason') is None
         print(json.dumps({'run_id': run_id, 'interrupted': interrupted}), flush=True)
@@ -96,9 +122,8 @@ def deliver(job, *, watchdog=False):
             status = run['status']
             external = event.get('external')
             if status == 'success':
-                messages = read_messages(client, path + '/messages')
                 try:
-                    return {'status': status, 'reply': reply_text(messages)}
+                    return {'status': status, 'reply': read_reply(client, path + '/messages')}
                 except NoAnswer as error:
                     if not external:
                         raise

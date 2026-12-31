@@ -43,14 +43,20 @@ def service(state, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     host = Host(state, pump=Idle)
     with Server(str(state / 'control.sock'), Handler) as server:
-        server.host = host
+        server.host, host.commands = host, server.commands
         thread = threading.Thread(target=server.serve_forever, args=(.02,))
         thread.start()
-        host.execute('register', 'heron', 'chat')
+        execute(host, 'register', 'heron', 'chat')
         yield host
         server.shutdown()
         thread.join()
     host.close()
+
+
+def execute(host, *command):
+    """Run a command as the server does. Without the lock, its loop can start a second pump for the same Bot, and one is lost."""
+    with host.commands:
+        return host.execute(*command)
 
 
 def answer(host, seq, reply):
@@ -68,7 +74,7 @@ def config(tmp_path):
 
 
 def delete_bot(host):
-    host.execute('delete', 'heron')
+    execute(host, 'delete', 'heron')
     until(lambda: not host.store.catalog() and 'heron' not in host.pumps)
 
 
@@ -87,7 +93,7 @@ def test_one_turn_through_the_real_host_and_a_registration_that_changes(service,
 
     channel.receive('42', 'telegram:10001:42:2', 'for the old Bot', time.time() + 1)
     delete_bot(service)
-    service.execute('register', 'heron', 'chat')
+    execute(service, 'register', 'heron', 'chat')
     assert courier.turn() is None
     assert not ledger.status()['bindings'] and ledger.status()['ended'][0]['dropped'] == 1
     with pytest.raises(HostError):
@@ -116,7 +122,7 @@ def test_a_bot_that_is_deleted_between_two_parts_sends_no_more(service, state, l
     send = channel.send
 
     def send_and_delete(*request):
-        service.execute('delete', 'heron')
+        execute(service, 'delete', 'heron')
         return send(*request)
 
     monkeypatch.setattr(channel, 'send', send_and_delete)
@@ -169,7 +175,7 @@ def test_an_offline_bridge_ends_the_binding_at_its_next_start(service, state, co
     Recorder(first).receive('42', 'telegram:10001:42:1', 'for the old Bot', time.time() + 1)
     first.close()
     delete_bot(service)
-    service.execute('register', 'heron', 'chat')
+    execute(service, 'register', 'heron', 'chat')
     second = Ledger(state / 'im')
     channel = Recorder(second)
     channel.listen = lambda stop: stop.wait()
@@ -183,14 +189,14 @@ def test_an_offline_bridge_ends_the_binding_at_its_next_start(service, state, co
 
 def test_binding_without_a_running_bridge_frees_the_sender_and_the_name_first(service, state, ledger, config):
     control = state / 'control.sock'
-    service.execute('register', 'crane', 'other')
+    execute(service, 'register', 'crane', 'other')
     im_bridge.bind(ledger, control, config, 'telegram', '42', 'heron', 'chat')
     with pytest.raises(ValueError, match='already has a binding'):
         im_bridge.bind(ledger, control, config, 'telegram', '42', 'crane', 'other')
-    service.execute('delete', 'heron')
+    execute(service, 'delete', 'heron')
     im_bridge.bind(ledger, control, config, 'telegram', '42', 'crane', 'other')
     until(lambda: 'heron' not in service.pumps)
-    service.execute('register', 'heron', 'chat')
+    execute(service, 'register', 'heron', 'chat')
     im_bridge.bind(ledger, control, config, 'telegram', '43', 'heron', 'chat')
     assert [(row['sender'], row['bot']) for row in ledger.kept()] == [('42', 'crane'), ('43', 'heron')]
 
@@ -208,7 +214,7 @@ def test_an_owner_who_cannot_be_verified_keeps_the_messages_and_hides_no_deletio
     courier.turn()
     assert service.store.receipt('heron', 1)['text'] == 'hello'
     service.owners = Mock(check=lambda account: 'the Gateway check failed: ConnectError')
-    service.execute('delete', 'heron')
+    execute(service, 'delete', 'heron')
     assert courier.turn() is None and not ledger.kept()
     service.owners = None
 
@@ -257,7 +263,7 @@ def test_an_external_route_serves_the_same_adapter_commands_and_reveals_no_other
 
 def test_the_bridge_serves_a_person_other_than_the_owner_through_an_external_route(service, state, ledger, config):
     control = state / 'control.sock'
-    service.execute('external', 'heron', 'guest')
+    execute(service, 'external', 'heron', 'guest')
     im_bridge.bind(ledger, control, config, 'telegram', '43', 'heron', 'guest')
     with pytest.raises(ValueError, match='already has a binding'):
         im_bridge.bind(ledger, control, config, 'telegram', '42', 'heron', 'chat')  # one IM sender per Bot, the owner included

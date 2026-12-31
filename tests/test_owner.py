@@ -31,7 +31,6 @@ def quick(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(model_proxy, '_shared', None)
     monkeypatch.setattr(owner, 'INTERVAL', .2)
-    monkeypatch.setattr(owner, 'DEADLINE', .5)
     monkeypatch.setattr(pump, 'HELD_RETRY', .05)
     monkeypatch.setattr(pump, 'REVOKE_GRACE', .2)
     yield
@@ -118,7 +117,7 @@ CHECK_FAILED = 'the Gateway check failed: '
     ('hang', CHECK_FAILED + '(deadline|ReadTimeout)'), ('trickle', CHECK_FAILED + 'deadline'), ('offline', CHECK_FAILED + 'ConnectError'),
     ('redirect', CHECK_FAILED + '302'), ('text', CHECK_FAILED + 'JSONDecodeError'), ('auth-disabled', NO_AUTHENTICATION),
     (500, CHECK_FAILED + '500'), (503, CHECK_FAILED + '503'), (404, CHECK_FAILED + '404'), (403, CHECK_FAILED + '403')])
-def test_every_unusable_answer_is_a_refusal_within_the_deadline(classic, tmp_path, fault, reason):
+def test_every_unusable_answer_is_a_refusal_within_the_deadline(classic, tmp_path, monkeypatch, fault, reason):
     gateway = owner.Gateway(classic.url)
     path = write_token(tmp_path, 'alice')
     assert gateway.token(path) == ALICE and gateway.session('alice.session') == ALICE
@@ -126,6 +125,8 @@ def test_every_unusable_answer_is_a_refusal_within_the_deadline(classic, tmp_pat
         classic.close()
     else:
         classic.fault = fault
+    if fault in ('hang', 'trickle'):  # the others answer, and a busy machine may need its time for that
+        monkeypatch.setattr(owner, 'DEADLINE', .5)
     seen = len(classic.seen)
     started = time.monotonic()
     with pytest.raises(owner.Unverified) as refusal:
@@ -326,7 +327,9 @@ def test_a_revocation_ends_an_item_request(service, classic, monkeypatch, moment
 
 @pytest.mark.parametrize(('fault', 'reason'), [
     ('hang', CHECK_FAILED + '(deadline|ReadTimeout)'), (503, CHECK_FAILED + '503'), ('auth-disabled', NO_AUTHENTICATION)])
-def test_restart_with_pending_mail_stays_asleep_until_the_owner_is_verified(tmp_path, classic, fault, reason):
+def test_restart_with_pending_mail_stays_asleep_until_the_owner_is_verified(tmp_path, classic, monkeypatch, fault, reason):
+    if fault == 'hang':
+        monkeypatch.setattr(owner, 'DEADLINE', 2)
     store = Control(tmp_path / 'state', owned=True)
     store.enroll(ALICE, write_token(tmp_path, 'alice'))
     store.register('heron', 'chat', account=ALICE)
@@ -663,7 +666,7 @@ def test_revocation_stops_a_real_turn_and_its_stream_then_replays_it(tmp_path, c
             thread.start()
             try:
                 service.ingress(['enroll-owner', write_token(tmp_path, 'alice')])
-                service.execute('register-for', ALICE, 'heron', 'chat')
+                host.request_host(control, ['register-for', ALICE, 'heron', 'chat'])  # with the command lock: the server loop starts workers too
                 service.execute('send', 'chat', '1', 'hello')
                 worker = service.pumps['heron']
                 until(lambda: provider.seen or worker.error, timeout=90)

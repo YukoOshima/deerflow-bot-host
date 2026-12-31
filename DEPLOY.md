@@ -231,7 +231,7 @@ To uninstall, stop the instance and delete Bots first if they have resources out
 ## Limits
 
 - One edge per instance, on one machine. There is no failover.
-- Nothing here was run on Linux. The refusals and warnings for Linux come from reading the code, and their test only simulates the platform name. The systemd definition was not run either.
+- On Linux only the test suite runs, in CI. No installed instance was run there: the refusals and warnings for Linux come from reading the code, and their test only simulates the platform name. The systemd definition was not run either.
 - Logs of units grow without a limit until the Bot is deleted. `log/` keeps two starts for `botctl start`; under launchd it grows.
 - The archive has no signature.
 

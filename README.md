@@ -24,6 +24,7 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q tests/test_contro
 .venv/bin/python -u -m drills.shutdown docker --drain-first      # T1, T2, P1, P2, P4
 # Without --drain-first, drills/shutdown.py asserts the old order and needs DEERFLOW_REV=41e7a836c…
 .venv/bin/ruff check --isolated *.py bot_host deploy drills tests unit
+uv pip install --python .venv/bin/python -r requirements-test.txt  # what CI adds for the whole suite, see .github/workflows/ci.yml
 sh setup-browser.sh                  # S4 only: Node >=22, pnpm 10.26.2, Chromium
 .venv/bin/python -u -m drills.browser        # real Next UI + receipt viewer; regenerates evidence/
 docker pull enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:1.11.0  # S5, 12 GB

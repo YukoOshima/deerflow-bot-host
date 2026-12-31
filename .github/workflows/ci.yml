@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.11.1
+          enable-cache: true
+          cache-dependency-glob: |
+            deploy/release.toml
+            requirements-*.txt
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - name: Fetch the pinned DeerFlow
+        run: |
+          revision=$(sed -n 's/^revision = "\(.*\)"$/\1/p' deploy/release.toml)
+          git init -q "$RUNNER_TEMP/deer-flow"
+          git -C "$RUNNER_TEMP/deer-flow" fetch -q --depth 1 https://github.com/bytedance/deer-flow.git "$revision"
+          echo "DEERFLOW_REV=$revision" >> "$GITHUB_ENV"
+          echo "DEERFLOW_SRC=$RUNNER_TEMP/deer-flow" >> "$GITHUB_ENV"
+      - name: Install
+        run: |
+          sh setup.sh docker
+          uv pip install --python .venv/bin/python -r requirements-test.txt
+          .venv/bin/python -c 'import boto3, kubernetes, moto'  # a missing one would only skip tests
+      - run: .venv/bin/ruff check --isolated .
+      - run: node --test drills/*.test.mjs
+      - name: Tests
+        run: timeout 1500 .venv/bin/python -m pytest -q -p no:cacheprovider -p xdist.plugin -n 4 --dist worksteal -rs --durations=10
+      - name: Build a release
+        run: .venv/bin/python deploy/release.py build --output "$RUNNER_TEMP/release"
+      - name: Build the cloud image and start its maintenance program
+        run: |
+          docker build -f Dockerfile.cloud -t bot-gateway-cloud:ci .
+          docker run --rm --network none --read-only --entrypoint /srv/backend/.venv/bin/python bot-gateway-cloud:ci \
+            -E -s /maintenance/unit_maintenance.py nonsense a b c d 2>&1 | grep -x 'unit_maintenance: unknown mode'

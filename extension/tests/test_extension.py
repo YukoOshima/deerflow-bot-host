@@ -355,7 +355,8 @@ def test_a_stream_arrives_piece_by_piece(gateway, desk):
 def test_a_browser_that_leaves_a_silent_stream_frees_the_desk(gateway, desk):
     for _ in range(20):
         with gateway.stream('POST', '/api/extensions/bots/stream', json=TURN, headers=HEADERS) as answer:
-            assert next(answer.iter_raw()) == frame('metadata', {'run_id': 'run-1'})
+            chunks = answer.iter_raw()  # without a name it is collected at once, and that ends the connection
+            assert next(chunks) == frame('metadata', {'run_id': 'run-1'})
             assert desk.open
     until(lambda: not desk.open)
     assert len(desk.requests) == 20 and desk.peak < 5
