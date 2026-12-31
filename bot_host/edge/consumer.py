@@ -88,7 +88,7 @@ def read_reply(client, path):
     """A Run can report success shortly before its last messages are stored, so a missing answer is read again."""
     for _ in range(REPLY_TRIES):
         messages = read_messages(client, path)
-        if any(row['content']['type'] == 'ai' and answer_text(row['content']) is not None for row in messages):
+        if any(row['content']['type'] == 'ai' and answer_text(row['content']) is not None for row in reversed(messages)):
             break
         time.sleep(.2)
     return reply_text(messages)

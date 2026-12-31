@@ -97,6 +97,16 @@ def test_an_answer_that_is_stored_after_the_success_is_awaited(monkeypatch, earl
     assert deliver() == {'status': 'success', 'reply': 'late'} and asked.count('messages') == 3
 
 
+def test_only_the_messages_from_the_answer_on_are_judged(monkeypatch):
+    malformed, answer = {'type': 'ai', 'content': None}, {'type': 'ai', 'content': 'ok'}
+    deliver, asked = serve(monkeypatch, [[malformed, answer]])
+    assert deliver() == {'status': 'success', 'reply': 'ok'} and asked.count('messages') == 1
+    deliver, asked = serve(monkeypatch, [[answer, malformed]])
+    with pytest.raises(RuntimeError, match='malformed'):
+        deliver()
+    assert asked.count('messages') == 1
+
+
 def test_a_success_without_any_message_still_holds_the_queue(monkeypatch):
     deliver, asked = serve(monkeypatch, [[]])
     with pytest.raises(RuntimeError, match='missing Run-scoped response'):
