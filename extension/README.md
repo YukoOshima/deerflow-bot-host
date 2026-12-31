@@ -53,11 +53,11 @@ You need Git, `uv`, Node.js 22 or newer, pnpm, nginx, a running Docker, and the 
 - **DeerFlow version.** The page needs `requestBackend`, which came after the 2.2.0 release. DeerFlow 2.2.0 has `deerflow-extension-api` 0.2.9, so the package asks for 0.2.10 and that Gateway refuses it. Tested is `main` at `0995c4653`, `da3192c2b` and `9e30379a5` (all 0.2.16).
 - **Run DeerFlow with `make dev` or `make start`, not in Docker.** The Gateway reaches the Bot Host at `127.0.0.1` only, and a Gateway in a container has its own `127.0.0.1`.
 - **Linux was not tried.** There the Bot Host refuses Docker Bots with a real model. See its [limits](https://github.com/YukoOshima/deerflow-bot-host/blob/main/DEPLOY.md#configure).
-- The package is not on PyPI yet, so it is installed from GitHub.
+- **Package.** Releases are on [PyPI](https://pypi.org/project/deerflow-extension-bots/). The command in step 2 installs the newest commit from GitHub instead.
 
 ### 1. DeerFlow
 
-Skip this if you have a checkout of `main` with a `config.yaml`.
+Skip this if you have a checkout of `main` with a `config.yaml`. If it is not in `$HOME/deer-flow`, use its path in steps 2 and 3 instead.
 
 ```sh
 cd "$HOME"
@@ -98,10 +98,12 @@ The button gives the Bot Host a token of your account. The Host needs one becaus
 
 ### By hand
 
-[Install the Bot Host](https://github.com/YukoOshima/deerflow-bot-host/blob/main/DEPLOY.md) with a desk, an `owner_gateway` and a `workspace_origin`. Then install the page in the DeerFlow checkout, and answer `y`:
+[Install the Bot Host](https://github.com/YukoOshima/deerflow-bot-host/blob/main/DEPLOY.md) with a desk, an `owner_gateway` and a `workspace_origin`. For the **Allow Bots** button, also set `self_enroll = true` under `[edge]`. Every account of this DeerFlow can then use Bots with your model key. Without it, add each account as in step 3. A Bot Host from before this setting does not start with it and says `invalid names or types in [edge]`; upgrade it first.
+
+Then install the page in the DeerFlow checkout, and answer `y`:
 
 ```sh
-make extension-install SOURCE="git+https://github.com/deer-flow/deerflow-extension-bots"
+make extension-install SOURCE="deerflow-extension-bots==0.1.1"
 ```
 
 In the entry `bots` at the end of `config.yaml`, replace `config: {}` with `config: {desk_url: 'http://127.0.0.1:8787'}`, and restart DeerFlow. No host other than `127.0.0.1` is accepted.
@@ -127,7 +129,8 @@ browser page --> Next.js proxy or nginx --> Gateway, /api/extensions/bots/<opera
 - `create` needs an `id`, a UUID. After an unknown end the page repeats the same request with the same `id`, also after the form was left and opened again, so it never makes a second Bot. A reload of the browser forgets it. See [the desk](https://github.com/YukoOshima/deerflow-bot-host/blob/main/README.md#native-deerflow-workspace).
 - `access` says whether the account may have Bots: `ready`, `needed` or `closed`. The page asks if there is no Bot or if one is on hold, and again every 15 seconds while a Bot stays on hold in spite of `ready`. `connect` is the button **Allow Bots**. The desk creates the token with the session of the user and hands it to the Host. This route passes on the state only, so the token never reaches the browser. An older desk answers 404, and the page then works as before.
 - The desk decides about access, as before. It asks the Gateway about the session on every request and every 30 seconds of an open stream.
-- `static/` has 15 plain modules without a build step or a framework; `page.mjs` is the entry. All state is inside `mount`, because the browser imports the module once per document and keeps it after a sign-out.
+- The route has four parts: `operations.py` is the table with everything that differs between two operations, `router.py` checks a request, `desk.py` sends it, and `answers.py` turns a refusal of the desk into one of this route.
+- `static/` has plain modules without a build step or a framework; `page.mjs` is the entry. `chat/`, `settings/`, `items/` and `files/` are the parts of the page, with `list.mjs` and `create.mjs`. They use `desk/` (requests, and the check of every answer), `ui/` and `markdown/`, which know nothing about them. `shell/` has the session, the notices and the access. A part keeps what it must remember with `session.own`, and no other part reads it. A test checks these directions. All state is inside `mount`, because the browser imports the module once per document and keeps it after a sign-out.
 
 | Answer of the route | Meaning | What the page does |
 | --- | --- | --- |
@@ -167,7 +170,7 @@ Limits of the page itself:
 - **A click on Allow Bots can leave a spare token.** If DeerFlow creates the token but its answer is lost, or if the revocation of an unused token fails, that token can stay valid for up to 90 days. The page cannot show or revoke it. [Accounts and tokens](https://github.com/YukoOshima/deerflow-bot-host/blob/main/OWNER.md) says how to find it.
 - **Language change.** The host mounts the surface again when the language changes (`frontend/src/components/workspace/plugin-surfaces.tsx`, the effect of `Surface`). The open Bot and every draft are lost.
 - **Drafts.** Unsent messages, the form for a new Bot, unsaved settings and an Item change without a sure result stay while the page is open. Unsaved settings keep the version that they were opened with, so they cannot replace newer ones. A reload, or a change of the account, forgets all of them.
-- **Markdown.** `static/markdown.mjs` covers what models usually write: headings, lists, quotes, tables, code, emphasis and links. It is not all of CommonMark, and it has no formulas and no colors in code. HTML stays text. A picture from another server is shown as a link, so that reading a reply tells no server about it.
+- **Markdown.** `static/markdown/` covers what models usually write: headings, lists, quotes, tables, code, emphasis and links. It is not all of CommonMark, and it has no formulas and no colors in code. HTML stays text. A picture from another server is shown as a link, so that reading a reply tells no server about it.
 - **Files.** The page lists and opens what the Bot wrote below `outputs` and `workspace` in the owner's own conversation: the 200 newest files among at most 5,000 entries and 8 levels of folders, and no names that start with a dot. A file of more than 5 MB is listed but cannot be opened or downloaded. Text, Markdown, PNG, JPEG, GIF and WebP have a preview. Any other file can only be downloaded, and nothing opens as a page of DeerFlow. `host.py` reads the files from its disk without waking the Bot. It does not follow links. With the Kubernetes backend, the files are not on that disk, and the page says so.
 - **Long chats.** The page shows the latest 50 turns. An older one disappears as soon as a new one arrives.
 - **Name in the frame.** The title of DeerFlow stays above every page.

@@ -40,15 +40,15 @@ PLUGIN_VIEW = 'page of the plugin'
 # refuses to work for a page that was left, so the first copy also asks with its own fetch.
 BROKEN = {
     'keeps asking after it was left': ('desk-call-from-classic-view', (
-        ('api.mjs', "    signal.throwIfAborted();\n    let response;", '    let response;'),
-        ('api.mjs', "await context.requestBackend(ROUTE + operation, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal});",
+        ('desk/client.mjs', "    signal.throwIfAborted();\n    let response;", '    let response;'),
+        ('desk/client.mjs', "await context.requestBackend(ROUTE + operation, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal});",
          """await fetch(ROUTE + operation, {method: 'POST', body: JSON.stringify(body), headers: {'Content-Type': 'application/json',
         'X-CSRF-Token': decodeURIComponent(document.cookie.match(/csrf_token=([^;]+)/)[1])}});"""),
         ('page.mjs', '      if (context.signal.aborted) return null;\n', ''),
         ('page.mjs', 'if (mine === asked && !disposed && !context.signal.aborted) listTimer', 'if (mine === asked) listTimer'),
         ('page.mjs', '      clearTimeout(listTimer);\n      forget();', '      forget();'))),
     'a chat asks with the Bot opened first': ('bot-call-from-other-view', (
-        ('chat.mjs', 'const identity = {bot: bot.bot, route: bot.route};', 'const identity = openChat.first ??= {bot: bot.bot, route: bot.route};'),)),
+        ('chat/chat.mjs', 'timelineOf(app, bot, {', 'timelineOf(app, openChat.first ??= bot, {'),)),
 }
 
 

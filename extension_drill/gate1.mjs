@@ -570,6 +570,7 @@ try {
   enter('away');
   phases.return_without_bots = await away('chats');
   await rapidWithoutBots();
+  if (enabled) await page.locator(`a[href="${HOME}"]`).first().waitFor({timeout: 5000}); // the page has just been loaded again
   const entries = await page.locator(`a[href="${HOME}"]`).count();
   if (enabled) {
     if (!entries) throw new Error('the workspace has no entry for the page');

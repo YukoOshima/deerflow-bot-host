@@ -8,7 +8,7 @@
         3
       ],
       "3": [
-        0,
+        2,
         15
       ],
       "rapid": [
@@ -22,7 +22,7 @@
         3
       ],
       "3": [
-        0,
+        2,
         15
       ],
       "rapid": [
@@ -65,9 +65,9 @@
       "uncommitted": {}
     },
     "host": {
-      "commit": "81ed8faeca5c1aba87c37a9fa0aae30bd5b671b7",
-      "files": 65,
-      "sha256": "19633d148f6fc3435dde5d364d25a0158f8bb6cf13dcec4b1f287468c0544cc6",
+      "commit": "3b96bdc3f78cb84d8a4ba28095ffca01f89279fd",
+      "files": 98,
+      "sha256": "2057219af8a213bf93927f3366c511564bc7bb72962b431d9606cf3bc886387e",
       "uncommitted": {}
     },
     "unit_runtime": {
@@ -76,7 +76,7 @@
       "sha256": "d237389ad0a03e58e0c00c0a0744c34ffb22f1d865e38b0af5988b50aebe496d"
     }
   },
-  "build_id": "mgyY5-C8iK3IH1Kh5oUaQ",
+  "build_id": "nWy_HfNcc0qwYs_v_WRi_",
   "changed_since_build": {
     "deerflow": [],
     "host": []
@@ -84,36 +84,56 @@
   "deerflow_checkout_is_unmodified": true,
   "package": {
     "deerflow_extension_bots/__init__.py": "d72c35a31e6be75d16d6faff2a142d24e00d188ed6d5d36f5d6a9299133db3cd",
+    "deerflow_extension_bots/answers.py": "36905c97d40281c9549e4a51ea635b1027460be17393931a07f32ab8d018ca1e",
     "deerflow_extension_bots/deerflow-extension.json": "071bf80b4cfa97c372a96df95e72308881825ea0e463958aba6cb94385c669bb",
-    "deerflow_extension_bots/router.py": "d0794130a0d0bcab3ce6b75117d9132d4a159537e962eaf3bbb60de46d5101f2",
-    "deerflow_extension_bots/static/api.mjs": "14120e95fb08e371520ac404c1c3fa752b192fcc4c4fa0664b4a9700bf58762d",
-    "deerflow_extension_bots/static/avatar.mjs": "1c3e7f87fda0778a64566bcc236c06062c64d213b0c38ecf8ebba71aa275d88e",
-    "deerflow_extension_bots/static/catalog.mjs": "fe60c9fd509b27c2d321c79cc2671e39e02e04f8061e04eaa84a518605609f1f",
-    "deerflow_extension_bots/static/chat.mjs": "1b3333e941b9dc661e8eb99e88527c6ce4142fa61621a818ff5f1bcecf6256be",
-    "deerflow_extension_bots/static/create.mjs": "b82347b6a05c8f5a266ee5311938d72b8b57252f5814f0d5a24c7d2e3c190d9f",
-    "deerflow_extension_bots/static/dom.mjs": "a18bfc3c5b67cdabe5c361efb840e960a3a2bed0a68d7085daef9fe313a82795",
-    "deerflow_extension_bots/static/face.mjs": "1a0e1a46936e94ad9ac7f3a8689e2b22d488d3e5e1409c4b4c28243deb24d70f",
-    "deerflow_extension_bots/static/files.mjs": "377be382e726ffcff489f9db68ce42aa4c573aa7ac1cd922af12e649eb99905b",
-    "deerflow_extension_bots/static/items.mjs": "7fc262300c9884cb4b5ac9b2d6c6637ffd6b68846eb9e5565962fa3961f0426f",
-    "deerflow_extension_bots/static/list.mjs": "364d429ac86e9554c89874c68f7e8217012d8af42530f446e5a42a3cef5490b1",
-    "deerflow_extension_bots/static/markdown.mjs": "ebeb46a28b2be1100e8a236650920b8576108de3dcb6b803d7b0f6867daace65",
-    "deerflow_extension_bots/static/page.mjs": "154166dfd09fc3102b047b5a310d1628b59c6ac57a3909cc0dba9fcce7b2e88f",
-    "deerflow_extension_bots/static/settings.mjs": "8aba1ed56b9ebc0a05ca7b92e8c24a6c848e4e6ba1794dc8984f2cabd16ba20f",
-    "deerflow_extension_bots/static/style.mjs": "5e32330b31f2802016440210c45b58c9e5261e4063c49047fe759e1e23f7ce87",
-    "deerflow_extension_bots/static/text.mjs": "fa3559972e2d05f3a8d49c83c6f03c5dc4a7550f060b33078e8cfd2281f86e8b",
-    "deerflow_extension_bots/ui_manifest.json": "54a43daadcf1e5853dd1b0508984369323b008620b94401392b9685530261e75"
+    "deerflow_extension_bots/desk.py": "9cc30c87f4cad5b512742ca30f5be56671e2cb96d3e894cc7fc832f991125e60",
+    "deerflow_extension_bots/operations.py": "603a22c6e8a5bfa6b03f00881a4326847e482101d889e19b4d154fdf73809a68",
+    "deerflow_extension_bots/router.py": "5bc8afcf8b5c380032bd09f31d64c299d81c8a13cd8002e865cf7bcf3029482a",
+    "deerflow_extension_bots/static/chat/chat.mjs": "a1e77fc51efcb7265abf1804c2ac96b9a7d710fed5bb1c40ec8f703249ebc503",
+    "deerflow_extension_bots/static/chat/composer.mjs": "dfb82119569c0ac41fbbe74bf3e9b608c6bd0a1703e44077aa3ecabc1ad66ca1",
+    "deerflow_extension_bots/static/chat/retry.mjs": "7acc9210c2341aa72b87f4aa2a2a1d354c9e45bc6b08144a366a3985064f4a78",
+    "deerflow_extension_bots/static/chat/timeline.mjs": "4d55caa0855d306c0c845f1b3a3028ec0d5609358723e027bd94afee00c9b0e5",
+    "deerflow_extension_bots/static/create.mjs": "592d6958b3a5c8a860d86d937eaa628a3ce3e183281c6ec0cd068b1616f0d412",
+    "deerflow_extension_bots/static/desk/bots.mjs": "b4df9deda6a6f8d68d9aca0df650897e42afdfaa85ffdaa30dbfa66bb9749fc1",
+    "deerflow_extension_bots/static/desk/client.mjs": "bf297ba11bb11bd663f001c8089e55762ed406e6effb01ef841d8b2b14cc4510",
+    "deerflow_extension_bots/static/desk/operations.mjs": "97fc48343a655faa3673cc81ffaa73c1a3661af105f2fbcce8538fccf56312c8",
+    "deerflow_extension_bots/static/files/panel.mjs": "be88f84f6d4719c7ff77e386059b437e44cddc322fc837e2904f980a1d4856dc",
+    "deerflow_extension_bots/static/files/viewer.mjs": "efbba5e70d45932bb82c60e8344e1357a8dbee25c225a65b7d955cc8639b07b1",
+    "deerflow_extension_bots/static/items/changes.mjs": "6276523020886a501f33cbd1bd9d95ca4a6b85c2084dfd9886eda4d8905b0941",
+    "deerflow_extension_bots/static/items/item.mjs": "845fd5c81bceb550e1ba4a704145b8228df1153298ab53bc31a32abb35fabdf2",
+    "deerflow_extension_bots/static/items/panel.mjs": "ae9cd4340684ab58a03d9039982e8994d16f02098082a0147741b3dd3a508456",
+    "deerflow_extension_bots/static/items/work.mjs": "2b9da8e380dff85a95264330b7edf665179dcc19942a8b36f82e9c1cfcc53da7",
+    "deerflow_extension_bots/static/list.mjs": "638568382a25aa5e35bc6fbeea0237c696db6e1f836fe0c726800f29ee64fe47",
+    "deerflow_extension_bots/static/markdown/parse.mjs": "f71e9e6bc08ed1430b660f915810147ac89a0304266ac77fb2527bfc65557de3",
+    "deerflow_extension_bots/static/markdown/view.mjs": "91fe7d88c816445bbc7858253b0f338bae706d8273173c178d7b52a5a48d1c14",
+    "deerflow_extension_bots/static/page.mjs": "ba843442183071039250093f614bacbecc41a1fef9a862b74e6ee65ca0153326",
+    "deerflow_extension_bots/static/settings/catalog.mjs": "b061c7dbee6c396e2ca63ec220173f974d2c13f3388282949bf3c8d3bb5d684a",
+    "deerflow_extension_bots/static/settings/profile.mjs": "1c459fe5e8f981b0ef2d9a95cfa2a92ec308c53e7e7cbc2673416569f973e488",
+    "deerflow_extension_bots/static/settings/removal.mjs": "63117ce63abda847f8ca3b449b91cec36114ae7c99505353e63aefc9dc650211",
+    "deerflow_extension_bots/static/settings/settings.mjs": "e49f449a0ee1a01048f54ce36cf3f507724e76c27a4833416de992f728c32093",
+    "deerflow_extension_bots/static/settings/shared.mjs": "0e71af9e2deefba53015439c666fc5658d6a4cc977203d2d3cc1f2456942c2e4",
+    "deerflow_extension_bots/static/shell/access.mjs": "ab6cfae8c61d30607235cb8e389573524bbce103c1b455732cf810ca3c8657c5",
+    "deerflow_extension_bots/static/shell/notices.mjs": "674bd9651b2c3e3cdbafb001c4fdfcfc16640f6f40c734237e73f58f0c76c323",
+    "deerflow_extension_bots/static/shell/session.mjs": "5cde87ca623d79e12cd5dd22dcc2583e16aca1d6fda951e8dbebaa65f544a0c6",
+    "deerflow_extension_bots/static/style.mjs": "f5a35533947c978d7a7c166a18d758f3b03a2afb4363cf07804bf54fe69d3a5c",
+    "deerflow_extension_bots/static/text.mjs": "17fe0abbd01bb1f6c06648d3c385cce4a77fba8797cc99c4b2156c5fc777f60a",
+    "deerflow_extension_bots/static/ui/avatar.mjs": "1c3e7f87fda0778a64566bcc236c06062c64d213b0c38ecf8ebba71aa275d88e",
+    "deerflow_extension_bots/static/ui/dom.mjs": "a18bfc3c5b67cdabe5c361efb840e960a3a2bed0a68d7085daef9fe313a82795",
+    "deerflow_extension_bots/static/ui/face.mjs": "1a0e1a46936e94ad9ac7f3a8689e2b22d488d3e5e1409c4b4c28243deb24d70f",
+    "deerflow_extension_bots/static/ui/parts.mjs": "1acef69a0c911120558d7517a3e5d6c4042ab2ce6f444ca646e415ac3c42bc09",
+    "deerflow_extension_bots/ui_manifest.json": "472a7677cc3f7f2abe69920b4e894d1f74ed685c2ff33197afc64b5dccc51880"
   },
   "drill": {
-    "extension_drill/gate1.py": "efa6c84134b91cdf900a6bb162393761264b16734b433bc964840f05ec8741f7",
-    "extension_drill/gate1.mjs": "0f9a3a3eaabbd5dbfe90ccda4d5bd4dbab73854df7421113a3deee3baf2cf167",
-    "extension_drill/gate1_audit.mjs": "1f7973071ec5efe5d650b1e850c4880904dee1d135f649bc5437db4d61363fbe",
+    "extension_drill/gate1.py": "3759ef58124b1ece022f5fc97f2a6b2d924d61b806258715fbc63dc42597f605",
+    "extension_drill/gate1.mjs": "ebfad7286189239c4f92f35e70fac8e840082859e2358e594b4866129a11608a",
+    "extension_drill/gate1_audit.mjs": "0f8a7715a7cfc2bedf8c533c5f5e6a2bf64d380895281f18d258339a0249b91b",
     "extension_drill/gate1_observe.mjs": "4ffea4e7496f4125f54404359e14afb67df8e267a537c3990755da80e0847ce8",
-    "extension_drill/drill.py": "a3b05c5eec6bb41d8f98c6c1beba9d2996bddca1a50190b8106509284ef9cb6c",
+    "extension_drill/drill.py": "be09e60d06028911184815eba8d49a56f355fd34829f1de57d0d58b4b843f09d",
     "extension_drill/browser.mjs": "8c8e7f6cb71de596d1c71a8b415581c3ce2ec911bdcb32dd717d5a32430bd15a",
-    "native_browser.py": "8c707382fb357a2f52b8833a38cffbe63adf8f80f23f82d58b69e7db980f3a24",
-    "native_browser_audit.mjs": "cb4dc15b16376ef48077535aa2c063738d6db9b556c88f9e50badd034f38c137",
-    "native_browser_observe.mjs": "62dc79e9066de8e88e0dabcd655c901625291e8d3224e0c1cb8b85944c7fc19a",
-    "owner_browser.py": "7cc27fecbb1ad1466962b029986805ae1b2cf21f43173312d9035495b855bd31"
+    "drills/native_browser.py": "afcea99b64f45ab9f05dfd644eb314fa6bd58ee21123027a5e675ac6304b51eb",
+    "drills/native_browser_audit.mjs": "cb4dc15b16376ef48077535aa2c063738d6db9b556c88f9e50badd034f38c137",
+    "drills/native_browser_observe.mjs": "62dc79e9066de8e88e0dabcd655c901625291e8d3224e0c1cb8b85944c7fc19a",
+    "drills/owner_browser.py": "89b58b75774cd752e2a1c549469cd83277a45526ed32b2ad451530e3cfe29749"
   },
   "platform": "Darwin arm64",
   "runs": [
@@ -144,29 +164,29 @@
             109
           ],
           "enabled": [
-            126,
-            126,
-            126
+            143,
+            143,
+            143
           ]
         },
         "only_without_plugin": [],
         "only_with_plugin": {
-          "GET /api/plugins/bots/assets/<hash>/static/api.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/chat/chat.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/avatar.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/chat/composer.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/catalog.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/chat/retry.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/chat.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/chat/timeline.mjs": [
             1,
             1,
             1
@@ -176,22 +196,47 @@
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/dom.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/desk/bots.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/face.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/desk/client.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/files.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/desk/operations.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/items.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/files/panel.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/files/viewer.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/items/changes.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/items/item.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/items/panel.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/items/work.mjs": [
             1,
             1,
             1
@@ -201,7 +246,12 @@
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/markdown.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/markdown/parse.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/markdown/view.mjs": [
             1,
             1,
             1
@@ -211,7 +261,42 @@
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/settings.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/settings/catalog.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/settings/profile.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/settings/removal.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/settings/settings.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/settings/shared.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/shell/access.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/shell/notices.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/shell/session.mjs": [
             1,
             1,
             1
@@ -222,6 +307,26 @@
             1
           ],
           "GET /api/plugins/bots/assets/<hash>/static/text.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/ui/avatar.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/ui/dom.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/ui/face.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/ui/parts.mjs": [
             1,
             1,
             1
@@ -241,7 +346,7 @@
                 "transferSize": 302,
                 "encodedBodySize": 2,
                 "decodedBodySize": 2,
-                "milliseconds": 14
+                "milliseconds": 15
               }
             ],
             "later": [
@@ -250,7 +355,7 @@
                 "transferSize": 302,
                 "encodedBodySize": 2,
                 "decodedBodySize": 2,
-                "milliseconds": 10
+                "milliseconds": 16
               }
             ]
           },
@@ -261,112 +366,231 @@
                 "transferSize": 1154,
                 "encodedBodySize": 854,
                 "decodedBodySize": 854,
-                "milliseconds": 13
+                "milliseconds": 32
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
-                "transferSize": 2795,
-                "encodedBodySize": 2495,
-                "decodedBodySize": 6238,
-                "milliseconds": 7
+                "transferSize": 2672,
+                "encodedBodySize": 2372,
+                "decodedBodySize": 6380,
+                "milliseconds": 13
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/api.mjs",
-                "transferSize": 2603,
-                "encodedBodySize": 2303,
-                "decodedBodySize": 6407,
-                "milliseconds": 8
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/chat.mjs",
+                "transferSize": 1683,
+                "encodedBodySize": 1383,
+                "decodedBodySize": 3594,
+                "milliseconds": 13
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/create.mjs",
-                "transferSize": 2347,
-                "encodedBodySize": 2047,
-                "decodedBodySize": 5661,
-                "milliseconds": 14
+                "transferSize": 2356,
+                "encodedBodySize": 2056,
+                "decodedBodySize": 5655,
+                "milliseconds": 19
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/chat.mjs",
-                "transferSize": 4467,
-                "encodedBodySize": 4167,
-                "decodedBodySize": 12527,
-                "milliseconds": 15
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/client.mjs",
+                "transferSize": 1589,
+                "encodedBodySize": 1289,
+                "decodedBodySize": 3035,
+                "milliseconds": 22
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/operations.mjs",
+                "transferSize": 2198,
+                "encodedBodySize": 1898,
+                "decodedBodySize": 5807,
+                "milliseconds": 52
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/changes.mjs",
+                "transferSize": 1146,
+                "encodedBodySize": 846,
+                "decodedBodySize": 846,
+                "milliseconds": 66
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
-                "transferSize": 1574,
-                "encodedBodySize": 1274,
-                "decodedBodySize": 3223,
-                "milliseconds": 18
+                "transferSize": 1374,
+                "encodedBodySize": 1074,
+                "decodedBodySize": 2593,
+                "milliseconds": 67
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/settings.mjs",
-                "transferSize": 4160,
-                "encodedBodySize": 3860,
-                "decodedBodySize": 12525,
-                "milliseconds": 20
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/removal.mjs",
+                "transferSize": 1314,
+                "encodedBodySize": 1014,
+                "decodedBodySize": 2431,
+                "milliseconds": 71
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/settings.mjs",
+                "transferSize": 1178,
+                "encodedBodySize": 878,
+                "decodedBodySize": 1978,
+                "milliseconds": 78
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/access.mjs",
+                "transferSize": 1277,
+                "encodedBodySize": 977,
+                "decodedBodySize": 2211,
+                "milliseconds": 85
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/notices.mjs",
+                "transferSize": 968,
+                "encodedBodySize": 668,
+                "decodedBodySize": 668,
+                "milliseconds": 86
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/session.mjs",
+                "transferSize": 1222,
+                "encodedBodySize": 922,
+                "decodedBodySize": 922,
+                "milliseconds": 89
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
-                "transferSize": 4448,
-                "encodedBodySize": 4148,
-                "decodedBodySize": 16629,
-                "milliseconds": 21
+                "transferSize": 4478,
+                "encodedBodySize": 4178,
+                "decodedBodySize": 16763,
+                "milliseconds": 92
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
-                "transferSize": 8327,
-                "encodedBodySize": 8027,
-                "decodedBodySize": 20634,
-                "milliseconds": 23
+                "transferSize": 8585,
+                "encodedBodySize": 8285,
+                "decodedBodySize": 21330,
+                "milliseconds": 96
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/dom.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/dom.mjs",
                 "transferSize": 1793,
                 "encodedBodySize": 1493,
                 "decodedBodySize": 3314,
-                "milliseconds": 27
+                "milliseconds": 103
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/face.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/face.mjs",
                 "transferSize": 4434,
                 "encodedBodySize": 4134,
                 "decodedBodySize": 9384,
-                "milliseconds": 30
+                "milliseconds": 108
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/avatar.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/bots.mjs",
+                "transferSize": 615,
+                "encodedBodySize": 315,
+                "decodedBodySize": 315,
+                "milliseconds": 89
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/panel.mjs",
+                "transferSize": 2265,
+                "encodedBodySize": 1965,
+                "decodedBodySize": 5337,
+                "milliseconds": 97
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/files/panel.mjs",
+                "transferSize": 1407,
+                "encodedBodySize": 1107,
+                "decodedBodySize": 2481,
+                "milliseconds": 102
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/avatar.mjs",
                 "transferSize": 2275,
                 "encodedBodySize": 1975,
                 "decodedBodySize": 4673,
-                "milliseconds": 14
+                "milliseconds": 105
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/files.mjs",
-                "transferSize": 2671,
-                "encodedBodySize": 2371,
-                "decodedBodySize": 6593,
-                "milliseconds": 10
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/parts.mjs",
+                "transferSize": 903,
+                "encodedBodySize": 603,
+                "decodedBodySize": 1261,
+                "milliseconds": 110
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/items.mjs",
-                "transferSize": 5058,
-                "encodedBodySize": 4758,
-                "decodedBodySize": 14673,
-                "milliseconds": 15
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/composer.mjs",
+                "transferSize": 1515,
+                "encodedBodySize": 1215,
+                "decodedBodySize": 2926,
+                "milliseconds": 113
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/markdown.mjs",
-                "transferSize": 6032,
-                "encodedBodySize": 5732,
-                "decodedBodySize": 17260,
-                "milliseconds": 16
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/retry.mjs",
+                "transferSize": 1152,
+                "encodedBodySize": 852,
+                "decodedBodySize": 2034,
+                "milliseconds": 117
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/catalog.mjs",
-                "transferSize": 2478,
-                "encodedBodySize": 2178,
-                "decodedBodySize": 6285,
-                "milliseconds": 13
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/timeline.mjs",
+                "transferSize": 2445,
+                "encodedBodySize": 2145,
+                "decodedBodySize": 5624,
+                "milliseconds": 120
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/shared.mjs",
+                "transferSize": 828,
+                "encodedBodySize": 528,
+                "decodedBodySize": 528,
+                "milliseconds": 65
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/profile.mjs",
+                "transferSize": 2975,
+                "encodedBodySize": 2675,
+                "decodedBodySize": 8088,
+                "milliseconds": 93
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/item.mjs",
+                "transferSize": 1657,
+                "encodedBodySize": 1357,
+                "decodedBodySize": 3776,
+                "milliseconds": 68
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/work.mjs",
+                "transferSize": 2608,
+                "encodedBodySize": 2308,
+                "decodedBodySize": 6337,
+                "milliseconds": 69
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/files/viewer.mjs",
+                "transferSize": 1919,
+                "encodedBodySize": 1619,
+                "decodedBodySize": 4088,
+                "milliseconds": 66
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/markdown/view.mjs",
+                "transferSize": 1752,
+                "encodedBodySize": 1452,
+                "decodedBodySize": 3705,
+                "milliseconds": 47
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/catalog.mjs",
+                "transferSize": 2482,
+                "encodedBodySize": 2182,
+                "decodedBodySize": 6289,
+                "milliseconds": 52
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/markdown/parse.mjs",
+                "transferSize": 4887,
+                "encodedBodySize": 4587,
+                "decodedBodySize": 13752,
+                "milliseconds": 63
               }
             ],
             "later": [
@@ -375,111 +599,230 @@
                 "transferSize": 1154,
                 "encodedBodySize": 854,
                 "decodedBodySize": 854,
-                "milliseconds": 9
+                "milliseconds": 18
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 2495,
-                "decodedBodySize": 6238,
+                "encodedBodySize": 2372,
+                "decodedBodySize": 6380,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/api.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/chat.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 2303,
-                "decodedBodySize": 6407,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/chat.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 4167,
-                "decodedBodySize": 12527,
+                "encodedBodySize": 1383,
+                "decodedBodySize": 3594,
                 "milliseconds": 0
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/create.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 2047,
-                "decodedBodySize": 5661,
+                "encodedBodySize": 2056,
+                "decodedBodySize": 5655,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/dom.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/client.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1289,
+                "decodedBodySize": 3035,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/operations.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1898,
+                "decodedBodySize": 5807,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/changes.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 846,
+                "decodedBodySize": 846,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1074,
+                "decodedBodySize": 2593,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/removal.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1014,
+                "decodedBodySize": 2431,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/settings.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 878,
+                "decodedBodySize": 1978,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/access.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 977,
+                "decodedBodySize": 2211,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/notices.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 668,
+                "decodedBodySize": 668,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/session.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 922,
+                "decodedBodySize": 922,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 4178,
+                "decodedBodySize": 16763,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 8285,
+                "decodedBodySize": 21330,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/dom.mjs",
                 "transferSize": 0,
                 "encodedBodySize": 1493,
                 "decodedBodySize": 3314,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/face.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/face.mjs",
                 "transferSize": 0,
                 "encodedBodySize": 4134,
                 "decodedBodySize": 9384,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/bots.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 1274,
-                "decodedBodySize": 3223,
+                "encodedBodySize": 315,
+                "decodedBodySize": 315,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/settings.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/files/panel.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 3860,
-                "decodedBodySize": 12525,
+                "encodedBodySize": 1107,
+                "decodedBodySize": 2481,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/items/panel.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 4148,
-                "decodedBodySize": 16629,
+                "encodedBodySize": 1965,
+                "decodedBodySize": 5337,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 8027,
-                "decodedBodySize": 20634,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/avatar.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/avatar.mjs",
                 "transferSize": 0,
                 "encodedBodySize": 1975,
                 "decodedBodySize": 4673,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/files.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/parts.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 2371,
-                "decodedBodySize": 6593,
+                "encodedBodySize": 603,
+                "decodedBodySize": 1261,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/items.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/composer.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 4758,
-                "decodedBodySize": 14673,
+                "encodedBodySize": 1215,
+                "decodedBodySize": 2926,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/markdown.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/retry.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 5732,
-                "decodedBodySize": 17260,
+                "encodedBodySize": 852,
+                "decodedBodySize": 2034,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/catalog.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/timeline.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 2178,
-                "decodedBodySize": 6285,
+                "encodedBodySize": 2145,
+                "decodedBodySize": 5624,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/shared.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 528,
+                "decodedBodySize": 528,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/profile.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 2675,
+                "decodedBodySize": 8088,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/files/viewer.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1619,
+                "decodedBodySize": 4088,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/item.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1357,
+                "decodedBodySize": 3776,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/work.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 2308,
+                "decodedBodySize": 6337,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/markdown/view.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1452,
+                "decodedBodySize": 3705,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/catalog.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 2182,
+                "decodedBodySize": 6289,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/markdown/parse.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 4587,
+                "decodedBodySize": 13752,
                 "milliseconds": 0
               }
             ]
@@ -487,9 +830,9 @@
         }
       },
       "classic_return_times": {
-        "without the plugin": 117.0,
-        "with the plugin": 117.0,
-        "with the plugin, after a Bot": 208.0
+        "without the plugin": 210.5,
+        "with the plugin": 217.0,
+        "with the plugin, after a Bot": 534.5
       },
       "slower_with_the_plugin": [],
       "errors_only_with_the_plugin": [],
@@ -514,7 +857,7 @@
             1
           ],
           "3": [
-            0,
+            1,
             5
           ],
           "rapid": [
@@ -539,14 +882,17 @@
       },
       "exempt_classic_reads_from_a_bot_view": {
         "disabled": 0,
-        "enabled": 0
+        "enabled": 2
       },
       "frame_reads_from_a_bot_view": {
         "disabled": {
           "bots: GET /api/thread-activity": 1,
-          "bots: POST /api/threads/search": 2
+          "bots: POST /api/threads/search": 1
         },
-        "enabled": {}
+        "enabled": {
+          "Birch: GET /api/thread-activity": 1,
+          "bots: POST /api/threads/search": 2
+        }
       },
       "late_classic_calls": {
         "disabled": {
@@ -554,8 +900,8 @@
           "on_pages_of_deerflow": 2
         },
         "enabled": {
-          "on_the_page_of_the_plugin": 0,
-          "on_pages_of_deerflow": 0
+          "on_the_page_of_the_plugin": 2,
+          "on_pages_of_deerflow": 2
         }
       },
       "disabled": {
@@ -651,47 +997,47 @@
             {
               "crossings": 1,
               "reply_shown": true,
+              "milliseconds": 213,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 204,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
               "milliseconds": 104,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 97,
+              "milliseconds": 210,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 121,
+              "milliseconds": 211,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 118,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 116,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 207,
+              "milliseconds": 216,
               "needed_a_reload": false
             },
             {
               "crossings": "rapid",
               "reply_shown": true,
-              "milliseconds": 10002,
+              "milliseconds": 10001,
               "needed_a_reload": true
             }
           ],
-          "plain_milliseconds": 807,
+          "plain_milliseconds": 921,
           "without_plugin": {
             "entries": 0,
             "route": 404,
@@ -704,32 +1050,40 @@
         "page_errors": [],
         "violations": [],
         "counts": {
-          "requests": 2303,
-          "api_requests": 1236,
+          "requests": 2279,
+          "api_requests": 1212,
           "bot_calls": 0,
           "bot_host_paths": {},
           "bot_calls_by_view": {},
           "other_api_calls_by_view": {
-            "/workspace/chats": 33,
-            "/workspace/scheduled-tasks": 25,
-            "bots": 8,
-            "classic": 1170
+            "/workspace/chats": 34,
+            "/workspace/scheduled-tasks": 23,
+            "bots": 7,
+            "classic": 1149
           },
           "api_requests_without_fetch": {},
           "calls_while_the_address_was_ahead_of_the_screen": {},
           "exempt_classic_reads": {},
           "frame_reads": {
             "bots: GET /api/thread-activity": 1,
-            "bots: POST /api/threads/search": 2
+            "bots: POST /api/threads/search": 1
           },
           "late_classic_calls": {
             "/workspace/chats: POST /api/langgraph/threads/<id>/history": 2
           },
           "observed_but_not_in_network": [],
-          "lost_with_replaced_document": [],
+          "lost_with_replaced_document": [
+            {
+              "step": "away",
+              "view": "classic",
+              "method": "GET",
+              "path": "/api/threads/<id>/runs/<id>/workspace-changes",
+              "outcome": "none"
+            }
+          ],
           "in_network_but_not_observed": [],
-          "largest_pairing_gap": 24,
-          "aborted_before_send": 26,
+          "largest_pairing_gap": 33,
+          "aborted_before_send": 21,
           "switch_order": {
             "plain": [
               "chats",
@@ -760,28 +1114,28 @@
           "rapid_switches": 0,
           "rapid_switch_median": null,
           "rapid_switch_slowest": 0,
-          "cache_writes": 636,
-          "queries_without_data": 725,
+          "cache_writes": 652,
+          "queries_without_data": 723,
           "mutation_states": 0,
           "cache_keys": 60,
-          "storage_writes": 221,
+          "storage_writes": 206,
           "storage_values_found": {
             "cookie": 75,
             "local": 31,
-            "session": 67
+            "session": 58
           },
           "screens": {
             "/setup": 7,
             "/workspace": 6,
             "/workspace/chats": 97,
-            "/workspace/scheduled-tasks": 39,
+            "/workspace/scheduled-tasks": 42,
             "bots": 8,
-            "classic": 534
+            "classic": 542
           },
           "places": {
-            "main": 420,
-            "outside": 133,
-            "title": 138
+            "main": 424,
+            "outside": 141,
+            "title": 137
           },
           "documents": 14
         },
@@ -1221,37 +1575,37 @@
             {
               "crossings": 1,
               "reply_shown": true,
-              "milliseconds": 112,
+              "milliseconds": 208,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 114,
+              "milliseconds": 10002,
+              "needed_a_reload": true
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 217,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 112,
+              "milliseconds": 205,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 120,
+              "milliseconds": 217,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 210,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 120,
+              "milliseconds": 219,
               "needed_a_reload": false
             },
             {
@@ -1261,48 +1615,48 @@
               "needed_a_reload": true
             }
           ],
-          "plain_milliseconds": 791,
+          "plain_milliseconds": 911,
           "return_via_bot": [
             {
               "crossings": 1,
               "reply_shown": true,
-              "milliseconds": 208,
+              "milliseconds": 830,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 208,
+              "milliseconds": 827,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 210,
+              "milliseconds": 242,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 213,
+              "milliseconds": 836,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 130,
+              "milliseconds": 238,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 134,
+              "milliseconds": 234,
               "needed_a_reload": false
             },
             {
               "crossings": "rapid",
               "reply_shown": true,
-              "milliseconds": 10002,
+              "milliseconds": 10001,
               "needed_a_reload": true
             }
           ],
@@ -1314,14 +1668,14 @@
             "in_the_chat_of_a_bot": 1,
             "in_classic": 0
           },
-          "rapid_milliseconds": 1316,
+          "rapid_milliseconds": 2246,
           "held_after_switching": {
             "classic": true,
             "bots": true
           },
           "joined_while_switching": {
-            "Alder": 7,
-            "Birch": 7,
+            "Alder": 2,
+            "Birch": 5,
             "classic": 0
           },
           "first_shown": {
@@ -1347,51 +1701,78 @@
         "page_errors": [],
         "violations": [],
         "counts": {
-          "requests": 4450,
-          "api_requests": 2753,
-          "bot_calls": 111,
+          "requests": 4890,
+          "api_requests": 3128,
+          "bot_calls": 120,
           "bot_host_paths": {
-            "POST /bots": 37,
-            "POST /history": 53,
+            "POST /bots": 43,
+            "POST /history": 63,
             "POST /send": 4,
-            "POST /stream": 17
+            "POST /stream": 10
           },
           "bot_calls_by_view": {
-            "Alder": 44,
-            "Birch": 33,
+            "Alder": 39,
+            "Birch": 47,
             "bots": 34
           },
           "other_api_calls_by_view": {
-            "/workspace/chats": 30,
+            "/workspace/chats": 32,
             "/workspace/scheduled-tasks": 24,
-            "classic": 2273
+            "Birch": 1,
+            "bots": 4,
+            "classic": 2243
           },
           "api_requests_without_fetch": {
-            "script /api/plugins/bots/assets/<hash>/static/api.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/avatar.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/catalog.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/chat.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/create.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/dom.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/face.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/files.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/items.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/list.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/markdown.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/page.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/settings.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/style.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/text.mjs": 21
+            "script /api/plugins/bots/assets/<hash>/static/chat/chat.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/chat/composer.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/chat/retry.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/chat/timeline.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/create.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/desk/bots.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/desk/client.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/desk/operations.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/files/panel.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/files/viewer.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/items/changes.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/items/item.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/items/panel.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/items/work.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/list.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/markdown/parse.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/markdown/view.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/page.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/settings/catalog.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/settings/profile.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/settings/removal.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/settings/settings.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/settings/shared.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/shell/access.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/shell/notices.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/shell/session.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/style.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/text.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/ui/avatar.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/ui/dom.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/ui/face.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/ui/parts.mjs": 22
           },
           "calls_while_the_address_was_ahead_of_the_screen": {},
-          "exempt_classic_reads": {},
-          "frame_reads": {},
-          "late_classic_calls": {},
+          "exempt_classic_reads": {
+            "bots: POST /api/langgraph/threads/<id>/history": 2
+          },
+          "frame_reads": {
+            "Birch: GET /api/thread-activity": 1,
+            "bots: POST /api/threads/search": 2
+          },
+          "late_classic_calls": {
+            "/workspace/chats: POST /api/langgraph/threads/<id>/history": 2,
+            "page of the plugin: POST /api/langgraph/threads/<id>/history": 2
+          },
           "observed_but_not_in_network": [],
           "lost_with_replaced_document": [],
           "in_network_but_not_observed": [],
-          "largest_pairing_gap": 24,
-          "aborted_before_send": 45,
+          "largest_pairing_gap": 46,
+          "aborted_before_send": 58,
           "switch_order": {
             "plain": [
               "chats",
@@ -1440,34 +1821,34 @@
           },
           "switches": 134,
           "rapid_switches": 18,
-          "rapid_switch_median": 33,
-          "rapid_switch_slowest": 285,
-          "cache_writes": 1076,
-          "queries_without_data": 1236,
+          "rapid_switch_median": 41,
+          "rapid_switch_slowest": 368,
+          "cache_writes": 1141,
+          "queries_without_data": 1291,
           "mutation_states": 0,
           "cache_keys": 67,
-          "storage_writes": 384,
+          "storage_writes": 420,
           "storage_values_found": {
-            "cookie": 110,
-            "local": 45,
-            "session": 92
+            "cookie": 115,
+            "local": 47,
+            "session": 109
           },
           "screens": {
             "/setup": 7,
-            "/workspace": 8,
+            "/workspace": 7,
             "/workspace/chats": 97,
             "/workspace/scheduled-tasks": 42,
-            "Alder": 150,
-            "Birch": 67,
-            "bots": 226,
-            "classic": 983
+            "Alder": 146,
+            "Birch": 64,
+            "bots": 225,
+            "classic": 1027
           },
           "places": {
-            "main": 967,
-            "outside": 309,
-            "title": 304
+            "main": 999,
+            "outside": 320,
+            "title": 296
           },
-          "documents": 23
+          "documents": 24
         },
         "files_with_credentials": [],
         "server_problems": [],
@@ -1513,29 +1894,29 @@
             109
           ],
           "enabled": [
-            126,
-            126,
-            126
+            143,
+            143,
+            143
           ]
         },
         "only_without_plugin": [],
         "only_with_plugin": {
-          "GET /api/plugins/bots/assets/<hash>/static/api.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/chat/chat.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/avatar.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/chat/composer.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/catalog.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/chat/retry.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/chat.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/chat/timeline.mjs": [
             1,
             1,
             1
@@ -1545,22 +1926,47 @@
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/dom.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/desk/bots.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/face.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/desk/client.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/files.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/desk/operations.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/items.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/files/panel.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/files/viewer.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/items/changes.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/items/item.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/items/panel.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/items/work.mjs": [
             1,
             1,
             1
@@ -1570,7 +1976,12 @@
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/markdown.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/markdown/parse.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/markdown/view.mjs": [
             1,
             1,
             1
@@ -1580,7 +1991,42 @@
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/settings.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/settings/catalog.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/settings/profile.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/settings/removal.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/settings/settings.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/settings/shared.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/shell/access.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/shell/notices.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/shell/session.mjs": [
             1,
             1,
             1
@@ -1591,6 +2037,26 @@
             1
           ],
           "GET /api/plugins/bots/assets/<hash>/static/text.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/ui/avatar.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/ui/dom.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/ui/face.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/ui/parts.mjs": [
             1,
             1,
             1
@@ -1610,7 +2076,7 @@
                 "transferSize": 302,
                 "encodedBodySize": 2,
                 "decodedBodySize": 2,
-                "milliseconds": 13
+                "milliseconds": 15
               }
             ],
             "later": [
@@ -1630,112 +2096,231 @@
                 "transferSize": 1154,
                 "encodedBodySize": 854,
                 "decodedBodySize": 854,
-                "milliseconds": 13
+                "milliseconds": 15
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
-                "transferSize": 2795,
-                "encodedBodySize": 2495,
-                "decodedBodySize": 6238,
-                "milliseconds": 16
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/api.mjs",
-                "transferSize": 2603,
-                "encodedBodySize": 2303,
-                "decodedBodySize": 6407,
-                "milliseconds": 10
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/chat.mjs",
-                "transferSize": 4467,
-                "encodedBodySize": 4167,
-                "decodedBodySize": 12527,
-                "milliseconds": 11
+                "transferSize": 2672,
+                "encodedBodySize": 2372,
+                "decodedBodySize": 6380,
+                "milliseconds": 15
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/create.mjs",
-                "transferSize": 2347,
-                "encodedBodySize": 2047,
-                "decodedBodySize": 5661,
-                "milliseconds": 13
+                "transferSize": 2356,
+                "encodedBodySize": 2056,
+                "decodedBodySize": 5655,
+                "milliseconds": 11
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/dom.mjs",
-                "transferSize": 1793,
-                "encodedBodySize": 1493,
-                "decodedBodySize": 3314,
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/chat.mjs",
+                "transferSize": 1683,
+                "encodedBodySize": 1383,
+                "decodedBodySize": 3594,
+                "milliseconds": 12
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/client.mjs",
+                "transferSize": 1589,
+                "encodedBodySize": 1289,
+                "decodedBodySize": 3035,
+                "milliseconds": 10
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/operations.mjs",
+                "transferSize": 2198,
+                "encodedBodySize": 1898,
+                "decodedBodySize": 5807,
                 "milliseconds": 15
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/face.mjs",
-                "transferSize": 4434,
-                "encodedBodySize": 4134,
-                "decodedBodySize": 9384,
-                "milliseconds": 17
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/removal.mjs",
+                "transferSize": 1314,
+                "encodedBodySize": 1014,
+                "decodedBodySize": 2431,
+                "milliseconds": 18
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
-                "transferSize": 1574,
-                "encodedBodySize": 1274,
-                "decodedBodySize": 3223,
-                "milliseconds": 17
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/settings.mjs",
+                "transferSize": 1178,
+                "encodedBodySize": 878,
+                "decodedBodySize": 1978,
+                "milliseconds": 20
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/settings.mjs",
-                "transferSize": 4160,
-                "encodedBodySize": 3860,
-                "decodedBodySize": 12525,
-                "milliseconds": 19
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
-                "transferSize": 4448,
-                "encodedBodySize": 4148,
-                "decodedBodySize": 16629,
-                "milliseconds": 21
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
-                "transferSize": 8327,
-                "encodedBodySize": 8027,
-                "decodedBodySize": 20634,
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/access.mjs",
+                "transferSize": 1277,
+                "encodedBodySize": 977,
+                "decodedBodySize": 2211,
                 "milliseconds": 22
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/avatar.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/items/changes.mjs",
+                "transferSize": 1146,
+                "encodedBodySize": 846,
+                "decodedBodySize": 846,
+                "milliseconds": 25
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
+                "transferSize": 1374,
+                "encodedBodySize": 1074,
+                "decodedBodySize": 2593,
+                "milliseconds": 27
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/notices.mjs",
+                "transferSize": 968,
+                "encodedBodySize": 668,
+                "decodedBodySize": 668,
+                "milliseconds": 23
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/session.mjs",
+                "transferSize": 1222,
+                "encodedBodySize": 922,
+                "decodedBodySize": 922,
+                "milliseconds": 29
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
+                "transferSize": 4478,
+                "encodedBodySize": 4178,
+                "decodedBodySize": 16763,
+                "milliseconds": 31
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
+                "transferSize": 8585,
+                "encodedBodySize": 8285,
+                "decodedBodySize": 21330,
+                "milliseconds": 33
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/dom.mjs",
+                "transferSize": 1793,
+                "encodedBodySize": 1493,
+                "decodedBodySize": 3314,
+                "milliseconds": 34
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/face.mjs",
+                "transferSize": 4434,
+                "encodedBodySize": 4134,
+                "decodedBodySize": 9384,
+                "milliseconds": 38
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/avatar.mjs",
                 "transferSize": 2275,
                 "encodedBodySize": 1975,
                 "decodedBodySize": 4673,
+                "milliseconds": 28
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/parts.mjs",
+                "transferSize": 903,
+                "encodedBodySize": 603,
+                "decodedBodySize": 1261,
+                "milliseconds": 28
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/bots.mjs",
+                "transferSize": 615,
+                "encodedBodySize": 315,
+                "decodedBodySize": 315,
+                "milliseconds": 32
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/files/panel.mjs",
+                "transferSize": 1407,
+                "encodedBodySize": 1107,
+                "decodedBodySize": 2481,
+                "milliseconds": 35
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/panel.mjs",
+                "transferSize": 2265,
+                "encodedBodySize": 1965,
+                "decodedBodySize": 5337,
+                "milliseconds": 38
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/composer.mjs",
+                "transferSize": 1515,
+                "encodedBodySize": 1215,
+                "decodedBodySize": 2926,
+                "milliseconds": 40
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/retry.mjs",
+                "transferSize": 1152,
+                "encodedBodySize": 852,
+                "decodedBodySize": 2034,
+                "milliseconds": 42
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/timeline.mjs",
+                "transferSize": 2445,
+                "encodedBodySize": 2145,
+                "decodedBodySize": 5624,
+                "milliseconds": 44
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/shared.mjs",
+                "transferSize": 828,
+                "encodedBodySize": 528,
+                "decodedBodySize": 528,
+                "milliseconds": 39
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/profile.mjs",
+                "transferSize": 2975,
+                "encodedBodySize": 2675,
+                "decodedBodySize": 8088,
+                "milliseconds": 40
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/files/viewer.mjs",
+                "transferSize": 1919,
+                "encodedBodySize": 1619,
+                "decodedBodySize": 4088,
                 "milliseconds": 15
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/files.mjs",
-                "transferSize": 2671,
-                "encodedBodySize": 2371,
-                "decodedBodySize": 6593,
+                "path": "/api/plugins/bots/assets/<hash>/static/items/item.mjs",
+                "transferSize": 1657,
+                "encodedBodySize": 1357,
+                "decodedBodySize": 3776,
                 "milliseconds": 15
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/items.mjs",
-                "transferSize": 5058,
-                "encodedBodySize": 4758,
-                "decodedBodySize": 14673,
-                "milliseconds": 15
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/markdown.mjs",
-                "transferSize": 6032,
-                "encodedBodySize": 5732,
-                "decodedBodySize": 17260,
+                "path": "/api/plugins/bots/assets/<hash>/static/items/work.mjs",
+                "transferSize": 2608,
+                "encodedBodySize": 2308,
+                "decodedBodySize": 6337,
                 "milliseconds": 17
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/catalog.mjs",
-                "transferSize": 2478,
-                "encodedBodySize": 2178,
-                "decodedBodySize": 6285,
+                "path": "/api/plugins/bots/assets/<hash>/static/markdown/view.mjs",
+                "transferSize": 1752,
+                "encodedBodySize": 1452,
+                "decodedBodySize": 3705,
                 "milliseconds": 11
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/catalog.mjs",
+                "transferSize": 2482,
+                "encodedBodySize": 2182,
+                "decodedBodySize": 6289,
+                "milliseconds": 9
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/markdown/parse.mjs",
+                "transferSize": 4887,
+                "encodedBodySize": 4587,
+                "decodedBodySize": 13752,
+                "milliseconds": 7
               }
             ],
             "later": [
@@ -1744,111 +2329,230 @@
                 "transferSize": 1154,
                 "encodedBodySize": 854,
                 "decodedBodySize": 854,
-                "milliseconds": 11
+                "milliseconds": 8
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 2495,
-                "decodedBodySize": 6238,
+                "encodedBodySize": 2372,
+                "decodedBodySize": 6380,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/api.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/chat.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 2303,
-                "decodedBodySize": 6407,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/chat.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 4167,
-                "decodedBodySize": 12527,
+                "encodedBodySize": 1383,
+                "decodedBodySize": 3594,
                 "milliseconds": 0
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/create.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 2047,
-                "decodedBodySize": 5661,
+                "encodedBodySize": 2056,
+                "decodedBodySize": 5655,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/dom.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/client.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1289,
+                "decodedBodySize": 3035,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/operations.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1898,
+                "decodedBodySize": 5807,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/changes.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 846,
+                "decodedBodySize": 846,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1074,
+                "decodedBodySize": 2593,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/removal.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1014,
+                "decodedBodySize": 2431,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/settings.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 878,
+                "decodedBodySize": 1978,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/access.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 977,
+                "decodedBodySize": 2211,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/notices.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 668,
+                "decodedBodySize": 668,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/session.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 922,
+                "decodedBodySize": 922,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 4178,
+                "decodedBodySize": 16763,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 8285,
+                "decodedBodySize": 21330,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/dom.mjs",
                 "transferSize": 0,
                 "encodedBodySize": 1493,
                 "decodedBodySize": 3314,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/face.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/face.mjs",
                 "transferSize": 0,
                 "encodedBodySize": 4134,
                 "decodedBodySize": 9384,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/bots.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 1274,
-                "decodedBodySize": 3223,
+                "encodedBodySize": 315,
+                "decodedBodySize": 315,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/settings.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/files/panel.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 3860,
-                "decodedBodySize": 12525,
+                "encodedBodySize": 1107,
+                "decodedBodySize": 2481,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/items/panel.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 4148,
-                "decodedBodySize": 16629,
+                "encodedBodySize": 1965,
+                "decodedBodySize": 5337,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 8027,
-                "decodedBodySize": 20634,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/avatar.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/avatar.mjs",
                 "transferSize": 0,
                 "encodedBodySize": 1975,
                 "decodedBodySize": 4673,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/files.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/parts.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 2371,
-                "decodedBodySize": 6593,
+                "encodedBodySize": 603,
+                "decodedBodySize": 1261,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/items.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/composer.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 4758,
-                "decodedBodySize": 14673,
+                "encodedBodySize": 1215,
+                "decodedBodySize": 2926,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/markdown.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/retry.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 5732,
-                "decodedBodySize": 17260,
+                "encodedBodySize": 852,
+                "decodedBodySize": 2034,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/catalog.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/timeline.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 2178,
-                "decodedBodySize": 6285,
+                "encodedBodySize": 2145,
+                "decodedBodySize": 5624,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/shared.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 528,
+                "decodedBodySize": 528,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/profile.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 2675,
+                "decodedBodySize": 8088,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/files/viewer.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1619,
+                "decodedBodySize": 4088,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/item.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1357,
+                "decodedBodySize": 3776,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/work.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 2308,
+                "decodedBodySize": 6337,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/markdown/view.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1452,
+                "decodedBodySize": 3705,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/catalog.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 2182,
+                "decodedBodySize": 6289,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/markdown/parse.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 4587,
+                "decodedBodySize": 13752,
                 "milliseconds": 0
               }
             ]
@@ -1856,9 +2560,9 @@
         }
       },
       "classic_return_times": {
-        "without the plugin": 111.5,
-        "with the plugin": 120.0,
-        "with the plugin, after a Bot": 167.5
+        "without the plugin": 202.5,
+        "with the plugin": 332.5,
+        "with the plugin, after a Bot": 214.5
       },
       "slower_with_the_plugin": [],
       "errors_only_with_the_plugin": [],
@@ -1883,7 +2587,7 @@
             1
           ],
           "3": [
-            0,
+            1,
             5
           ],
           "rapid": [
@@ -1908,7 +2612,7 @@
       },
       "exempt_classic_reads_from_a_bot_view": {
         "disabled": 0,
-        "enabled": 0
+        "enabled": 1
       },
       "frame_reads_from_a_bot_view": {
         "disabled": {
@@ -1916,17 +2620,17 @@
           "bots: POST /api/threads/search": 2
         },
         "enabled": {
-          "Birch: GET /api/thread-activity": 1
+          "bots: POST /api/threads/search": 1
         }
       },
       "late_classic_calls": {
         "disabled": {
           "on_the_page_of_the_plugin": 0,
-          "on_pages_of_deerflow": 0
+          "on_pages_of_deerflow": 3
         },
         "enabled": {
-          "on_the_page_of_the_plugin": 0,
-          "on_pages_of_deerflow": 0
+          "on_the_page_of_the_plugin": 1,
+          "on_pages_of_deerflow": 1
         }
       },
       "disabled": {
@@ -2022,25 +2726,25 @@
             {
               "crossings": 1,
               "reply_shown": true,
-              "milliseconds": 106,
+              "milliseconds": 200,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 105,
+              "milliseconds": 204,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 110,
+              "milliseconds": 206,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 113,
+              "milliseconds": 201,
               "needed_a_reload": false
             },
             {
@@ -2052,17 +2756,17 @@
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 113,
+              "milliseconds": 106,
               "needed_a_reload": false
             },
             {
               "crossings": "rapid",
               "reply_shown": true,
-              "milliseconds": 10002,
+              "milliseconds": 10001,
               "needed_a_reload": true
             }
           ],
-          "plain_milliseconds": 775,
+          "plain_milliseconds": 876,
           "without_plugin": {
             "entries": 0,
             "route": 404,
@@ -2075,16 +2779,16 @@
         "page_errors": [],
         "violations": [],
         "counts": {
-          "requests": 2302,
-          "api_requests": 1236,
+          "requests": 2292,
+          "api_requests": 1226,
           "bot_calls": 0,
           "bot_host_paths": {},
           "bot_calls_by_view": {},
           "other_api_calls_by_view": {
-            "/workspace/chats": 30,
-            "/workspace/scheduled-tasks": 23,
+            "/workspace/chats": 31,
+            "/workspace/scheduled-tasks": 25,
             "bots": 8,
-            "classic": 1175
+            "classic": 1162
           },
           "api_requests_without_fetch": {},
           "calls_while_the_address_was_ahead_of_the_screen": {},
@@ -2093,12 +2797,14 @@
             "bots: GET /api/thread-activity": 1,
             "bots: POST /api/threads/search": 2
           },
-          "late_classic_calls": {},
+          "late_classic_calls": {
+            "/workspace/chats: POST /api/langgraph/threads/<id>/history": 3
+          },
           "observed_but_not_in_network": [],
           "lost_with_replaced_document": [],
           "in_network_but_not_observed": [],
-          "largest_pairing_gap": 24,
-          "aborted_before_send": 25,
+          "largest_pairing_gap": 29,
+          "aborted_before_send": 24,
           "switch_order": {
             "plain": [
               "chats",
@@ -2129,28 +2835,28 @@
           "rapid_switches": 0,
           "rapid_switch_median": null,
           "rapid_switch_slowest": 0,
-          "cache_writes": 632,
-          "queries_without_data": 725,
+          "cache_writes": 655,
+          "queries_without_data": 724,
           "mutation_states": 0,
           "cache_keys": 60,
-          "storage_writes": 199,
+          "storage_writes": 225,
           "storage_values_found": {
             "cookie": 75,
             "local": 31,
-            "session": 57
+            "session": 70
           },
           "screens": {
-            "/setup": 7,
-            "/workspace": 7,
+            "/setup": 6,
+            "/workspace": 6,
             "/workspace/chats": 97,
             "/workspace/scheduled-tasks": 39,
             "bots": 8,
-            "classic": 540
+            "classic": 547
           },
           "places": {
-            "main": 425,
-            "outside": 134,
-            "title": 139
+            "main": 431,
+            "outside": 137,
+            "title": 135
           },
           "documents": 14
         },
@@ -2466,6 +3172,7 @@
           "keeps asking after it was left": {
             "served": true,
             "violations": {
+              "desk-path": 2,
               "desk-call-from-classic-view": 2
             }
           },
@@ -2591,37 +3298,37 @@
             {
               "crossings": 1,
               "reply_shown": true,
-              "milliseconds": 109,
+              "milliseconds": 204,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 109,
+              "milliseconds": 332,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 115,
+              "milliseconds": 221,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 208,
+              "milliseconds": 10001,
+              "needed_a_reload": true
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 822,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 208,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 125,
+              "milliseconds": 333,
               "needed_a_reload": false
             },
             {
@@ -2631,36 +3338,36 @@
               "needed_a_reload": true
             }
           ],
-          "plain_milliseconds": 793,
+          "plain_milliseconds": 1271,
           "return_via_bot": [
             {
               "crossings": 1,
               "reply_shown": true,
-              "milliseconds": 110,
+              "milliseconds": 213,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 121,
+              "milliseconds": 108,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 209,
+              "milliseconds": 215,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 126,
+              "milliseconds": 219,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 212,
+              "milliseconds": 218,
               "needed_a_reload": false
             },
             {
@@ -2672,7 +3379,7 @@
             {
               "crossings": "rapid",
               "reply_shown": true,
-              "milliseconds": 10003,
+              "milliseconds": 10001,
               "needed_a_reload": true
             }
           ],
@@ -2684,15 +3391,15 @@
             "in_the_chat_of_a_bot": 1,
             "in_classic": 0
           },
-          "rapid_milliseconds": 1238,
+          "rapid_milliseconds": 1570,
           "held_after_switching": {
             "classic": true,
             "bots": true
           },
           "joined_while_switching": {
-            "Alder": 7,
-            "Birch": 7,
-            "classic": 1
+            "Alder": 5,
+            "Birch": 6,
+            "classic": 0
           },
           "first_shown": {
             "Birch": 1,
@@ -2717,54 +3424,76 @@
         "page_errors": [],
         "violations": [],
         "counts": {
-          "requests": 4477,
-          "api_requests": 2780,
-          "bot_calls": 127,
+          "requests": 4833,
+          "api_requests": 3071,
+          "bot_calls": 112,
           "bot_host_paths": {
-            "POST /bots": 43,
-            "POST /history": 62,
+            "POST /bots": 38,
+            "POST /history": 55,
             "POST /send": 4,
-            "POST /stream": 18
+            "POST /stream": 15
           },
           "bot_calls_by_view": {
-            "Alder": 44,
-            "Birch": 49,
+            "Alder": 42,
+            "Birch": 36,
             "bots": 34
           },
           "other_api_calls_by_view": {
-            "/workspace/chats": 30,
-            "/workspace/scheduled-tasks": 24,
-            "Birch": 1,
-            "classic": 2283
+            "/workspace/chats": 31,
+            "/workspace/scheduled-tasks": 21,
+            "bots": 2,
+            "classic": 2201
           },
           "api_requests_without_fetch": {
-            "script /api/plugins/bots/assets/<hash>/static/api.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/avatar.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/catalog.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/chat.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/create.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/dom.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/face.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/files.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/items.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/list.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/markdown.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/page.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/settings.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/style.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/text.mjs": 21
+            "script /api/plugins/bots/assets/<hash>/static/chat/chat.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/chat/composer.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/chat/retry.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/chat/timeline.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/create.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/desk/bots.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/desk/client.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/desk/operations.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/files/panel.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/files/viewer.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/items/changes.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/items/item.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/items/panel.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/items/work.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/list.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/markdown/parse.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/markdown/view.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/page.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/settings/catalog.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/settings/profile.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/settings/removal.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/settings/settings.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/settings/shared.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/shell/access.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/shell/notices.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/shell/session.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/style.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/text.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/ui/avatar.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/ui/dom.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/ui/face.mjs": 22,
+            "script /api/plugins/bots/assets/<hash>/static/ui/parts.mjs": 22
           },
           "calls_while_the_address_was_ahead_of_the_screen": {},
-          "exempt_classic_reads": {},
-          "frame_reads": {
-            "Birch: GET /api/thread-activity": 1
+          "exempt_classic_reads": {
+            "bots: POST /api/langgraph/threads/<id>/history": 1
           },
-          "late_classic_calls": {},
+          "frame_reads": {
+            "bots: POST /api/threads/search": 1
+          },
+          "late_classic_calls": {
+            "/workspace/chats: POST /api/langgraph/threads/<id>/history": 1,
+            "page of the plugin: POST /api/langgraph/threads/<id>/history": 1
+          },
           "observed_but_not_in_network": [],
           "lost_with_replaced_document": [],
           "in_network_but_not_observed": [],
-          "largest_pairing_gap": 23,
-          "aborted_before_send": 45,
+          "largest_pairing_gap": 64,
+          "aborted_before_send": 61,
           "switch_order": {
             "plain": [
               "chats",
@@ -2813,34 +3542,34 @@
           },
           "switches": 134,
           "rapid_switches": 18,
-          "rapid_switch_median": 34,
-          "rapid_switch_slowest": 170,
-          "cache_writes": 1073,
-          "queries_without_data": 1249,
+          "rapid_switch_median": 33,
+          "rapid_switch_slowest": 365,
+          "cache_writes": 1104,
+          "queries_without_data": 1282,
           "mutation_states": 0,
           "cache_keys": 67,
-          "storage_writes": 370,
+          "storage_writes": 396,
           "storage_values_found": {
-            "cookie": 110,
-            "local": 45,
-            "session": 85
+            "cookie": 115,
+            "local": 47,
+            "session": 100
           },
           "screens": {
             "/setup": 7,
-            "/workspace": 8,
+            "/workspace": 7,
             "/workspace/chats": 97,
-            "/workspace/scheduled-tasks": 36,
-            "Alder": 149,
-            "Birch": 67,
+            "/workspace/scheduled-tasks": 42,
+            "Alder": 146,
+            "Birch": 66,
             "bots": 226,
-            "classic": 984
+            "classic": 1043
           },
           "places": {
-            "main": 966,
-            "outside": 305,
-            "title": 303
+            "main": 1013,
+            "outside": 320,
+            "title": 301
           },
-          "documents": 23
+          "documents": 24
         },
         "files_with_credentials": [],
         "server_problems": [],
@@ -2886,29 +3615,29 @@
             109
           ],
           "enabled": [
-            126,
-            126,
-            126
+            143,
+            143,
+            143
           ]
         },
         "only_without_plugin": [],
         "only_with_plugin": {
-          "GET /api/plugins/bots/assets/<hash>/static/api.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/chat/chat.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/avatar.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/chat/composer.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/catalog.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/chat/retry.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/chat.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/chat/timeline.mjs": [
             1,
             1,
             1
@@ -2918,22 +3647,47 @@
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/dom.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/desk/bots.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/face.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/desk/client.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/files.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/desk/operations.mjs": [
             1,
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/items.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/files/panel.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/files/viewer.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/items/changes.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/items/item.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/items/panel.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/items/work.mjs": [
             1,
             1,
             1
@@ -2943,7 +3697,12 @@
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/markdown.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/markdown/parse.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/markdown/view.mjs": [
             1,
             1,
             1
@@ -2953,7 +3712,42 @@
             1,
             1
           ],
-          "GET /api/plugins/bots/assets/<hash>/static/settings.mjs": [
+          "GET /api/plugins/bots/assets/<hash>/static/settings/catalog.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/settings/profile.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/settings/removal.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/settings/settings.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/settings/shared.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/shell/access.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/shell/notices.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/shell/session.mjs": [
             1,
             1,
             1
@@ -2964,6 +3758,26 @@
             1
           ],
           "GET /api/plugins/bots/assets/<hash>/static/text.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/ui/avatar.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/ui/dom.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/ui/face.mjs": [
+            1,
+            1,
+            1
+          ],
+          "GET /api/plugins/bots/assets/<hash>/static/ui/parts.mjs": [
             1,
             1,
             1
@@ -2983,7 +3797,7 @@
                 "transferSize": 302,
                 "encodedBodySize": 2,
                 "decodedBodySize": 2,
-                "milliseconds": 12
+                "milliseconds": 15
               }
             ],
             "later": [
@@ -2992,7 +3806,7 @@
                 "transferSize": 302,
                 "encodedBodySize": 2,
                 "decodedBodySize": 2,
-                "milliseconds": 9
+                "milliseconds": 27
               }
             ]
           },
@@ -3003,112 +3817,231 @@
                 "transferSize": 1154,
                 "encodedBodySize": 854,
                 "decodedBodySize": 854,
-                "milliseconds": 12
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
-                "transferSize": 2795,
-                "encodedBodySize": 2495,
-                "decodedBodySize": 6238,
-                "milliseconds": 16
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/api.mjs",
-                "transferSize": 2603,
-                "encodedBodySize": 2303,
-                "decodedBodySize": 6407,
-                "milliseconds": 11
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/chat.mjs",
-                "transferSize": 4467,
-                "encodedBodySize": 4167,
-                "decodedBodySize": 12527,
-                "milliseconds": 12
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/create.mjs",
-                "transferSize": 2347,
-                "encodedBodySize": 2047,
-                "decodedBodySize": 5661,
-                "milliseconds": 14
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
-                "transferSize": 1574,
-                "encodedBodySize": 1274,
-                "decodedBodySize": 3223,
-                "milliseconds": 17
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/settings.mjs",
-                "transferSize": 4160,
-                "encodedBodySize": 3860,
-                "decodedBodySize": 12525,
                 "milliseconds": 18
               },
               {
+                "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
+                "transferSize": 2672,
+                "encodedBodySize": 2372,
+                "decodedBodySize": 6380,
+                "milliseconds": 57
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/chat.mjs",
+                "transferSize": 1683,
+                "encodedBodySize": 1383,
+                "decodedBodySize": 3594,
+                "milliseconds": 24
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/create.mjs",
+                "transferSize": 2356,
+                "encodedBodySize": 2056,
+                "decodedBodySize": 5655,
+                "milliseconds": 24
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/client.mjs",
+                "transferSize": 1589,
+                "encodedBodySize": 1289,
+                "decodedBodySize": 3035,
+                "milliseconds": 24
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/changes.mjs",
+                "transferSize": 1146,
+                "encodedBodySize": 846,
+                "decodedBodySize": 846,
+                "milliseconds": 24
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/operations.mjs",
+                "transferSize": 2198,
+                "encodedBodySize": 1898,
+                "decodedBodySize": 5807,
+                "milliseconds": 33
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
+                "transferSize": 1374,
+                "encodedBodySize": 1074,
+                "decodedBodySize": 2593,
+                "milliseconds": 34
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/removal.mjs",
+                "transferSize": 1314,
+                "encodedBodySize": 1014,
+                "decodedBodySize": 2431,
+                "milliseconds": 34
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/access.mjs",
+                "transferSize": 1277,
+                "encodedBodySize": 977,
+                "decodedBodySize": 2211,
+                "milliseconds": 36
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/settings.mjs",
+                "transferSize": 1178,
+                "encodedBodySize": 878,
+                "decodedBodySize": 1978,
+                "milliseconds": 39
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/notices.mjs",
+                "transferSize": 968,
+                "encodedBodySize": 668,
+                "decodedBodySize": 668,
+                "milliseconds": 40
+              },
+              {
                 "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
-                "transferSize": 4448,
-                "encodedBodySize": 4148,
-                "decodedBodySize": 16629,
-                "milliseconds": 19
+                "transferSize": 4478,
+                "encodedBodySize": 4178,
+                "decodedBodySize": 16763,
+                "milliseconds": 43
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/session.mjs",
+                "transferSize": 1222,
+                "encodedBodySize": 922,
+                "decodedBodySize": 922,
+                "milliseconds": 45
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
-                "transferSize": 8327,
-                "encodedBodySize": 8027,
-                "decodedBodySize": 20634,
-                "milliseconds": 21
+                "transferSize": 8585,
+                "encodedBodySize": 8285,
+                "decodedBodySize": 21330,
+                "milliseconds": 46
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/face.mjs",
-                "transferSize": 4434,
-                "encodedBodySize": 4134,
-                "decodedBodySize": 9384,
-                "milliseconds": 28
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/dom.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/dom.mjs",
                 "transferSize": 1793,
                 "encodedBodySize": 1493,
                 "decodedBodySize": 3314,
-                "milliseconds": 29
+                "milliseconds": 48
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/avatar.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/face.mjs",
+                "transferSize": 4434,
+                "encodedBodySize": 4134,
+                "decodedBodySize": 9384,
+                "milliseconds": 50
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/bots.mjs",
+                "transferSize": 615,
+                "encodedBodySize": 315,
+                "decodedBodySize": 315,
+                "milliseconds": 27
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/files/panel.mjs",
+                "transferSize": 1407,
+                "encodedBodySize": 1107,
+                "decodedBodySize": 2481,
+                "milliseconds": 30
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/panel.mjs",
+                "transferSize": 2265,
+                "encodedBodySize": 1965,
+                "decodedBodySize": 5337,
+                "milliseconds": 31
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/avatar.mjs",
                 "transferSize": 2275,
                 "encodedBodySize": 1975,
                 "decodedBodySize": 4673,
-                "milliseconds": 11
+                "milliseconds": 34
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/files.mjs",
-                "transferSize": 2671,
-                "encodedBodySize": 2371,
-                "decodedBodySize": 6593,
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/parts.mjs",
+                "transferSize": 903,
+                "encodedBodySize": 603,
+                "decodedBodySize": 1261,
+                "milliseconds": 36
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/composer.mjs",
+                "transferSize": 1515,
+                "encodedBodySize": 1215,
+                "decodedBodySize": 2926,
+                "milliseconds": 37
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/retry.mjs",
+                "transferSize": 1152,
+                "encodedBodySize": 852,
+                "decodedBodySize": 2034,
+                "milliseconds": 39
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/timeline.mjs",
+                "transferSize": 2445,
+                "encodedBodySize": 2145,
+                "decodedBodySize": 5624,
+                "milliseconds": 40
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/shared.mjs",
+                "transferSize": 828,
+                "encodedBodySize": 528,
+                "decodedBodySize": 528,
+                "milliseconds": 35
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/profile.mjs",
+                "transferSize": 2975,
+                "encodedBodySize": 2675,
+                "decodedBodySize": 8088,
+                "milliseconds": 32
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/files/viewer.mjs",
+                "transferSize": 1919,
+                "encodedBodySize": 1619,
+                "decodedBodySize": 4088,
+                "milliseconds": 18
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/item.mjs",
+                "transferSize": 1657,
+                "encodedBodySize": 1357,
+                "decodedBodySize": 3776,
+                "milliseconds": 19
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/work.mjs",
+                "transferSize": 2608,
+                "encodedBodySize": 2308,
+                "decodedBodySize": 6337,
+                "milliseconds": 20
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/markdown/view.mjs",
+                "transferSize": 1752,
+                "encodedBodySize": 1452,
+                "decodedBodySize": 3705,
                 "milliseconds": 12
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/items.mjs",
-                "transferSize": 5058,
-                "encodedBodySize": 4758,
-                "decodedBodySize": 14673,
-                "milliseconds": 16
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/catalog.mjs",
+                "transferSize": 2482,
+                "encodedBodySize": 2182,
+                "decodedBodySize": 6289,
+                "milliseconds": 7
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/markdown.mjs",
-                "transferSize": 6032,
-                "encodedBodySize": 5732,
-                "decodedBodySize": 17260,
-                "milliseconds": 17
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/catalog.mjs",
-                "transferSize": 2478,
-                "encodedBodySize": 2178,
-                "decodedBodySize": 6285,
-                "milliseconds": 14
+                "path": "/api/plugins/bots/assets/<hash>/static/markdown/parse.mjs",
+                "transferSize": 4887,
+                "encodedBodySize": 4587,
+                "decodedBodySize": 13752,
+                "milliseconds": 6
               }
             ],
             "later": [
@@ -3117,111 +4050,230 @@
                 "transferSize": 1154,
                 "encodedBodySize": 854,
                 "decodedBodySize": 854,
-                "milliseconds": 8
+                "milliseconds": 12
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/page.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 2495,
-                "decodedBodySize": 6238,
+                "encodedBodySize": 2372,
+                "decodedBodySize": 6380,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/api.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/chat.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 2303,
-                "decodedBodySize": 6407,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/chat.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 4167,
-                "decodedBodySize": 12527,
+                "encodedBodySize": 1383,
+                "decodedBodySize": 3594,
                 "milliseconds": 0
               },
               {
                 "path": "/api/plugins/bots/assets/<hash>/static/create.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 2047,
-                "decodedBodySize": 5661,
+                "encodedBodySize": 2056,
+                "decodedBodySize": 5655,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/dom.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/client.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1289,
+                "decodedBodySize": 3035,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/operations.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1898,
+                "decodedBodySize": 5807,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/changes.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 846,
+                "decodedBodySize": 846,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1074,
+                "decodedBodySize": 2593,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/removal.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1014,
+                "decodedBodySize": 2431,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/settings.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 878,
+                "decodedBodySize": 1978,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/access.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 977,
+                "decodedBodySize": 2211,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/notices.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 668,
+                "decodedBodySize": 668,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/shell/session.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 922,
+                "decodedBodySize": 922,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 4178,
+                "decodedBodySize": 16763,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 8285,
+                "decodedBodySize": 21330,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/dom.mjs",
                 "transferSize": 0,
                 "encodedBodySize": 1493,
                 "decodedBodySize": 3314,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/face.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/face.mjs",
                 "transferSize": 0,
                 "encodedBodySize": 4134,
                 "decodedBodySize": 9384,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/list.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/desk/bots.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 1274,
-                "decodedBodySize": 3223,
+                "encodedBodySize": 315,
+                "decodedBodySize": 315,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/settings.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/files/panel.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 3860,
-                "decodedBodySize": 12525,
+                "encodedBodySize": 1107,
+                "decodedBodySize": 2481,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/style.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/items/panel.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 4148,
-                "decodedBodySize": 16629,
+                "encodedBodySize": 1965,
+                "decodedBodySize": 5337,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/text.mjs",
-                "transferSize": 0,
-                "encodedBodySize": 8027,
-                "decodedBodySize": 20634,
-                "milliseconds": 0
-              },
-              {
-                "path": "/api/plugins/bots/assets/<hash>/static/avatar.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/avatar.mjs",
                 "transferSize": 0,
                 "encodedBodySize": 1975,
                 "decodedBodySize": 4673,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/files.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/ui/parts.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 2371,
-                "decodedBodySize": 6593,
+                "encodedBodySize": 603,
+                "decodedBodySize": 1261,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/items.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/composer.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 4758,
-                "decodedBodySize": 14673,
+                "encodedBodySize": 1215,
+                "decodedBodySize": 2926,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/markdown.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/retry.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 5732,
-                "decodedBodySize": 17260,
+                "encodedBodySize": 852,
+                "decodedBodySize": 2034,
                 "milliseconds": 0
               },
               {
-                "path": "/api/plugins/bots/assets/<hash>/static/catalog.mjs",
+                "path": "/api/plugins/bots/assets/<hash>/static/chat/timeline.mjs",
                 "transferSize": 0,
-                "encodedBodySize": 2178,
-                "decodedBodySize": 6285,
+                "encodedBodySize": 2145,
+                "decodedBodySize": 5624,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/shared.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 528,
+                "decodedBodySize": 528,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/profile.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 2675,
+                "decodedBodySize": 8088,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/files/viewer.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1619,
+                "decodedBodySize": 4088,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/item.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1357,
+                "decodedBodySize": 3776,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/items/work.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 2308,
+                "decodedBodySize": 6337,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/markdown/view.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 1452,
+                "decodedBodySize": 3705,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/settings/catalog.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 2182,
+                "decodedBodySize": 6289,
+                "milliseconds": 0
+              },
+              {
+                "path": "/api/plugins/bots/assets/<hash>/static/markdown/parse.mjs",
+                "transferSize": 0,
+                "encodedBodySize": 4587,
+                "decodedBodySize": 13752,
                 "milliseconds": 0
               }
             ]
@@ -3229,9 +4281,9 @@
         }
       },
       "classic_return_times": {
-        "without the plugin": 114.5,
-        "with the plugin": 113.5,
-        "with the plugin, after a Bot": 132.5
+        "without the plugin": 523.5,
+        "with the plugin": 220.0,
+        "with the plugin, after a Bot": 213.5
       },
       "slower_with_the_plugin": [],
       "errors_only_with_the_plugin": [],
@@ -3242,7 +4294,7 @@
             1
           ],
           "3": [
-            0,
+            2,
             5
           ],
           "rapid": [
@@ -3281,22 +4333,25 @@
       },
       "exempt_classic_reads_from_a_bot_view": {
         "disabled": 0,
-        "enabled": 1
+        "enabled": 2
       },
       "frame_reads_from_a_bot_view": {
         "disabled": {
           "bots: GET /api/thread-activity": 1,
           "bots: POST /api/threads/search": 2
         },
-        "enabled": {}
+        "enabled": {
+          "Birch: GET /api/thread-activity": 1,
+          "bots: POST /api/threads/search": 2
+        }
       },
       "late_classic_calls": {
         "disabled": {
           "on_the_page_of_the_plugin": 0,
-          "on_pages_of_deerflow": 2
+          "on_pages_of_deerflow": 0
         },
         "enabled": {
-          "on_the_page_of_the_plugin": 1,
+          "on_the_page_of_the_plugin": 2,
           "on_pages_of_deerflow": 0
         }
       },
@@ -3393,47 +4448,47 @@
             {
               "crossings": 1,
               "reply_shown": true,
-              "milliseconds": 110,
+              "milliseconds": 203,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 201,
+              "milliseconds": 207,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 111,
+              "milliseconds": 10000,
+              "needed_a_reload": true
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 831,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 211,
-              "needed_a_reload": false
+              "milliseconds": 10000,
+              "needed_a_reload": true
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 104,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 118,
+              "milliseconds": 216,
               "needed_a_reload": false
             },
             {
               "crossings": "rapid",
               "reply_shown": true,
-              "milliseconds": 10001,
+              "milliseconds": 10000,
               "needed_a_reload": true
             }
           ],
-          "plain_milliseconds": 775,
+          "plain_milliseconds": 876,
           "without_plugin": {
             "entries": 0,
             "route": 404,
@@ -3446,16 +4501,16 @@
         "page_errors": [],
         "violations": [],
         "counts": {
-          "requests": 2302,
-          "api_requests": 1236,
+          "requests": 2473,
+          "api_requests": 1277,
           "bot_calls": 0,
           "bot_host_paths": {},
           "bot_calls_by_view": {},
           "other_api_calls_by_view": {
-            "/workspace/chats": 32,
+            "/workspace/chats": 30,
             "/workspace/scheduled-tasks": 24,
             "bots": 8,
-            "classic": 1172
+            "classic": 1215
           },
           "api_requests_without_fetch": {},
           "calls_while_the_address_was_ahead_of_the_screen": {},
@@ -3464,15 +4519,12 @@
             "bots: GET /api/thread-activity": 1,
             "bots: POST /api/threads/search": 2
           },
-          "late_classic_calls": {
-            "/workspace/chats: POST /api/langgraph/threads/<id>/history": 1,
-            "/workspace/scheduled-tasks: POST /api/langgraph/threads/<id>/history": 1
-          },
+          "late_classic_calls": {},
           "observed_but_not_in_network": [],
           "lost_with_replaced_document": [],
           "in_network_but_not_observed": [],
-          "largest_pairing_gap": 22,
-          "aborted_before_send": 25,
+          "largest_pairing_gap": 29,
+          "aborted_before_send": 42,
           "switch_order": {
             "plain": [
               "chats",
@@ -3503,30 +4555,30 @@
           "rapid_switches": 0,
           "rapid_switch_median": null,
           "rapid_switch_slowest": 0,
-          "cache_writes": 643,
-          "queries_without_data": 724,
+          "cache_writes": 662,
+          "queries_without_data": 812,
           "mutation_states": 0,
           "cache_keys": 60,
-          "storage_writes": 203,
+          "storage_writes": 213,
           "storage_values_found": {
-            "cookie": 75,
-            "local": 31,
-            "session": 58
+            "cookie": 85,
+            "local": 35,
+            "session": 62
           },
           "screens": {
             "/setup": 4,
-            "/workspace": 6,
+            "/workspace": 7,
             "/workspace/chats": 97,
-            "/workspace/scheduled-tasks": 42,
+            "/workspace/scheduled-tasks": 39,
             "bots": 8,
-            "classic": 535
+            "classic": 602
           },
           "places": {
-            "main": 419,
-            "outside": 132,
-            "title": 141
+            "main": 475,
+            "outside": 143,
+            "title": 139
           },
-          "documents": 14
+          "documents": 16
         },
         "files_with_credentials": [],
         "server_problems": [],
@@ -3840,6 +4892,7 @@
           "keeps asking after it was left": {
             "served": true,
             "violations": {
+              "desk-path": 2,
               "desk-call-from-classic-view": 2
             }
           },
@@ -3964,64 +5017,58 @@
             {
               "crossings": 1,
               "reply_shown": true,
-              "milliseconds": 113,
+              "milliseconds": 220,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 106,
+              "milliseconds": 219,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 112,
+              "milliseconds": 311,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 114,
+              "milliseconds": 237,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 201,
+              "milliseconds": 220,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 117,
+              "milliseconds": 213,
               "needed_a_reload": false
             },
             {
               "crossings": "rapid",
               "reply_shown": true,
-              "milliseconds": 10003,
+              "milliseconds": 10000,
               "needed_a_reload": true
             }
           ],
-          "plain_milliseconds": 775,
+          "plain_milliseconds": 947,
           "return_via_bot": [
             {
               "crossings": 1,
               "reply_shown": true,
-              "milliseconds": 129,
+              "milliseconds": 212,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 205,
-              "needed_a_reload": false
-            },
-            {
-              "crossings": 3,
-              "reply_shown": true,
-              "milliseconds": 210,
+              "milliseconds": 215,
               "needed_a_reload": false
             },
             {
@@ -4033,19 +5080,25 @@
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 132,
+              "milliseconds": 148,
               "needed_a_reload": false
             },
             {
               "crossings": 3,
               "reply_shown": true,
-              "milliseconds": 133,
+              "milliseconds": 228,
+              "needed_a_reload": false
+            },
+            {
+              "crossings": 3,
+              "reply_shown": true,
+              "milliseconds": 249,
               "needed_a_reload": false
             },
             {
               "crossings": "rapid",
               "reply_shown": true,
-              "milliseconds": 10002,
+              "milliseconds": 10001,
               "needed_a_reload": true
             }
           ],
@@ -4057,15 +5110,15 @@
             "in_the_chat_of_a_bot": 1,
             "in_classic": 0
           },
-          "rapid_milliseconds": 1292,
+          "rapid_milliseconds": 1467,
           "held_after_switching": {
             "classic": true,
             "bots": true
           },
           "joined_while_switching": {
-            "Alder": 7,
-            "Birch": 7,
-            "classic": 2
+            "Alder": 6,
+            "Birch": 6,
+            "classic": 1
           },
           "first_shown": {
             "Birch": 1,
@@ -4090,56 +5143,85 @@
         "page_errors": [],
         "violations": [],
         "counts": {
-          "requests": 4463,
-          "api_requests": 2766,
-          "bot_calls": 111,
+          "requests": 4752,
+          "api_requests": 3055,
+          "bot_calls": 116,
           "bot_host_paths": {
-            "POST /bots": 37,
-            "POST /history": 53,
+            "POST /bots": 40,
+            "POST /history": 57,
             "POST /send": 4,
-            "POST /stream": 17
+            "POST /stream": 15
           },
           "bot_calls_by_view": {
-            "Alder": 44,
-            "Birch": 33,
+            "Alder": 43,
+            "Birch": 39,
             "bots": 34
           },
           "other_api_calls_by_view": {
             "/workspace/chats": 30,
-            "/workspace/scheduled-tasks": 24,
-            "bots": 1,
-            "classic": 2285
+            "/workspace/scheduled-tasks": 23,
+            "Birch": 1,
+            "bots": 4,
+            "classic": 2210
           },
           "api_requests_without_fetch": {
-            "script /api/plugins/bots/assets/<hash>/static/api.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/avatar.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/catalog.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/chat.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/chat/chat.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/chat/composer.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/chat/retry.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/chat/timeline.mjs": 21,
             "script /api/plugins/bots/assets/<hash>/static/create.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/dom.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/face.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/files.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/items.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/desk/bots.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/desk/client.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/desk/operations.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/files/panel.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/files/viewer.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/items/changes.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/items/item.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/items/panel.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/items/work.mjs": 21,
             "script /api/plugins/bots/assets/<hash>/static/list.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/markdown.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/markdown/parse.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/markdown/view.mjs": 21,
             "script /api/plugins/bots/assets/<hash>/static/page.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/settings.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/settings/catalog.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/settings/profile.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/settings/removal.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/settings/settings.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/settings/shared.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/shell/access.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/shell/notices.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/shell/session.mjs": 21,
             "script /api/plugins/bots/assets/<hash>/static/style.mjs": 21,
-            "script /api/plugins/bots/assets/<hash>/static/text.mjs": 21
+            "script /api/plugins/bots/assets/<hash>/static/text.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/ui/avatar.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/ui/dom.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/ui/face.mjs": 21,
+            "script /api/plugins/bots/assets/<hash>/static/ui/parts.mjs": 21
           },
           "calls_while_the_address_was_ahead_of_the_screen": {},
           "exempt_classic_reads": {
-            "bots: POST /api/langgraph/threads/<id>/history": 1
+            "bots: POST /api/langgraph/threads/<id>/history": 2
           },
-          "frame_reads": {},
+          "frame_reads": {
+            "Birch: GET /api/thread-activity": 1,
+            "bots: POST /api/threads/search": 2
+          },
           "late_classic_calls": {
-            "page of the plugin: POST /api/langgraph/threads/<id>/history": 1
+            "page of the plugin: POST /api/langgraph/threads/<id>/history": 2
           },
           "observed_but_not_in_network": [],
-          "lost_with_replaced_document": [],
+          "lost_with_replaced_document": [
+            {
+              "step": "away",
+              "view": "classic",
+              "method": "POST",
+              "path": "/api/threads/search",
+              "outcome": "none"
+            }
+          ],
           "in_network_but_not_observed": [],
-          "largest_pairing_gap": 23,
-          "aborted_before_send": 50,
+          "largest_pairing_gap": 40,
+          "aborted_before_send": 49,
           "switch_order": {
             "plain": [
               "chats",
@@ -4189,31 +5271,31 @@
           "switches": 134,
           "rapid_switches": 18,
           "rapid_switch_median": 33,
-          "rapid_switch_slowest": 182,
-          "cache_writes": 1067,
-          "queries_without_data": 1239,
+          "rapid_switch_slowest": 260,
+          "cache_writes": 1103,
+          "queries_without_data": 1237,
           "mutation_states": 0,
           "cache_keys": 67,
-          "storage_writes": 370,
+          "storage_writes": 380,
           "storage_values_found": {
             "cookie": 110,
             "local": 45,
-            "session": 85
+            "session": 89
           },
           "screens": {
             "/setup": 7,
-            "/workspace": 7,
+            "/workspace": 8,
             "/workspace/chats": 97,
-            "/workspace/scheduled-tasks": 42,
-            "Alder": 151,
-            "Birch": 67,
+            "/workspace/scheduled-tasks": 39,
+            "Alder": 145,
+            "Birch": 66,
             "bots": 226,
-            "classic": 995
+            "classic": 985
           },
           "places": {
-            "main": 981,
-            "outside": 305,
-            "title": 306
+            "main": 964,
+            "outside": 316,
+            "title": 293
           },
           "documents": 23
         },

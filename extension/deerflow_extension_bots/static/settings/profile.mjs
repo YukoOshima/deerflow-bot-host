@@ -1,70 +1,22 @@
-/** The settings of one Bot, and its deletion. */
-import {didNothing, optionsOf, Refused, registeredOf} from './api.mjs';
-import {avatarPicker} from './avatar.mjs';
+/** The form with the settings of one Bot. */
+import {keyOf, latestOf, nameOf} from '../desk/bots.mjs';
+import {didNothing, refusedAs} from '../desk/client.mjs';
+import {avatarPicker} from '../ui/avatar.mjs';
+import {button, focused, focusOn, icon, node, show} from '../ui/dom.mjs';
 import {catalogPicker, choices, modelPicker, SKILLS, unavailable} from './catalog.mjs';
-import {button, focused, focusOn, icon, node, show} from './dom.mjs';
-import {keyOf, latestOf, nameOf, topBar} from './list.mjs';
+import {editsOf} from './shared.mjs';
 
 const LIMIT = 64;
 
-/** Saving and deleting exclude each other. `watch` is told when either starts or ends. */
-function oneAtATime() {
-  const watchers = [];
-  return {
-    busy: false,
-    watch: watcher => watchers.push(watcher),
-    set(busy) {
-      this.busy = busy;
-      for (const watcher of watchers) watcher();
-    },
-  };
-}
-
-function removal({text, session, signal, ask, lost, go, refresh}, bot, work = oneAtATime()) {
-  const problem = node('p', {role: 'alert', className: 'problem', hidden: true});
-  const choice = node('div', {className: 'stack'});
-  const offer = () => {
-    const first = button(text.remove, {className: 'danger', onclick: confirm});
-    choice.replaceChildren(first);
-    return first;
-  };
-  function confirm() {
-    const cancel = button(text.cancel, {onclick: () => focusOn(offer())});
-    const sure = button(text.confirm, {className: 'primary danger', async onclick() {
-      if (work.busy) return;
-      work.set(true);
-      show(problem, '');
-      try {
-        await ask('delete', {bot: bot.bot, route: bot.route}, signal, answer => {
-          if (answer.deleting !== bot.bot) throw new TypeError('another Bot');
-        });
-        session.edits.delete(keyOf(bot));
-        session.bots = session.bots.map(entry => keyOf(entry) === keyOf(bot) ? {...entry, deleting: true} : entry);
-        go.home();
-      } catch (error) {
-        if (signal.aborted || lost(error)) return;
-        work.set(false);
-        show(problem, didNothing(error) ? text.offline : text.deleteFailed);
-        focusOn(cancel);
-      }
-      void refresh();
-    }});
-    choice.replaceChildren(node('p', {className: 'legend'}, `${text.remove}: ${nameOf(bot)}`), node('p', {className: 'note'}, text.warning), node('div', {className: 'row'}, cancel, sure));
-    focusOn(cancel);
-  }
-  work.watch(() => { for (const choose of choice.querySelectorAll('button')) choose.disabled = work.busy; });
-  offer();
-  return node('div', {className: 'remove'}, choice, problem);
-}
-
 /**
- * The form. `latest` gives the Bot as the list shows it now; `bot` is the version that the form was opened with.
+ * `latest` gives the Bot as the list shows it now; `bot` is the version that the form was opened with.
  * Unsaved changes stay in the session with that version, so an old draft can never be saved over newer settings.
  */
-function profile(app, opened, latest, options, work) {
-  const {text, session, signal, ask, lost, go, refresh} = app;
+export function profile(app, opened, latest, options, work) {
+  const {text, session, signal, desk, lost, go, refresh} = app;
+  const edits = editsOf(session);
   const key = keyOf(opened);
-  const kept = session.edits.get(key);
+  const kept = edits.get(key);
   const bot = kept?.bot ?? opened;
   let stale = false;
   let policy = kept?.policy ?? bot.policy ?? {avatar: 'bot', model: 'default', skills: [], tools: options.tools};
@@ -110,7 +62,7 @@ function profile(app, opened, latest, options, work) {
   const unreachable = node('p', {hidden: true}, text.offline);
   const conflict = node('div', {role: 'alert', className: 'stack problem retry'}, node('p', {}, text.profileChanged), reload, unreachable);
   const startAgain = current => {
-    session.edits.delete(key);
+    edits.delete(key);
     go.settings(current);
   };
   const unsaved = node('div', {className: 'row'}, node('p', {className: 'note'}, text.unsaved), button(text.discardEdits, {className: 'plain', onclick: () => startAgain(latest())}));
@@ -120,7 +72,7 @@ function profile(app, opened, latest, options, work) {
   const form = node('form', {}, fields);
 
   function edited() {
-    session.edits.set(key, {bot, name: name.value, instructions: instructions.value, policy});
+    edits.set(key, {bot, name: name.value, instructions: instructions.value, policy});
     update();
   }
   function change(part, redraw = false) {
@@ -163,7 +115,7 @@ function profile(app, opened, latest, options, work) {
     awake.hidden = isBlocked || !locked;
     show(problem, failed && !rejected ? failed : !bot.config_version && !changed ? text.versionMissing : '');
     conflict.hidden = !changed;
-    unsaved.hidden = changed || !session.edits.has(key);
+    unsaved.hidden = changed || !edits.has(key);
     reload.disabled = reloading;
     fields.disabled = work.busy;
     save.disabled = work.busy || reading || stale || wrong || locked || changed || reloading || !bot.config_version || !name.value.trim();
@@ -178,14 +130,14 @@ function profile(app, opened, latest, options, work) {
     failed = '';
     work.set(true);
     try {
-      await ask('update', {bot: bot.bot, route: bot.route, config_version: bot.config_version, ...wanted}, signal, registeredOf);
-      session.edits.delete(key);
+      await desk.update(bot, wanted, signal);
+      edits.delete(key);
       go.chat({...latest(), ...wanted});
       void refresh();
       return;
     } catch (error) {
       if (signal.aborted || lost(error)) return;
-      rejected = error instanceof Refused && error.kind === 'stale';
+      rejected = refusedAs(error, 'stale');
       failed = didNothing(error) ? text.offline : text.saveFailed;
     }
     saving = false;
@@ -203,66 +155,4 @@ function profile(app, opened, latest, options, work) {
     stale = true;
     update();
   }};
-}
-
-export function openSettings(app, bot) {
-  const {text, signal, ask, lost, go} = app;
-  let latest = bot;
-  let form = null;
-  const work = oneAtATime();
-  const heading = node('h2', {tabIndex: -1}, text.edit);
-  const trouble = node('p');
-  const again = button(text.retry, {onclick: () => void load()});
-  const down = node('div', {role: 'alert', className: 'stack retry', hidden: true}, trouble, again);
-  const waiting = node('p', {role: 'status', className: 'note'}, text.loading);
-  const place = node('div');
-
-  async function load() {
-    again.disabled = true;
-    waiting.hidden = !!form;
-    try {
-      const options = await ask('options', {}, signal, optionsOf);
-      const missing = options.unavailable.map(name => name === 'models' ? text.deerflowModels : text[name] ?? name);
-      show(trouble, missing.length ? `${text.catalogUnavailable}: ${missing.join(', ')}` : '');
-      if (form) form.offer(options);
-      else {
-        form = profile(app, bot, () => latest, options, work);
-        place.replaceChildren(form.element);
-      }
-    } catch (error) {
-      if (signal.aborted || lost(error)) return;
-      show(trouble, text.offline);
-      form?.expire();
-    }
-    waiting.hidden = true;
-    down.hidden = !trouble.textContent;
-    again.disabled = false;
-  }
-  return {
-    element: node('div', {}, topBar(app, bot).element, node('div', {className: 'settings'}, heading, down, waiting, place, removal(app, bot, work))),
-    start: () => void load(),
-    focus: () => heading,
-    update(bots) {
-      const found = latestOf(bots, bot);
-      if (!found || found.deleting) return go.gone();
-      latest = found;
-      form?.update();
-    },
-  };
-}
-
-/** A Bot whose deletion stopped half-way. Only a new deletion can finish it. */
-export function openRemoval(app, bot) {
-  const {text, go} = app;
-  const heading = node('h2', {tabIndex: -1}, nameOf(bot));
-  const state = node('p', {role: 'status'});
-  const remove = removal(app, bot);
-  function update(bots) {
-    const found = bots ? latestOf(bots, bot) : bot;
-    if (!found?.deleting) return go.home();
-    remove.hidden = found.phase !== 'blocked';
-    show(state, remove.hidden ? text.deleting : text.cleanupFailed);
-  }
-  update();
-  return {element: node('div', {}, topBar(app, bot).element, node('div', {className: 'settings'}, heading, state, remove)), update, focus: () => heading};
 }

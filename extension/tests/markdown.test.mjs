@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {afterEach, beforeEach, test} from 'node:test';
 
-import {markdownView} from '../deerflow_extension_bots/static/markdown.mjs';
+import {markdownView} from '../deerflow_extension_bots/static/markdown/view.mjs';
 import {closePage, newPage} from './dom.mjs';
 
 let opened;

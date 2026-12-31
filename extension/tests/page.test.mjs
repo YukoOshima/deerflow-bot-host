@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readdirSync, readFileSync} from 'node:fs';
 import {test} from 'node:test';
 
-import {framesOf, kindOf} from '../deerflow_extension_bots/static/api.mjs';
+import {framesOf, kindOf} from '../deerflow_extension_bots/static/desk/client.mjs';
 import {textFor} from '../deerflow_extension_bots/static/text.mjs';
 import {ALDER, start, stop} from './harness.mjs';
 
@@ -50,6 +50,6 @@ test('both languages have the same texts, and every text that the page names exi
   assert.deepEqual(keys(en), keys(zh));
   const folder = new URL('../deerflow_extension_bots/static/', import.meta.url);
   const used = new Set();
-  for (const file of readdirSync(folder)) for (const [, name] of readFileSync(new URL(file, folder), 'utf8').matchAll(/\btext\.(?!mjs)([a-zA-Z_]+)/g)) used.add(name);
+  for (const file of readdirSync(folder, {recursive: true}).filter(name => name.endsWith('.mjs'))) for (const [, name] of readFileSync(new URL(file, folder), 'utf8').matchAll(/\btext\.(?!mjs)([a-zA-Z_]+)/g)) used.add(name);
   assert.deepEqual([...used].filter(name => !(name in en)), []);
 });
