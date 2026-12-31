@@ -32,6 +32,7 @@ assets = [
     "unit/launch.py",
     "unit/native_model.py",
     "unit/native_tools.py",
+    "unit/ov_outbox.py",
 ]
 development = [
     "drills/",

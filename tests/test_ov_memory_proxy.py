@@ -1,0 +1,1264 @@
+"""Comprehensive offline & real subprocess `SIGKILL` verification suite for OpenViking Memory Proxy.
+
+Covers:
+1. Cross-language v1/v2 `df_<48-hex>` session ID & 8-byte BE `sequence_digest` parity (Python + Node 24 TS).
+2. `ov_memory_proxy.shared()` HTTPS enforcement, fail-closed bad config handling, `BOT_OV_API_KEY` env stripping,
+   and Host-locked `ov_memory.db` (`wal/full` + `secure_delete=ON`).
+3. Real child-process `os.kill(pid, signal.SIGKILL)` tests:
+   - `SIGKILL` before outbox `COMMIT` -> 0 rows after reopen (`wal/full` verified).
+   - `SIGKILL` after Proxy committed batch to `:1933` before child recorded `flushed` -> next boot replays
+     `inflight` row -> Proxy returns `duplicate_ignored` -> exact 1 stored message (0 duplicates) on `:1933`
+     and `ov_flushed == outbox_committed == 1`.
+   - `SIGKILL` of Proxy/Host process -> `ov_memory.db` (`wal/full`) retains `proxy_receipts` and `unit_sessions`
+     across restart so post-restart replay deduplicates cleanly and `erase_unit` still erases `:1933`.
+4. Two-tier metric split (`outbox_committed` vs `ov_flushed`) during `:1933` outage + S3 drain convergence (`1/1`)
+   and `/api/bot-unit/health` + `/api/bot-unit/drain` runtime-agnostic probes.
+5. External thread (`ext-*` / `external`) `403` isolation, `CONCURRENT` connection cap (`429`), active socket
+   `SHUT_RDWR` on `revoke()`, and zero `X-API-Key` leakage even when `:1933` echoes secrets in upstream errors.
+6. Host Control-Plane (`Host` + `Pump` + `ProcessRuntime`) S3 drain key-revocation ordering, `Pump.revoke()`
+   immediate revocation, and fail-closed `erase_unit` (`500` -> `blocked` -> retry -> verifiable `proof_sha256`
+   tombstone receipt with neighbour Bot untouched).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+import pytest
+
+from bot_host.edge.host import Host
+from bot_host.edge.pump import Pump
+from bot_host.units import model_proxy, ov_memory_proxy
+from bot_host.units.ov_memory_proxy import MemoryProxy
+from bot_host.units.ov_session_id import (
+    canonical_peer_id,
+    message_signature,
+    sequence_digest,
+    session_id,
+)
+from bot_host.units.runtime import ProcessRuntime
+from drills.fixtures import until
+from unit.ov_outbox import OutboxFlusher, UnitOutboxStore
+
+TESTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TESTS_DIR.parent
+
+
+@pytest.fixture(autouse=True)
+def clean_ov_shared(monkeypatch):
+    for name in (
+        "BOT_OV_API_KEY",
+        "BOT_OV_BASE_URL",
+        "BOT_OV_TENANT_ID",
+        "BOT_OV_OWNER_USER_ID",
+        "BOT_OV_DEFAULT_PEER_ID",
+        "BOT_MODEL_API_KEY",
+        "BOT_MODEL_BASE_URL",
+        "BOT_MODEL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(ov_memory_proxy, "_shared", None)
+    monkeypatch.setattr(model_proxy, "_shared", None)
+    yield
+    if ov_memory_proxy._shared is not None:
+        ov_memory_proxy._shared.close()
+        monkeypatch.setattr(ov_memory_proxy, "_shared", None)
+    if model_proxy._shared is not None:
+        model_proxy._shared.close()
+        monkeypatch.setattr(model_proxy, "_shared", None)
+
+
+class MockOpenVikingServer:
+    """In-memory OpenViking `:1933` stand-in supporting outages, delete failures, and recall holds."""
+
+    def __init__(self, api_key_to_user: dict[str, tuple[str, str]]) -> None:
+        self._keys = dict(api_key_to_user)
+        self._lock = threading.Lock()
+        self.sessions: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        self.commits: dict[tuple[str, str, str], int] = {}
+        self.append_calls = 0
+        self.tombstones: list[dict[str, Any]] = []
+        self.seen_idempotency_keys: list[str] = []
+        self.available = True
+        self.fail_status: int | None = None
+        self.fail_delete_status: int | None = None
+        self.hold_recall = threading.Event()
+        self.hold_recall.set()
+        self.recall_entered = threading.Event()
+
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+            def _reply(self, status: int, payload: dict[str, Any]) -> None:
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.close_connection = True
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _read_json(self) -> dict[str, Any]:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0:
+                    return {}
+                return json.loads(self.rfile.read(length).decode("utf-8"))
+
+            def _auth(self) -> tuple[str, str] | None:
+                key = self.headers.get("X-API-Key", "")
+                return server._keys.get(key)
+
+            def do_GET(self) -> None:
+                path = urlsplit(self.path).path
+                if path == "/health":
+                    if not server.available:
+                        return self._reply(503, {"status": "unavailable"})
+                    return self._reply(200, {"status": "ok"})
+                self._reply(404, {"error": "not found"})
+
+            def do_POST(self) -> None:
+                raw_key = self.headers.get("X-API-Key", "")
+                if not server.available:
+                    return self._reply(503, {"error": f"openviking unavailable (echo={raw_key})"})
+                if server.fail_status is not None:
+                    return self._reply(server.fail_status, {"error": f"forced error (key={raw_key})"})
+                principal = self._auth()
+                if principal is None:
+                    return self._reply(401, {"error": f"invalid USER API key {raw_key}"})
+                account_id, user_id = principal
+                path = urlsplit(self.path).path
+                body = self._read_json()
+
+                if path.startswith("/api/v1/sessions/") and path.endswith("/messages"):
+                    parts = path.split("/")
+                    if len(parts) != 6:
+                        return self._reply(400, {"error": "bad session path"})
+                    sid = parts[4]
+                    messages = body.get("messages", [])
+                    idem = self.headers.get("Idempotency-Key", "")
+                    with server._lock:
+                        server.append_calls += 1
+                        if idem:
+                            server.seen_idempotency_keys.append(idem)
+                        bucket = server.sessions.setdefault((account_id, user_id, sid), [])
+                        bucket.extend(messages)
+                        count = len(bucket)
+                    return self._reply(200, {"session_id": sid, "appended": len(messages), "total": count})
+
+                if path.startswith("/api/v1/sessions/") and path.endswith("/commit"):
+                    parts = path.split("/")
+                    if len(parts) != 6:
+                        return self._reply(400, {"error": "bad session path"})
+                    sid = parts[4]
+                    with server._lock:
+                        key = (account_id, user_id, sid)
+                        server.commits[key] = server.commits.get(key, 0) + 1
+                        commit_no = server.commits[key]
+                    return self._reply(200, {"session_id": sid, "commit": commit_no})
+
+                if path == "/api/v1/memory/recall":
+                    if not server.hold_recall.is_set():
+                        server.recall_entered.set()
+                        server.hold_recall.wait(timeout=10.0)
+                    query = str(body.get("query", "")).lower()
+                    target_sid = body.get("session_id")
+                    hits: list[dict[str, Any]] = []
+                    with server._lock:
+                        for (acc, uid, sid), msgs in server.sessions.items():
+                            if (acc, uid) != (account_id, user_id):
+                                continue
+                            if target_sid and sid != target_sid:
+                                continue
+                            for msg in msgs:
+                                text = str(msg.get("content", ""))
+                                if not query or any(tok in text.lower() for tok in query.split()):
+                                    hits.append({
+                                        "uri": f"viking://user/memories/{sid}",
+                                        "content": text,
+                                        "category": "memory",
+                                        "score": 0.9,
+                                    })
+                    return self._reply(200, {"results": hits[: int(body.get("top_k", 8))]})
+
+                self._reply(404, {"error": "not found"})
+
+            def do_DELETE(self) -> None:
+                raw_key = self.headers.get("X-API-Key", "")
+                if not server.available:
+                    return self._reply(503, {"error": f"openviking unavailable ({raw_key})"})
+                if server.fail_delete_status is not None:
+                    return self._reply(server.fail_delete_status, {"error": f"delete failed ({raw_key})"})
+                principal = self._auth()
+                if principal is None:
+                    return self._reply(401, {"error": "invalid USER API key"})
+                account_id, user_id = principal
+                path = urlsplit(self.path).path
+                if path.startswith("/api/v1/sessions/"):
+                    sid = path.split("/")[4]
+                    with server._lock:
+                        removed_msgs = len(server.sessions.pop((account_id, user_id, sid), []))
+                        server.commits.pop((account_id, user_id, sid), None)
+                        deleted_at = int(time.time())
+                        raw = f"{account_id}\x00{user_id}\x00{sid}\x00{removed_msgs}\x00{deleted_at}".encode("utf-8")
+                        tombstone = {
+                            "session_id": sid,
+                            "account_id": account_id,
+                            "user_id": user_id,
+                            "removed_messages": removed_msgs,
+                            "deleted_at": deleted_at,
+                            "tombstone_hash": hashlib.sha256(raw).hexdigest(),
+                        }
+                        server.tombstones.append(tombstone)
+                    return self._reply(200, {"status": "deleted", "tombstone": tombstone})
+                self._reply(404, {"error": "not found"})
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._httpd.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self._httpd.server_port}"
+        self._thread = threading.Thread(target=self._httpd.serve_forever, name="mock-ov-1933", daemon=True)
+        self._thread.start()
+
+    def session_messages(self, account_id: str, user_id: str, sid: str) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self.sessions.get((account_id, user_id, sid), []))
+
+    def total_messages(self) -> int:
+        with self._lock:
+            return sum(len(v) for v in self.sessions.values())
+
+    def close(self) -> None:
+        self.hold_recall.set()
+        self._httpd.shutdown()
+        self._httpd.server_close()
+
+
+@pytest.fixture
+def ov_server():
+    ov = MockOpenVikingServer({
+        "ov-secret-alice-9911": ("acme", "alice"),
+        "ov-secret-bob-2233": ("globex", "bob"),
+        "ov-secret-host-7788": ("acme", "default"),
+    })
+    yield ov
+    ov.close()
+
+
+def _subproc_env() -> dict[str, str]:
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}
+    env["PYTHONPATH"] = os.pathsep.join([str(REPO_ROOT), str(REPO_ROOT / "unit"), *sys.path])
+    return env
+
+
+# --- 1. Cross-language shared vectors & config security ---------------------
+
+
+def test_shared_vectors_match_python_and_node_ts() -> None:
+    vectors = json.loads((TESTS_DIR / "shared_vectors.json").read_text(encoding="utf-8"))
+    for case in vectors["canonical_peer_id"]:
+        assert canonical_peer_id(case["agent_name"], case["default_peer_id"]) == case["expected"]
+    for case in vectors["session_id"]:
+        assert (
+            session_id(
+                case["owner_user_id"],
+                case["peer_id"],
+                case["thread_id"],
+                tenant_id=case["tenant_id"],
+            )
+            == case["expected"]
+        )
+    for case in vectors["sequence_digest"]:
+        assert sequence_digest(case["signatures"]) == case["expected"]
+
+    done = subprocess.run(
+        ["node", "--experimental-strip-types", "--test", "ts_client/client.test.ts"],
+        cwd=TESTS_DIR,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert done.returncode == 0, f"stdout={done.stdout}\nstderr={done.stderr}"
+
+
+def test_configuration_https_enforcement_env_stripping_and_host_lock(tmp_path: Path, monkeypatch, ov_server) -> None:
+    secret = "ov-secret-host-7788"
+    monkeypatch.setenv("BOT_OV_API_KEY", secret)
+    monkeypatch.setenv("BOT_OV_BASE_URL", "http://openviking.example:1933")
+
+    # Bad settings raise on every call and create neither control.db nor ov_memory.db.
+    for _ in range(2):
+        with pytest.raises(ValueError, match="https"):
+            Host(tmp_path / "bad_state")
+    assert not (tmp_path / "bad_state" / "control.db").exists()
+    assert not (tmp_path / "bad_state" / "ov_memory.db").exists()
+
+    # Valid loopback URL initializes ov_memory.db with wal/full + secure_delete and strips BOT_OV_API_KEY.
+    monkeypatch.setenv("BOT_OV_BASE_URL", ov_server.url)
+    monkeypatch.setenv("BOT_OV_TENANT_ID", "acme")
+    proxy = ov_memory_proxy.shared(tmp_path / "state")
+    assert proxy is not None
+    try:
+        assert "BOT_OV_API_KEY" not in os.environ
+        assert secret not in str(dict(os.environ))
+        assert (tmp_path / "state" / "ov_memory.db").is_file()
+
+        # Verify PRAGMAs on ov_memory.db and exclusive lock contention.
+        journal = proxy._db.execute("PRAGMA journal_mode;").fetchone()[0]
+        sync_val = proxy._db.execute("PRAGMA synchronous;").fetchone()[0]
+        sec_del = proxy._db.execute("PRAGMA secure_delete;").fetchone()[0]
+        assert (str(journal).lower(), int(sync_val), int(sec_del)) == ("wal", 2, 1)
+
+        with pytest.raises(BlockingIOError):
+            MemoryProxy(ov_server.url, tmp_path / "state" / "ov_memory.db", ov_api_key=secret)
+    finally:
+        proxy.close()
+
+
+# --- 2. Real child-process `os.kill(pid, signal.SIGKILL)` durability tests ---
+
+
+def test_real_sigkill_before_outbox_commit_leaves_zero_rows(tmp_path: Path) -> None:
+    db_path = tmp_path / "unit" / "db" / "deerflow.db"
+    script = """
+import sys, time
+from pathlib import Path
+from unit.ov_outbox import UnitOutboxStore, session_id
+
+store = UnitOutboxStore(Path(sys.argv[1]))
+assert store.durability_mode() == "wal/full"
+sid = session_id("alice", "deerflow", "bot-heron", tenant_id="acme")
+
+def hold_before_commit():
+    print("READY_BEFORE_COMMIT", flush=True)
+    time.sleep(60)
+
+store.commit_turn_and_outbox(
+    unit_scope="heron",
+    session_id=sid,
+    peer_id="deerflow",
+    thread_id="bot-heron",
+    turn_id="t-uncommitted",
+    request_id="req-uncommitted",
+    reply_text="Uncommitted answer",
+    messages=[{"id": "m1", "role": "user", "content": "cedar"}],
+    before_commit_hook=hold_before_commit,
+)
+"""
+    child = subprocess.Popen(
+        [sys.executable, "-c", script, str(db_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=_subproc_env(),
+    )
+    try:
+        line = child.stdout.readline().strip()
+        assert line == "READY_BEFORE_COMMIT", child.stderr.read()
+        os.kill(child.pid, signal.SIGKILL)
+        assert child.wait(timeout=10) == -signal.SIGKILL
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+    reopened = UnitOutboxStore(db_path)
+    try:
+        assert reopened.durability_mode() == "wal/full"
+        assert reopened.turn_count() == 0
+        metrics = reopened.metrics()
+        assert metrics.outbox_committed == 0
+        assert metrics.ov_flushed == 0
+        assert metrics.pending == 0
+    finally:
+        reopened.close()
+
+
+def test_real_sigkill_after_proxy_commit_before_unit_flushed_replays_without_duplicates(
+    tmp_path: Path, ov_server: MockOpenVikingServer
+) -> None:
+    alice_secret = "ov-secret-alice-9911"
+    proxy = MemoryProxy(ov_server.url, tmp_path / "ov_memory.db", ov_api_key=alice_secret)
+    unit_db = tmp_path / "units" / "heron" / "db" / "deerflow.db"
+    sid = session_id("alice", "deerflow", "bot-heron", tenant_id="acme")
+    try:
+        boot1_key = proxy.admit("heron", owner_user_id="alice", tenant_id="acme")
+
+        boot1_script = """
+import sys, time
+from pathlib import Path
+from unit.ov_outbox import OutboxFlusher, UnitOutboxStore
+
+db_path, proxy_url, mem_key, sid = sys.argv[1:5]
+store = UnitOutboxStore(Path(db_path))
+store.commit_turn_and_outbox(
+    unit_scope="heron",
+    session_id=sid,
+    peer_id="deerflow",
+    thread_id="bot-heron",
+    turn_id="turn-1",
+    request_id="req-1",
+    reply_text="Noted cedar.",
+    messages=[
+        {"id": "m1", "role": "user", "content": "I prefer cedar notebooks"},
+        {"id": "m2", "role": "assistant", "content": "Noted cedar."},
+    ],
+)
+flusher = OutboxFlusher(store, f"{proxy_url}/v1/memory", mem_key)
+
+def crash_window(row, data):
+    print(f"PROXY_COMMITTED:{data['status']}:{data['receipt_id']}", flush=True)
+    time.sleep(60)
+
+flusher.flush_once(after_http_before_mark_hook=crash_window)
+"""
+        child1 = subprocess.Popen(
+            [sys.executable, "-c", boot1_script, str(unit_db), proxy.url, boot1_key, sid],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=_subproc_env(),
+        )
+        try:
+            banner = child1.stdout.readline().strip()
+            assert banner.startswith("PROXY_COMMITTED:committed:rcpt_"), child1.stderr.read()
+            first_receipt_id = banner.split(":", 2)[2]
+            # OpenViking `:1933` already accepted & committed the batch before SIGKILL hits the unit.
+            assert len(ov_server.session_messages("acme", "alice", sid)) == 2
+            assert ov_server.append_calls == 1
+            os.kill(child1.pid, signal.SIGKILL)
+            assert child1.wait(timeout=10) == -signal.SIGKILL
+        finally:
+            if child1.poll() is None:
+                child1.kill()
+                child1.wait()
+
+        # Before boot 2 replays, local unit DB still has `inflight` row (`ov_flushed == 0`).
+        mid_store = UnitOutboxStore(unit_db)
+        try:
+            mid = mid_store.metrics()
+            assert mid.outbox_committed == 1
+            assert mid.ov_flushed == 0
+            assert mid.inflight == 1
+        finally:
+            mid_store.close()
+
+        # Boot 2 gets a fresh MEMORY_KEY; old boot1_key is immediately 401.
+        boot2_key = proxy.admit("heron", owner_user_id="alice", tenant_id="acme")
+        assert httpx.get(
+            f"{proxy.url}/v1/memory/health",
+            headers={"Authorization": f"Bearer {boot1_key}"},
+            trust_env=False,
+        ).status_code == 401
+
+        boot2_script = """
+import json, sys
+from pathlib import Path
+from unit.ov_outbox import OutboxFlusher, UnitOutboxStore
+
+db_path, proxy_url, mem_key = sys.argv[1:4]
+store = UnitOutboxStore(Path(db_path))
+flusher = OutboxFlusher(store, f"{proxy_url}/v1/memory", mem_key)
+seen = []
+flushed, failed = flusher.flush_once(after_http_before_mark_hook=lambda row, data: seen.append(data))
+m = store.metrics()
+print(json.dumps({
+    "flushed": flushed,
+    "failed": failed,
+    "seen": seen,
+    "outbox_committed": m.outbox_committed,
+    "ov_flushed": m.ov_flushed,
+    "pending": m.pending,
+    "inflight": m.inflight,
+}), flush=True)
+store.close()
+"""
+        done = subprocess.run(
+            [sys.executable, "-c", boot2_script, str(unit_db), proxy.url, boot2_key],
+            capture_output=True,
+            text=True,
+            env=_subproc_env(),
+            check=True,
+            timeout=15,
+        )
+        outcome = json.loads(done.stdout.strip())
+        assert (outcome["flushed"], outcome["failed"]) == (1, 0)
+        assert outcome["seen"][0]["status"] == "duplicate_ignored"
+        assert outcome["seen"][0]["receipt_id"] == first_receipt_id
+        assert outcome["outbox_committed"] == 1
+        assert outcome["ov_flushed"] == 1
+        assert outcome["pending"] == 0 and outcome["inflight"] == 0
+
+        # Zero duplicate appends or commits on OpenViking `:1933`.
+        assert ov_server.append_calls == 1
+        assert ov_server.commits[("acme", "alice", sid)] == 1
+        assert len(ov_server.session_messages("acme", "alice", sid)) == 2
+    finally:
+        proxy.close()
+
+
+def test_real_sigkill_of_proxy_process_preserves_receipts_and_sessions_across_restart(
+    tmp_path: Path, ov_server: MockOpenVikingServer
+) -> None:
+    alice_secret = "ov-secret-alice-9911"
+    ledger_path = tmp_path / "host" / "ov_memory.db"
+    sid = session_id("alice", "deerflow", "bot-heron", tenant_id="acme")
+    msgs = [{"id": "m-restart-1", "role": "user", "content": "Persistent proxy ledger test"}]
+    digest = sequence_digest([message_signature(m) for m in msgs])
+
+    proxy_script = """
+import json, sys, time
+from pathlib import Path
+from bot_host.units.ov_memory_proxy import MemoryProxy
+
+ov_url, db_path, ov_key = sys.argv[1:4]
+proxy = MemoryProxy(ov_url, Path(db_path), ov_api_key=ov_key)
+unit_key = proxy.admit("heron", owner_user_id="alice", tenant_id="acme")
+print(json.dumps({"url": proxy.url, "key": unit_key}), flush=True)
+time.sleep(60)
+"""
+    proxy_proc = subprocess.Popen(
+        [sys.executable, "-c", proxy_script, ov_server.url, str(ledger_path), alice_secret],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=_subproc_env(),
+    )
+    try:
+        info = json.loads(proxy_proc.stdout.readline().strip())
+        resp = httpx.post(
+            f"{info['url']}/v1/memory/outbox/batch",
+            headers={"Authorization": f"Bearer {info['key']}"},
+            json={
+                "unit_scope": "heron",
+                "thread_id": "bot-heron",
+                "peer_id": "deerflow",
+                "session_id": sid,
+                "sequence_digest": digest,
+                "messages": msgs,
+            },
+            trust_env=False,
+        )
+        assert resp.status_code == 200
+        first_data = resp.json()
+        assert first_data["status"] == "committed"
+        assert ov_server.total_messages() == 1
+        assert ov_server.append_calls == 1
+
+        # Hard-kill the Host/Proxy process with SIGKILL (no close(), no checkpoint).
+        os.kill(proxy_proc.pid, signal.SIGKILL)
+        assert proxy_proc.wait(timeout=10) == -signal.SIGKILL
+    finally:
+        if proxy_proc.poll() is None:
+            proxy_proc.kill()
+            proxy_proc.wait()
+
+    # Restart MemoryProxy on the exact same ov_memory.db and replay the batch.
+    restarted = MemoryProxy(ov_server.url, ledger_path, ov_api_key=alice_secret)
+    try:
+        new_key = restarted.admit("heron", owner_user_id="alice", tenant_id="acme")
+        replay = httpx.post(
+            f"{restarted.url}/v1/memory/outbox/batch",
+            headers={"Authorization": f"Bearer {new_key}"},
+            json={
+                "unit_scope": "heron",
+                "thread_id": "bot-heron",
+                "peer_id": "deerflow",
+                "session_id": sid,
+                "sequence_digest": digest,
+                "messages": msgs,
+            },
+            trust_env=False,
+        )
+        assert replay.status_code == 200
+        replay_data = replay.json()
+        assert replay_data["status"] == "duplicate_ignored"
+        assert replay_data["receipt_id"] == first_data["receipt_id"]
+        assert ov_server.append_calls == 1
+        assert ov_server.total_messages() == 1
+
+        # `unit_sessions` also survived SIGKILL, so `erase_unit` deletes the remote `:1933` session.
+        receipt = restarted.erase_unit("heron")
+        assert receipt["remote_sessions_deleted"] == 1
+        assert receipt["ledger_rows_deleted"] == 1
+        assert ov_server.total_messages() == 0
+    finally:
+        restarted.close()
+
+
+# --- 3. Two-tier metrics, S3 drain convergence & `/api/bot-unit/health` ------
+
+
+def test_two_tier_metrics_s3_drain_and_unit_health_probe(
+    tmp_path: Path, monkeypatch, ov_server: MockOpenVikingServer
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import unit.bot as unit_bot
+
+    alice_secret = "ov-secret-alice-9911"
+    proxy = MemoryProxy(ov_server.url, tmp_path / "ov_memory.db", ov_api_key=alice_secret)
+    unit_db = tmp_path / "unit" / "db" / "deerflow.db"
+    boot_token = "boot-session-token-123"
+    try:
+        unit_key = proxy.admit("heron", owner_user_id="alice", tenant_id="acme")
+        monkeypatch.setenv("BOT_SESSION", boot_token)
+        monkeypatch.setenv("BOT_UNIT_OUTBOX_DB", str(unit_db))
+        monkeypatch.setattr(unit_bot, "MEMORY_URL", f"{proxy.url}/v1/memory")
+        monkeypatch.setattr(unit_bot, "MEMORY_KEY", unit_key)
+        monkeypatch.setattr(unit_bot, "UNIT_SCOPE", "heron")
+        monkeypatch.setattr(unit_bot, "OV_OWNER_ID", "alice")
+        monkeypatch.setattr(unit_bot, "OV_TENANT_ID", "acme")
+        runtime_probe = unit_bot._OutboxRuntime()
+        monkeypatch.setattr(unit_bot, "_OUTBOX_RUNTIME", runtime_probe)
+
+        app = FastAPI()
+        app.include_router(unit_bot.router)
+        client = TestClient(app)
+        headers = {"x-boot": boot_token}
+
+        # Guarded by `this_boot(request)`.
+        assert client.get("/api/bot-unit/health").status_code == 403
+        assert client.get("/api/bot-unit/health", headers={"x-boot": "wrong"}).status_code == 403
+
+        # OpenViking `:1933` goes offline -> Tier A (`outbox_committed=1`) vs Tier B (`ov_flushed=0`).
+        ov_server.available = False
+        assert httpx.get(
+            f"{proxy.url}/v1/memory/health",
+            headers={"Authorization": f"Bearer {unit_key}"},
+            trust_env=False,
+        ).status_code == 503
+
+        store = runtime_probe.ensure_store()
+        # Stop background thread temporarily so deterministic outage assertion has no background race.
+        if runtime_probe._flusher is not None:
+            runtime_probe._flusher.stop(drain_timeout=0.0)
+        flusher = OutboxFlusher(store, f"{proxy.url}/v1/memory", unit_key)
+        runtime_probe._flusher = flusher
+
+        sid = session_id("alice", "deerflow", "bot-heron", tenant_id="acme")
+        store.commit_turn_and_outbox(
+            unit_scope="heron",
+            session_id=sid,
+            peer_id="deerflow",
+            thread_id="bot-heron",
+            turn_id="t-outage-1",
+            request_id="req-outage-1",
+            reply_text="Saved locally while OV is down",
+            messages=[{"id": "m1", "role": "user", "content": "cedar offline durability"}],
+        )
+        assert flusher.flush_once() == (0, 1)
+
+        health_down = client.get("/api/bot-unit/health", headers=headers)
+        assert health_down.status_code == 200
+        assert health_down.json() == {
+            "durability_mode": "wal/full",
+            "drain_state": "active",
+            "active_tasks": 0,
+            "outbox_committed": 1,
+            "ov_flushed": 0,
+            "outbox_pending": 0,
+            "outbox_failed": 1,
+        }
+
+        # While `:1933` is still down, bounded drain times out cleanly with 504 and marks draining.
+        proxy.begin_drain("heron")
+        drain_fail = client.post("/api/bot-unit/drain", headers=headers, json={"timeout": 0.15})
+        assert drain_fail.status_code == 504
+        assert drain_fail.json()["outcome"] == "timeout"
+        assert drain_fail.json()["drain_state"] == "draining"
+
+        # New admissions are blocked with 503 `gateway_draining` once draining starts.
+        admit_blocked = client.post(
+            "/api/bot-unit/admit",
+            headers=headers,
+            json={"bot": "heron", "thread": "bot-heron", "seq": 2, "text": "late"},
+        )
+        assert admit_blocked.status_code == 503
+        assert admit_blocked.json()["detail"]["code"] == "gateway_draining"
+
+        # OpenViking `:1933` recovers -> S3 drain converges to 1/1 (`ov_flushed == outbox_committed == 1`).
+        ov_server.available = True
+        drain_ok = client.post("/api/bot-unit/drain", headers=headers, json={"timeout": 5.0})
+        assert drain_ok.status_code == 200
+        assert drain_ok.json() == {
+            "outcome": "drained",
+            "durability_mode": "wal/full",
+            "drain_state": "drained",
+            "active_tasks": 0,
+            "outbox_committed": 1,
+            "ov_flushed": 1,
+            "outbox_pending": 0,
+            "outbox_failed": 0,
+        }
+        assert ov_server.total_messages() == 1
+        store.close()
+    finally:
+        proxy.close()
+
+
+# --- 4. External (`ext-*`) 403 isolation, CONCURRENT cap, SHUT_RDWR & redaction ---
+
+
+def test_external_403_isolation_concurrency_shut_rdwr_and_zero_key_leakage(
+    tmp_path: Path, ov_server: MockOpenVikingServer
+) -> None:
+    alice_secret = "ov-secret-alice-9911"
+    bob_secret = "ov-secret-bob-2233"
+    proxy = MemoryProxy(ov_server.url, tmp_path / "ov_memory.db")
+    outbox = UnitOutboxStore(tmp_path / "heron.db")
+    try:
+        heron_key = proxy.admit("heron", owner_user_id="alice", tenant_id="acme", ov_api_key=alice_secret)
+        crane_key = proxy.admit("crane", owner_user_id="bob", tenant_id="globex", ov_api_key=bob_secret)
+
+        # Unit-local outbox rejects external threads before touching SQLite.
+        with pytest.raises(PermissionError, match="External conversation"):
+            outbox.commit_turn_and_outbox(
+                unit_scope="heron",
+                session_id="df_" + "0" * 48,
+                peer_id="deerflow",
+                thread_id="ext-" + "a" * 32,
+                turn_id="t-ext",
+                request_id="req-ext",
+                reply_text="denied",
+                messages=[{"id": "1", "role": "user", "content": "probe"}],
+            )
+        assert outbox.metrics().outbox_committed == 0
+
+        # Proxy rejects external `ext-*` threads and `external` agent/peer on both batch and recall with 403.
+        ext_thread = "ext-" + "b" * 32
+        for payload in (
+            {"unit_scope": "heron", "thread_id": ext_thread, "messages": []},
+            {"unit_scope": "heron", "thread_id": "bot-heron", "peer_id": "external", "messages": []},
+            {"unit_scope": "heron", "thread_id": "bot-heron", "agent_name": "external", "messages": []},
+            {"unit_scope": "crane", "thread_id": "bot-heron", "messages": []},
+            {
+                "unit_scope": "heron",
+                "thread_id": "bot-heron",
+                "session_id": session_id("bob", "deerflow", "bot-heron", tenant_id="globex"),
+                "messages": [],
+            },
+        ):
+            r = httpx.post(
+                f"{proxy.url}/v1/memory/outbox/batch",
+                headers={"Authorization": f"Bearer {heron_key}"},
+                json=payload,
+                trust_env=False,
+            )
+            assert r.status_code == 403, payload
+            assert alice_secret not in r.text and bob_secret not in r.text
+
+        for recall_payload in (
+            {"query": "cedar", "thread_id": ext_thread},
+            {"query": "cedar", "thread_id": "bot-heron", "agent_name": "external"},
+            {"query": "cedar", "unit_scope": "crane", "thread_id": "bot-heron"},
+            {
+                "query": "cedar",
+                "thread_id": "bot-heron",
+                "session_id": session_id("bob", "deerflow", "bot-heron", tenant_id="globex"),
+            },
+        ):
+            r = httpx.post(
+                f"{proxy.url}/v1/memory/recall",
+                headers={"Authorization": f"Bearer {heron_key}"},
+                json=recall_payload,
+                trust_env=False,
+            )
+            assert r.status_code == 403, recall_payload
+
+        # Digest mismatch returns 400; unit DELETE attempt returns 403.
+        bad_digest = httpx.post(
+            f"{proxy.url}/v1/memory/outbox/batch",
+            headers={"Authorization": f"Bearer {heron_key}"},
+            json={
+                "unit_scope": "heron",
+                "thread_id": "bot-heron",
+                "sequence_digest": "0" * 64,
+                "messages": [{"id": "1", "role": "user", "content": "hi"}],
+            },
+            trust_env=False,
+        )
+        assert bad_digest.status_code == 400
+        assert httpx.delete(
+            f"{proxy.url}/v1/memory/sessions/any",
+            headers={"Authorization": f"Bearer {heron_key}"},
+            trust_env=False,
+        ).status_code == 403
+
+        # Upstream error bodies echoing X-API-Key are scrubbed completely (zero secret leakage).
+        ov_server.fail_status = 500
+        err_resp = httpx.post(
+            f"{proxy.url}/v1/memory/recall",
+            headers={"Authorization": f"Bearer {heron_key}"},
+            json={"query": "cedar", "thread_id": "bot-heron"},
+            trust_env=False,
+        )
+        assert err_resp.status_code == 502
+        assert alice_secret not in err_resp.text
+        ov_server.fail_status = None
+
+        # CONCURRENT cap (429) per unit + active socket SHUT_RDWR on revoke().
+        ov_server.hold_recall.clear()
+        ov_server.recall_entered.clear()
+        errors_from_held: list[BaseException] = []
+
+        def _blocking_recall() -> None:
+            try:
+                with httpx.Client(trust_env=False, timeout=10.0) as c:
+                    c.post(
+                        f"{proxy.url}/v1/memory/recall",
+                        headers={"Authorization": f"Bearer {heron_key}"},
+                        json={"query": "cedar", "thread_id": "bot-heron"},
+                    )
+            except BaseException as exc:  # noqa: BLE001
+                errors_from_held.append(exc)
+
+        workers = [threading.Thread(target=_blocking_recall, daemon=True) for _ in range(MemoryProxy.CONCURRENT)]
+        for w in workers:
+            w.start()
+        assert ov_server.recall_entered.wait(timeout=5.0)
+        until(
+            lambda: len(proxy._resolve_unit(heron_key).connections) == MemoryProxy.CONCURRENT,
+            timeout=5.0,
+        )
+
+        # CONCURRENT + 1 on heron gets 429, while neighbour crane is unaffected.
+        over = httpx.get(
+            f"{proxy.url}/v1/memory/health",
+            headers={"Authorization": f"Bearer {heron_key}"},
+            trust_env=False,
+        )
+        assert over.status_code == 429
+        neighbour_ok = httpx.get(
+            f"{proxy.url}/v1/memory/health",
+            headers={"Authorization": f"Bearer {crane_key}"},
+            trust_env=False,
+        )
+        assert neighbour_ok.status_code == 200
+
+        # Revoking heron shuts down open sockets immediately (SHUT_RDWR) and rejects old key with 401.
+        assert proxy.revoke("heron") is True
+        ov_server.hold_recall.set()
+        for w in workers:
+            w.join(timeout=5.0)
+        assert len(errors_from_held) >= 1
+        assert httpx.get(
+            f"{proxy.url}/v1/memory/health",
+            headers={"Authorization": f"Bearer {heron_key}"},
+            trust_env=False,
+        ).status_code == 401
+
+        # Verify secret key never leaked to any SQLite file on disk.
+        for path in tmp_path.rglob("*"):
+            if path.is_file():
+                assert alice_secret.encode("utf-8") not in path.read_bytes()
+                assert bob_secret.encode("utf-8") not in path.read_bytes()
+    finally:
+        ov_server.hold_recall.set()
+        outbox.close()
+        proxy.close()
+
+
+# --- 5. Host Control-Plane drain ordering, revoke & fail-closed erase_unit ----
+
+
+class _OutboxSimUnit(ProcessRuntime):
+    """Fast ProcessRuntime stand-in exercising real `_brokered`, `pause`, `destroy`, and `UnitOutboxStore`."""
+
+    seen_envs: dict[str, dict[str, str]] = {}
+    key_alive_during_drain: dict[str, bool] = {}
+
+    def resume(self) -> None:
+        if self.child or not self.lease:
+            raise RuntimeError("resume requires an attached stopped unit")
+        env = {"PATH": os.environ.get("PATH", "")}
+        self._brokered(env)
+        type(self).seen_envs[self.root.name] = dict(env)
+        self._current_env = env
+        self.child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.client = httpx.Client(base_url="http://127.0.0.1:9", trust_env=False)
+        self.boots += 1
+
+    def record_simulated_turn(self, text: str) -> str:
+        env = self._current_env
+        store = UnitOutboxStore(self.root / "db" / "deerflow.db")
+        try:
+            sid = session_id(
+                env["BOT_OV_OWNER_ID"],
+                "deerflow",
+                f"bot-{self.root.name}",
+                tenant_id=env.get("BOT_OV_TENANT_ID"),
+            )
+            store.commit_turn_and_outbox(
+                unit_scope=env["BOT_UNIT_SCOPE"],
+                session_id=sid,
+                peer_id="deerflow",
+                thread_id=f"bot-{self.root.name}",
+                turn_id=f"turn-{self.boots}-{text}",
+                request_id=f"req-{self.boots}-{text}",
+                reply_text=f"Ack: {text}",
+                messages=[{"id": f"m-{text}", "role": "user", "content": text}],
+            )
+            return sid
+        finally:
+            store.close()
+
+    def drain(self, timeout=40, grace=20):
+        if self.status() != "running":
+            return "exited"
+        mem_proxy = self.memory_proxy or ov_memory_proxy.shared()
+        env = self._current_env
+        if mem_proxy and "MEMORY_KEY" in env:
+            mem_proxy.begin_drain(self.root)
+            health = httpx.get(
+                f"{env['MEMORY_URL']}/health",
+                headers={"Authorization": f"Bearer {env['MEMORY_KEY']}"},
+                trust_env=False,
+            )
+            type(self).key_alive_during_drain[self.root.name] = (
+                health.status_code == 200 and health.json().get("draining") is True
+            )
+            store = UnitOutboxStore(self.root / "db" / "deerflow.db")
+            try:
+                ok = OutboxFlusher(store, env["MEMORY_URL"], env["MEMORY_KEY"]).drain(timeout=5.0)
+                return "drained" if ok else "timeout"
+            finally:
+                store.close()
+        return "drained"
+
+
+class _SimPump(Pump):
+    def attempt(self, event):
+        run_id = event["run_id"] or f"run-{self.bot}-{event['seq']}"
+        if not event["run_id"]:
+            self.store.prepare_admission(self.bot, event["seq"], event["attempt"])
+            self.store.record_import(self.bot, event["seq"], run_id, event["attempt"])
+        sid = self.runtime.record_simulated_turn(event["text"])
+        result = self.store.send_once(
+            self.bot,
+            event["seq"],
+            event["route"],
+            reply=f"Recorded:{sid}",
+            run_id=run_id,
+            status="success",
+        )
+        assert result.status == "accepted"
+        return True
+
+
+def test_host_control_plane_drain_key_order_revoke_and_fail_closed_erase_unit(
+    tmp_path: Path, monkeypatch, ov_server: MockOpenVikingServer
+) -> None:
+    host_secret = "ov-secret-host-7788"
+    monkeypatch.setenv("BOT_OV_API_KEY", host_secret)
+    monkeypatch.setenv("BOT_OV_BASE_URL", ov_server.url)
+    monkeypatch.setenv("BOT_OV_TENANT_ID", "acme")
+    _OutboxSimUnit.seen_envs = {}
+    _OutboxSimUnit.key_alive_during_drain = {}
+
+    service = Host(tmp_path / "host_state", backend=_OutboxSimUnit, idle=0.15, pump=_SimPump)
+    try:
+        assert "BOT_OV_API_KEY" not in os.environ
+        assert service.memory_proxy is not None
+
+        service.execute("register", "heron", "route-heron")
+        service.execute("register", "crane", "route-crane")
+        service.execute("send", "route-heron", "e1", "heron secret note")
+        service.execute("send", "route-crane", "e2", "crane durable note")
+
+        until(lambda: service.store.receipt("heron", 1)["reply"] is not None, timeout=15)
+        until(lambda: service.store.receipt("crane", 1)["reply"] is not None, timeout=15)
+
+        # Wait for idle S3 drain -> pause() on both Bots.
+        until(
+            lambda: service.pumps["heron"].phase == "stopped" and service.pumps["crane"].phase == "stopped",
+            timeout=15,
+        )
+
+        # Child unit env received per-boot MEMORY_KEY & MEMORY_URL, NEVER BOT_OV_API_KEY.
+        heron_env = _OutboxSimUnit.seen_envs["heron"]
+        assert "MEMORY_KEY" in heron_env and "MEMORY_URL" in heron_env
+        assert host_secret not in json.dumps(heron_env)
+        assert "BOT_OV_API_KEY" not in heron_env
+
+        # MEMORY_KEY stayed alive during `drain()` so outbox flushed to `:1933`, then was revoked in `pause()`.
+        assert _OutboxSimUnit.key_alive_during_drain["heron"] is True
+        assert _OutboxSimUnit.key_alive_during_drain["crane"] is True
+        assert httpx.get(
+            f"{heron_env['MEMORY_URL']}/health",
+            headers={"Authorization": f"Bearer {heron_env['MEMORY_KEY']}"},
+            trust_env=False,
+        ).status_code == 401
+
+        heron_sid = session_id("default", "deerflow", "bot-heron", tenant_id="acme")
+        crane_sid = session_id("default", "deerflow", "bot-crane", tenant_id="acme")
+        assert len(ov_server.session_messages("acme", "default", heron_sid)) == 1
+        assert len(ov_server.session_messages("acme", "default", crane_sid)) == 1
+
+        # Also test Pump.revoke() immediate MEMORY_KEY revocation on a live unit.
+        heron_pump = service.pumps["heron"]
+        live_key = service.memory_proxy.admit(heron_pump.runtime.root)
+        assert service.memory_proxy.has_active_key("heron") is True
+        heron_pump.halted = threading.Event()
+        rev_thread = threading.Thread(target=heron_pump.revoke, args=("token expired", heron_pump.halted), daemon=True)
+        rev_thread.start()
+        until(lambda: not service.memory_proxy.has_active_key("heron"), timeout=5)
+        heron_pump.halted.set()
+        rev_thread.join(timeout=5)
+        heron_pump.revoked.clear()
+        heron_pump.interrupted.clear()
+        assert httpx.get(
+            f"{service.memory_proxy.url}/v1/memory/health",
+            headers={"Authorization": f"Bearer {live_key}"},
+            trust_env=False,
+        ).status_code == 401
+
+        # Also stage 1 extra unflushed local outbox row in heron before delete to prove local outbox purge count.
+        extra_store = UnitOutboxStore(heron_pump.runtime.root / "db" / "deerflow.db")
+        try:
+            extra_store.commit_turn_and_outbox(
+                unit_scope="heron",
+                session_id=heron_sid,
+                peer_id="deerflow",
+                thread_id="bot-heron",
+                turn_id="turn-unflushed",
+                request_id="req-unflushed",
+                reply_text="Pending at delete",
+                messages=[{"id": "m-pending", "role": "user", "content": "unflushed note"}],
+            )
+            assert extra_store.metrics().outbox_committed == 2
+        finally:
+            extra_store.close()
+
+        # Fail-closed delete: `:1933` returns HTTP 500 on DELETE -> Pump parks in `blocked`, retains ledger & files.
+        ov_server.fail_delete_status = 500
+        service.execute("delete", "heron")
+        until(lambda: service.pumps["heron"].phase == "blocked" and not service.pumps["heron"].is_alive(), timeout=15)
+        assert "OpenViking delete failed" in (service.pumps["heron"].error or "")
+        assert service.store.deleting("heron") is True
+        assert heron_pump.runtime.root.exists()
+
+        # `ov_memory.db` retained session tracking & proxy_receipts for retry (fail-closed!).
+        tracked = service.memory_proxy._db.execute(
+            "SELECT COUNT(*) FROM unit_sessions WHERE unit_scope = 'heron'"
+        ).fetchone()[0]
+        assert int(tracked) == 1
+        assert service.memory_proxy.tombstones("heron") == []
+
+        # `:1933` recovers -> retry `delete` -> succeeds idempotently with verifiable SHA-256 tombstone receipt!
+        ov_server.fail_delete_status = None
+        service.execute("delete", "heron")
+        until(lambda: "heron" not in [r["bot"] for r in service.store.catalog()], timeout=15)
+        assert not heron_pump.runtime.root.exists()
+        assert heron_pump.runtime.residue() == []
+        assert ov_server.session_messages("acme", "default", heron_sid) == []
+
+        tombstones = service.memory_proxy.tombstones("heron")
+        assert len(tombstones) == 1
+        receipt = tombstones[0]
+        assert receipt["key_revoked"] is True
+        assert receipt["outbox_rows_deleted"] == 2
+        assert receipt["ledger_rows_deleted"] == 1
+        assert receipt["remote_sessions_deleted"] == 1
+        assert receipt["receipt_id"] == f"tomb_{receipt['proof_sha256'][:24]}"
+
+        remote_json = json.dumps(receipt["remote_tombstones"], sort_keys=True, separators=(",", ":"))
+        expected_proof = hashlib.sha256(
+            "\x00".join([
+                "heron",
+                "default",
+                "acme",
+                "1",
+                "2",
+                "1",
+                remote_json,
+                f"{receipt['erased_at']:.6f}",
+            ]).encode("utf-8")
+        ).hexdigest()
+        assert receipt["proof_sha256"] == expected_proof
+
+        # `control.db` schema remained 100% untouched (no extra tables added).
+        control_tables = {
+            row[0]
+            for row in sqlite3.connect(tmp_path / "host_state" / "control.db").execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        assert not (control_tables & {"proxy_receipts", "unit_sessions", "erasure_tombstones", "memory_outbox"})
+
+        # Neighbour Bot `crane` kept its OpenViking `:1933` session and `ov_memory.db` tracking untouched!
+        assert len(ov_server.session_messages("acme", "default", crane_sid)) == 1
+        crane_tracked = service.memory_proxy._db.execute(
+            "SELECT COUNT(*) FROM unit_sessions WHERE unit_scope = 'crane'"
+        ).fetchone()[0]
+        assert int(crane_tracked) == 1
+    finally:
+        ov_server.fail_delete_status = None
+        service.close()
+
+
+# --- 6. Live TypeScript client roundtrip against `ov_memory_proxy.MemoryProxy` ---
+
+
+def test_ts_client_live_roundtrip_and_external_thread_rejection(
+    tmp_path: Path, ov_server: MockOpenVikingServer
+) -> None:
+    alice_secret = "ov-secret-alice-9911"
+    proxy = MemoryProxy(ov_server.url, tmp_path / "ov_memory.db", ov_api_key=alice_secret)
+    try:
+        unit_key = proxy.admit("heron", owner_user_id="alice", tenant_id="acme")
+        msgs = [{"id": "ts-1", "role": "user", "content": "Cross-runtime cedar note"}]
+        sig = message_signature(msgs[0])
+        script = f"""
+import assert from "node:assert/strict";
+import {{ MemoryProxyClient, canonicalPeerId, sessionId, sequenceDigest }} from "./ts_client/client.ts";
+
+const peer = canonicalPeerId("Planner");
+const sid = sessionId("alice", peer, "bot-heron", "acme");
+const digest = sequenceDigest([{json.dumps(sig)}]);
+
+const client = new MemoryProxyClient({{
+  baseUrl: {json.dumps(proxy.url + "/v1/memory")},
+  memoryKey: {json.dumps(unit_key)},
+  unitScope: "heron",
+}});
+
+const h = await client.health();
+assert.equal(h.status, "ok");
+assert.equal(h.unit_scope, "heron");
+
+const first = await client.submitOutboxBatch({{
+  threadId: "bot-heron",
+  peerId: peer,
+  sessionId: sid,
+  sequenceDigest: digest,
+  messages: {json.dumps(msgs)},
+}});
+assert.equal(first.status, "committed");
+
+const second = await client.submitOutboxBatch({{
+  threadId: "bot-heron",
+  peerId: peer,
+  sessionId: sid,
+  sequenceDigest: digest,
+  messages: {json.dumps(msgs)},
+}});
+assert.equal(second.status, "duplicate_ignored");
+assert.equal(second.receipt_id, first.receipt_id);
+
+const hits = await client.recall({{ query: "cedar", threadId: "bot-heron", agentName: "Planner" }});
+assert.equal(hits.length, 1);
+
+await assert.rejects(
+  () => client.recall({{ query: "cedar", threadId: "ext-0123456789abcdef0123456789abcdef" }}),
+  /HTTP 403/,
+);
+"""
+        done = subprocess.run(
+            ["node", "--experimental-strip-types", "--input-type=module", "-e", script],
+            cwd=TESTS_DIR,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
+        )
+        assert done.returncode == 0, f"stdout={done.stdout}\nstderr={done.stderr}"
+        assert ov_server.total_messages() == 1
+        assert ov_server.append_calls == 1
+    finally:
+        proxy.close()
+
+
+def test_unit_plugin_lifecycle_commits_owner_turns_and_excludes_external_turns(
+    tmp_path: Path, monkeypatch, ov_server: MockOpenVikingServer
+) -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from deerflow_extension_api import TaskInfo, TaskOutcome, TaskStopDetail
+    from langchain_core.messages import AIMessage, HumanMessage
+    import unit.bot as unit_bot
+
+    alice_secret = "ov-secret-alice-9911"
+    proxy = MemoryProxy(ov_server.url, tmp_path / "ov_memory.db", ov_api_key=alice_secret)
+    unit_db = tmp_path / "unit" / "db" / "deerflow.db"
+    try:
+        unit_key = proxy.admit("heron", owner_user_id="alice", tenant_id="acme")
+        monkeypatch.setenv("BOT_UNIT_OUTBOX_DB", str(unit_db))
+        monkeypatch.setattr(unit_bot, "MEMORY_URL", f"{proxy.url}/v1/memory")
+        monkeypatch.setattr(unit_bot, "MEMORY_KEY", unit_key)
+        monkeypatch.setattr(unit_bot, "UNIT_SCOPE", "heron")
+        monkeypatch.setattr(unit_bot, "OV_OWNER_ID", "alice")
+        monkeypatch.setattr(unit_bot, "OV_TENANT_ID", "acme")
+        rt = unit_bot._OutboxRuntime()
+
+        # 1. External conversation turn must NEVER stage or commit to memory_outbox.
+        ext_thread = "ext-" + "c" * 32
+        ext_req = SimpleNamespace(
+            runtime=SimpleNamespace(context={"thread_id": ext_thread, "run_id": "run-ext-1", "agent_name": "external"}),
+            messages=[HumanMessage(content="IM: external probe", id="h-ext-1")],
+        )
+        ext_res = SimpleNamespace(result=[AIMessage(content="Heron: external reply", id="a-ext-1")])
+        rt.stage_owner_turn(ext_req, ext_res)
+        ext_info = TaskInfo(
+            task_id="task-ext-1",
+            run_id="run-ext-1",
+            thread_id=ext_thread,
+            kind="lead",
+            agent_name="external",
+            stop=TaskStopDetail(status="success"),
+        )
+        asyncio.run(rt.on_task_start(None, None, ext_info))
+        assert rt.health_payload()["active_tasks"] == 1
+        asyncio.run(rt.on_task_stop(None, None, ext_info, TaskOutcome.COMPLETED))
+        assert rt.health_payload()["active_tasks"] == 0
+        assert rt.health_payload()["outbox_committed"] == 0
+        assert ov_server.total_messages() == 0
+
+        # 2. Owner conversation turn (`bot-heron`) stages, commits atomically, and flushes on graceful stop.
+        owner_req = SimpleNamespace(
+            runtime=SimpleNamespace(context={"thread_id": "bot-heron", "run_id": "run-own-1", "agent_name": None}),
+            messages=[HumanMessage(content="IM: remember cedar notebooks", id="h-own-1")],
+        )
+        owner_res = SimpleNamespace(result=[AIMessage(content="Heron: noted cedar", id="a-own-1")])
+        owner_info = TaskInfo(
+            task_id="task-own-1",
+            run_id="run-own-1",
+            thread_id="bot-heron",
+            kind="lead",
+            agent_name=None,
+            stop=TaskStopDetail(status="success"),
+        )
+        asyncio.run(rt.on_task_start(None, None, owner_info))
+        rt.stage_owner_turn(owner_req, owner_res)
+        asyncio.run(rt.on_task_stop(None, None, owner_info, TaskOutcome.COMPLETED))
+        asyncio.run(rt.stop())
+
+        verify_store = UnitOutboxStore(unit_db)
+        try:
+            m = verify_store.metrics()
+            assert m.outbox_committed == 1
+            assert m.ov_flushed == 1
+        finally:
+            verify_store.close()
+        assert ov_server.total_messages() == 2
+    finally:
+        proxy.close()
+

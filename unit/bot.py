@@ -3,6 +3,8 @@ import json
 import os
 import re
 import secrets
+import threading
+import time
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -14,18 +16,29 @@ from deerflow_extension_api import (
     AgentRun,
     AgentRunError,
     AgentScope,
+    ExtensionRuntimeDeps,
     MiddlewarePlacement,
     Placement,
+    TaskInfo,
+    TaskOutcome,
     extension,
     require_agent_runs,
 )
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
 from langgraph.errors import GraphBubbleUp
+from ov_outbox import (
+    OutboxFlusher,
+    UnitOutboxStore,
+    canonical_peer_id,
+    is_external_thread,
+    session_id,
+)
 
 DISPLAY_NAME = os.environ.pop('BOT_DISPLAY_NAME', 'Heron')
 INSTRUCTIONS = os.environ.pop('BOT_INSTRUCTIONS', '')
@@ -56,6 +69,198 @@ SENT = 'bot_unit_sent'
 NOTE = '/mnt/user-data/workspace/note.txt'
 GATE = Path('crash-gate').read_text() if Path('crash-gate').exists() else None
 PRAGMAS = ('journal_mode', 'synchronous')
+MEMORY_URL = os.environ.pop('MEMORY_URL', '').strip()
+MEMORY_KEY = os.environ.pop('MEMORY_KEY', '').strip()
+UNIT_SCOPE = os.environ.pop('BOT_UNIT_SCOPE', '').strip() or Path.cwd().name
+OV_OWNER_ID = os.environ.pop('BOT_OV_OWNER_ID', 'default').strip() or 'default'
+OV_TENANT_ID = os.environ.pop('BOT_OV_TENANT_ID', '').strip() or None
+
+
+class _OutboxRuntime:
+    """Thread-safe unit-local `memory_outbox` + runtime-agnostic health & S3 drain coordinator."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._store: UnitOutboxStore | None = None
+        self._flusher: OutboxFlusher | None = None
+        self._drain_state = 'active'
+        self._active_tasks = 0
+        self._idle_event = threading.Event()
+        self._idle_event.set()
+        self._staged_turns: dict[str, tuple[str, list[dict]]] = {}
+
+    def _db_path(self) -> Path:
+        return Path(os.environ.get('BOT_UNIT_OUTBOX_DB', 'db/deerflow.db'))
+
+    def ensure_store(self) -> UnitOutboxStore:
+        with self._lock:
+            db_path = self._db_path()
+            if self._store is not None and self._store.db_path != db_path:
+                if self._flusher is not None:
+                    self._flusher.stop(drain_timeout=0.0)
+                    self._flusher = None
+                self._store.close()
+                self._store = None
+            if self._store is None:
+                self._store = UnitOutboxStore(db_path)
+            if MEMORY_URL and MEMORY_KEY and self._flusher is None:
+                self._flusher = OutboxFlusher(self._store, MEMORY_URL, MEMORY_KEY)
+                self._flusher.start()
+            return self._store
+
+    @property
+    def draining(self) -> bool:
+        with self._lock:
+            return self._drain_state != 'active'
+
+    def stage_owner_turn(self, request, response) -> None:
+        if not (MEMORY_URL and MEMORY_KEY):
+            return
+        ctx = getattr(request.runtime, 'context', None) or {}
+        thread_id = ctx.get('thread_id')
+        run_id = ctx.get('run_id')
+        agent_name = ctx.get('agent_name')
+        if (
+            not isinstance(thread_id, str)
+            or not thread_id.startswith('bot-')
+            or is_external_thread(thread_id, agent_name)
+            or not isinstance(run_id, str)
+            or not run_id
+        ):
+            return
+        ai_msgs = [m for m in getattr(response, 'result', ()) if isinstance(m, AIMessage) and not getattr(m, 'tool_calls', None)]
+        if not ai_msgs:
+            return
+        final_ai = ai_msgs[-1]
+        reply_text = getattr(final_ai, 'text', None) or str(final_ai.content or '')
+        if not reply_text.strip():
+            return
+        humans = [m for m in getattr(request, 'messages', ()) if isinstance(m, HumanMessage)]
+        batch: list[dict] = []
+        if humans:
+            last_human = humans[-1]
+            batch.append({
+                'id': getattr(last_human, 'id', None) or f'{run_id}:user',
+                'role': 'user',
+                'content': getattr(last_human, 'text', None) or str(last_human.content or ''),
+            })
+        batch.append({
+            'id': getattr(final_ai, 'id', None) or f'{run_id}:assistant',
+            'role': 'assistant',
+            'content': reply_text,
+        })
+        with self._lock:
+            self._staged_turns[run_id] = (reply_text, batch)
+
+    def task_started(self, info: TaskInfo) -> None:
+        if info.kind != 'lead':
+            return
+        with self._lock:
+            self._active_tasks += 1
+            self._idle_event.clear()
+
+    def task_stopped(self, info: TaskInfo, outcome: TaskOutcome) -> None:
+        if info.kind != 'lead':
+            return
+        try:
+            with self._lock:
+                staged = self._staged_turns.pop(info.run_id, None)
+            if (
+                staged is not None
+                and MEMORY_URL
+                and MEMORY_KEY
+                and outcome == TaskOutcome.COMPLETED
+                and (info.stop is None or info.stop.status == 'success')
+                and info.thread_id.startswith('bot-')
+                and not is_external_thread(info.thread_id, info.agent_name)
+            ):
+                reply_text, messages = staged
+                peer = canonical_peer_id(info.agent_name)
+                sid = session_id(OV_OWNER_ID, peer, info.thread_id, tenant_id=OV_TENANT_ID)
+                store = self.ensure_store()
+                store.commit_turn_and_outbox(
+                    unit_scope=UNIT_SCOPE,
+                    session_id=sid,
+                    peer_id=peer,
+                    thread_id=info.thread_id,
+                    turn_id=info.run_id,
+                    request_id=info.task_id,
+                    reply_text=reply_text,
+                    messages=messages,
+                )
+                with self._lock:
+                    flusher = self._flusher
+                if flusher is not None:
+                    flusher.notify()
+        finally:
+            with self._lock:
+                self._active_tasks = max(0, self._active_tasks - 1)
+                if self._active_tasks == 0:
+                    self._idle_event.set()
+
+    def health_payload(self) -> dict:
+        store = self.ensure_store()
+        metrics = store.metrics()
+        with self._lock:
+            drain_state = self._drain_state
+            active_tasks = self._active_tasks
+        return {
+            'durability_mode': store.durability_mode(),
+            'drain_state': drain_state,
+            'active_tasks': active_tasks,
+            'outbox_committed': metrics.outbox_committed,
+            'ov_flushed': metrics.ov_flushed,
+            'outbox_pending': metrics.pending + metrics.inflight,
+            'outbox_failed': metrics.failed,
+        }
+
+    def drain(self, timeout: float = 10.0) -> tuple[str, dict]:
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._lock:
+            if self._drain_state == 'active':
+                self._drain_state = 'draining'
+        self._idle_event.wait(timeout=max(0.0, deadline - time.monotonic()))
+        store = self.ensure_store()
+        with self._lock:
+            flusher = self._flusher
+            active_left = self._active_tasks
+        converged = True
+        if flusher is not None:
+            converged = flusher.drain(timeout=max(0.0, deadline - time.monotonic()))
+        else:
+            m = store.metrics()
+            converged = (m.pending + m.inflight + m.failed) == 0
+        outcome = 'drained' if (active_left == 0 and converged) else 'timeout'
+        if outcome == 'drained':
+            with self._lock:
+                self._drain_state = 'drained'
+        payload = {'outcome': outcome, **self.health_payload()}
+        return outcome, payload
+
+    async def start(self, deps: ExtensionRuntimeDeps) -> None:
+        if MEMORY_URL and MEMORY_KEY:
+            await asyncio.to_thread(self.ensure_store)
+
+    async def stop(self) -> None:
+        def _shutdown() -> None:
+            with self._lock:
+                flusher, self._flusher = self._flusher, None
+                store, self._store = self._store, None
+            if flusher is not None:
+                flusher.stop(drain_timeout=5.0)
+            if store is not None:
+                store.close()
+
+        await asyncio.to_thread(_shutdown)
+
+    async def on_task_start(self, app_store, task_store, info: TaskInfo) -> None:
+        self.task_started(info)
+
+    async def on_task_stop(self, app_store, task_store, info: TaskInfo, outcome: TaskOutcome) -> None:
+        await asyncio.to_thread(self.task_stopped, info, outcome)
+
+
+_OUTBOX_RUNTIME = _OutboxRuntime()
 
 
 class UnknownAudience(GraphBubbleUp):
@@ -172,10 +377,16 @@ class Persona(AgentMiddleware):
         return replace(response, result=[kept(msg) for msg in response.result if isinstance(msg, AIMessage)])
 
     def wrap_model_call(self, request, handler):
-        return self._answer(request, handler(self._prepare(request)))
+        response = self._answer(request, handler(self._prepare(request)))
+        if not is_external(request.runtime):
+            _OUTBOX_RUNTIME.stage_owner_turn(request, response)
+        return response
 
     async def awrap_model_call(self, request, handler):
-        return self._answer(request, await handler(self._prepare(request)))
+        response = self._answer(request, await handler(self._prepare(request)))
+        if not is_external(request.runtime):
+            _OUTBOX_RUNTIME.stage_owner_turn(request, response)
+        return response
 
     def _denied(self, request):
         name = request.tool_call['name']
@@ -288,6 +499,22 @@ async def sqlite_levels(request: Request):
     return {**levels, **await asyncio.to_thread(sync_engines)}
 
 
+@router.get('/health')
+async def unit_health(request: Request):
+    """Runtime-agnostic Bot Unit health & two-tier `memory_outbox` probe."""
+    this_boot(request)
+    return await asyncio.to_thread(_OUTBOX_RUNTIME.health_payload)
+
+
+@router.post('/drain')
+async def drain_unit(request: Request, body: dict | None = None):
+    """Stop new unit admissions and flush pending/failed `memory_outbox` rows within *timeout*."""
+    this_boot(request)
+    timeout = float((body or {}).get('timeout', 10.0))
+    outcome, payload = await asyncio.to_thread(_OUTBOX_RUNTIME.drain, timeout)
+    return JSONResponse(status_code=200 if outcome == 'drained' else 504, content=payload)
+
+
 async def start_run(request, event, agent):
     from app.gateway.routers.thread_runs import create_run
     from app.gateway.run_models import RunCreateRequest
@@ -316,6 +543,8 @@ async def start_run(request, event, agent):
 async def admit(request: Request, event: dict):
     """Start the Run of an owner message."""
     this_boot(request)
+    if _OUTBOX_RUNTIME.draining:
+        raise HTTPException(503, {'code': 'gateway_draining', 'message': 'Unit is draining'})
     if not event['thread'].startswith('bot-'):
         raise HTTPException(422, 'not the thread of the owner')
     return await start_run(request, event, 'lead_agent')
@@ -340,6 +569,8 @@ async def admit_external(request: Request, event: dict):
     DeerFlow refuses a Run whose Agent it cannot load.
     """
     this_boot(request)
+    if _OUTBOX_RUNTIME.draining:
+        raise HTTPException(503, {'code': 'gateway_draining', 'message': 'Unit is draining'})
     if not event['thread'].startswith('ext-'):
         raise HTTPException(422, 'not the thread of an external conversation')
     await asyncio.to_thread(define_external, str(request.state.user.id))
@@ -374,3 +605,5 @@ async def change_item(request: Request, change: dict):
 def install(registry, config):
     registry.routers((router,))
     registry.middlewares(Guards())
+    registry.task_lifecycle(_OUTBOX_RUNTIME)
+    registry.service(_OUTBOX_RUNTIME)

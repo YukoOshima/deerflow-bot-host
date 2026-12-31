@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "canonical_peer_id": [
+    {
+      "agent_name": null,
+      "default_peer_id": "deerflow",
+      "expected": "deerflow"
+    },
+    {
+      "agent_name": "Planner",
+      "default_peer_id": "deerflow",
+      "expected": "planner"
+    },
+    {
+      "agent_name": "  deerflow  ",
+      "default_peer_id": "deerflow",
+      "expected": "df-agent-ea44dcc4367369f986dee4986c0d1a3c"
+    },
+    {
+      "agent_name": "research.bot/v2",
+      "default_peer_id": "deerflow",
+      "expected": "df-agent-5121c6e4d786c141f17ca89ff3876add"
+    },
+    {
+      "agent_name": "df-agent-custom",
+      "default_peer_id": "deerflow",
+      "expected": "df-agent-e263580004e16e6de841e8d2dc70b2d7"
+    },
+    {
+      "agent_name": "分析助手",
+      "default_peer_id": "deerflow",
+      "expected": "df-agent-c1ab3a3a639a27ed9370cb8ac38f863f"
+    }
+  ],
+  "session_id": [
+    {
+      "owner_user_id": "alice",
+      "peer_id": "deerflow",
+      "thread_id": "bot-heron",
+      "tenant_id": null,
+      "expected": "df_8e67aade59192aa2f3156a2b4f6dfd17cd7c9c4a4ef71b02"
+    },
+    {
+      "owner_user_id": "alice",
+      "peer_id": "deerflow",
+      "thread_id": "bot-heron",
+      "tenant_id": "acme",
+      "expected": "df_641b430ec4ffee930545dcff2af60892618caa711b510a2d"
+    },
+    {
+      "owner_user_id": "alice",
+      "peer_id": "deerflow",
+      "thread_id": "bot-heron",
+      "tenant_id": "globex",
+      "expected": "df_ded373b9e20dafaa20e4d17996a701246a5a9e64fe63acec"
+    },
+    {
+      "owner_user_id": "default",
+      "peer_id": "planner",
+      "thread_id": "t-001",
+      "tenant_id": null,
+      "expected": "df_b7fe78bb973d12373185b41ef96b4e5c17a027c2f6bf3507"
+    },
+    {
+      "owner_user_id": "用戶甲",
+      "peer_id": "df-agent-c1ab3a3a639a27ed9370cb8ac38f863f",
+      "thread_id": "對話-42",
+      "tenant_id": "租戶A",
+      "expected": "df_80e8922c9c9456c105bc3a43fc4150bec5d441ef513bcd90"
+    },
+    {
+      "owner_user_id": "a\u0000b",
+      "peer_id": "c",
+      "thread_id": "d",
+      "tenant_id": "t1",
+      "expected": "df_7b5a83748185090a794a2330eca5cc08a2567085b64717f3"
+    }
+  ],
+  "sequence_digest": [
+    {
+      "signatures": [],
+      "expected": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "signatures": [
+        "sig-1"
+      ],
+      "expected": "6b98cd42b1d46c4a0611d13c555c981715fbecbbab13f0c7cb5da52f0ab97de0"
+    },
+    {
+      "signatures": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "expected": "9b586e38c6edd92d96b5b55d01abd714777d1eebf25fa9b6452aee37d1e17155"
+    },
+    {
+      "signatures": [
+        "中文簽名",
+        "emoji-🚀"
+      ],
+      "expected": "46722bd6750d92d5320ff73805e4ca11e928d4507857d8ce0399d044cdb4fbf2"
+    }
+  ]
+}
