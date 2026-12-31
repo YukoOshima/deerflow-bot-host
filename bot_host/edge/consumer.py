@@ -72,9 +72,9 @@ def read_messages(client, path):
 
 
 def admit(client, path, event):
-    """Start the Run of a message, or find the one that an earlier attempt started: the key of the message makes a repeat safe.
+    """Start the Run of a message, or find the one that an earlier attempt started.
 
-    DeerFlow looks for the key late. Until the earlier Run has stored its first message, it can answer that the thread is busy.
+    DeerFlow can still answer that the thread is busy while an earlier Run ends. A repeat has the same key, so it starts no second Run.
     """
     for _ in range(ADMISSION_TRIES):
         response = client.post(path, json=event)
