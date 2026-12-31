@@ -22,7 +22,7 @@ from pathlib import Path
 
 RELEASE = Path(__file__).resolve().parent.parent
 PLATFORM = sys.platform
-BACKENDS = ('docker', 'process', 'cells', 'kubernetes')
+BACKENDS = ('docker', 'process', 'cells', 'vefaas_cells', 'kubernetes')
 COMPONENTS = ('edge', 'desk', 'im', 'webhook')
 TOOLS = {'host': 'host.py', 'im': 'im_bridge.py', 'webhook': 'webhook.py', 'recover': 'cloud_recovery.py'}
 SOCKET_LIMIT = 103

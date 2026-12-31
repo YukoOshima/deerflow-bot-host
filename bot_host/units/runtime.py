@@ -411,6 +411,9 @@ class ProcessRuntime:
                 os.kill(int(pid), signal.SIGKILL)
                 time.sleep(.1)
 
+    def _after_remote_destroy(self):
+        """Hook for host-brokered remote state erasure before local root and .lock removal."""
+
     def destroy(self):
         """Remove the unit without starting it, whether it runs, is stopped or lost its host."""
         self.pause()
@@ -418,6 +421,7 @@ class ProcessRuntime:
         self._evict()
         self._hold()
         try:
+            self._after_remote_destroy()
             if self.root.exists():
                 remove_tree(self.root)
         finally:
@@ -527,6 +531,105 @@ class CellRuntime(DockerRuntime):
     def _evict(self):
         super()._evict()
         cells.close_unit(self.root)  # raises when a cell or its network remains
+
+
+class VeFaaSCellRuntime(ProcessRuntime):
+    """A process unit whose native sandbox tools execute remotely in BytePlus/Volcengine veFaaS cells."""
+
+    broker_override = None
+    purge_storage = None
+
+    @property
+    def broker(self):
+        if self.broker_override is not None:
+            return self.broker_override
+        from bot_host.units import vefaas_cells
+
+        return vefaas_cells.shared(self.root.parent.parent)
+
+    def _brokered(self, env):
+        env.update(CELL_KEY=self.broker.admit(self.root), CELL_URL=self.broker.url)
+        return (*super()._brokered(env), *CELL_CONFIG)
+
+    def revoke_access(self):
+        """Invalidate per-boot CELL_KEY immediately without blocking on cloud teardown."""
+        self.broker.revoke_key(self.root, close_sockets=True)
+
+    def drain(self, timeout=40, grace=20):
+        """S3 drain barrier: 503 admission -> revoke WRITE_KEY -> finish runs/mirror -> revoke CELL_KEY & kill cells."""
+        if self.status() != 'running':
+            return 'exited'
+        outcome = None
+        try:
+            with self._limit(timeout + grace):
+                response = self.client.post('/api/lifecycle/drain', headers=self.control)
+                if response.status_code != 404:
+                    checked(response)
+                    if self.sentinel:
+                        self.sentinel.revoke(self.root)
+                    response = self.client.post(
+                        '/api/lifecycle/wait-drained',
+                        headers=self.control,
+                        json={'timeout': timeout},
+                    )
+                    if response.status_code not in (200, 503, 504):
+                        checked(response)
+                    outcome = response.json()['outcome']
+                elif self.sentinel:
+                    self.sentinel.revoke(self.root)
+                self.broker.revoke_and_drain(self.root)
+                return outcome
+        except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError) as error:
+            return f'failed: {type(error).__name__}'
+
+    def _gone(self):
+        """Confirm remote veFaaS sandboxes are mirrored and absent BEFORE ProcessRuntime.pause() releases self.lease."""
+        self.broker.revoke_and_drain(self.root)
+
+    def destroy(self):
+        """Verifiably tear down remote veFaaS sandboxes/snapshots/storage before deleting local root or releasing .lock."""
+        if self.sentinel:
+            self.sentinel.revoke(self.root)
+        self.broker.revoke_key(self.root, close_sockets=True)
+        if not self.lease:
+            self.clear_scratch()
+            self._hold()
+        elif self.scratch.exists():
+            remove_tree(self.scratch)
+        self.sqlite = None
+        try:
+            if self.child:
+                try:
+                    if self.status() == 'running':
+                        self._stop()
+                    self.child.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    self.kill()
+                    self.child.wait(timeout=10)
+                self.child, self.ended = None, self.child
+                if self.client:
+                    self.client.close()
+        finally:
+            if self.catalog:
+                self.catalog.mcp.revoke(self.root)
+                if self.policy and self.policy['model'].startswith('deerflow:'):
+                    self.catalog.models.revoke(self.root)
+            if proxy := model_proxy.shared():
+                proxy.revoke(self.root)
+        self._evict()
+        self.last_s5_delete_receipt = self.broker.delete_unit(self.root, purge_storage=self.purge_storage)
+        self._after_remote_destroy()
+        try:
+            if self.root.exists():
+                remove_tree(self.root)
+        finally:
+            self.lease.close()
+            self.lease = None
+        for suffix in HOST_FILES:
+            self._beside(suffix).unlink(missing_ok=True)
+
+    def residue(self):
+        return super().residue() + self.broker.residue(self.root)
 
 
 NATIVE_MODEL_CONFIG = (('    use: bot:OfflineModel', '    use: native_model:NativeModel'),)

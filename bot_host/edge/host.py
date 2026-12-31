@@ -32,11 +32,16 @@ from bot_host.ledger.control import (
 from bot_host.ledger.policy import TOOLS, validate_policy
 from bot_host.ledger.schema import OWNER
 from bot_host.snapshots import idle_snapshot, retired
-from bot_host.units import cells, model_proxy, sentinel
+from bot_host.units import cells, model_proxy, sentinel, vefaas_cells
 from bot_host.units.catalog import Catalog, needs_catalog
-from bot_host.units.runtime import CellRuntime, DockerRuntime, ProcessRuntime
+from bot_host.units.runtime import (
+    CellRuntime,
+    DockerRuntime,
+    ProcessRuntime,
+    VeFaaSCellRuntime,
+)
 
-BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime}
+BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime, 'vefaas_cells': VeFaaSCellRuntime}
 REVISION = re.compile('[0-9]{1,18}')
 VISIT_WAIT = 180
 VISIT_ANSWER = 60
@@ -78,6 +83,8 @@ class Host:
                 target = self.cloud.bucket, self.cloud.endpoint
         elif issubclass(self.backend, CellRuntime):
             cells.shared()
+        elif issubclass(self.backend, VeFaaSCellRuntime):
+            vefaas_cells.shared(root)
         self.catalog = None
         try:
             if not self.cloud and (checkout := os.environ.get('BOT_DEERFLOW_ROOT')):
@@ -193,7 +200,7 @@ class Host:
 
     def available_tools(self):
         tools = list(TOOLS)
-        if self.cloud or not issubclass(self.backend, CellRuntime):
+        if self.cloud or not issubclass(self.backend, (CellRuntime, VeFaaSCellRuntime)):
             tools.remove('bash')
         if self.cloud:
             tools.remove('external_write')
@@ -641,10 +648,18 @@ class Host:
                 worker = self.pumps.get(bot)
                 if self.catalog and worker:
                     self.catalog.mcp.revoke(worker.runtime.root)
+                if self.sentinel and worker:
+                    self.sentinel.revoke(worker.runtime.root)
+                if worker and (revoke_access := getattr(worker.runtime, 'revoke_access', None)):
+                    revoke_access()
                 if worker and worker.phase == 'blocked':
                     worker.join(1)  # its thread is about to end, and only a new worker retries
                 if worker and worker.is_alive():
                     worker.abort()
+                elif worker and getattr(worker.runtime, 'lease', None) is not None:
+                    replacement = self.worker(bot, worker.runtime)
+                    self.pumps[bot] = replacement
+                    replacement.start()
                 elif worker:  # blocked earlier: a new worker resumes the delete
                     del self.pumps[bot]
                     self.tick()

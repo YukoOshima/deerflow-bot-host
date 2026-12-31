@@ -217,8 +217,10 @@ class Pump(threading.Thread):
                 self.revoked.set()
                 self.interrupted.set()
             print(f'{self.bot}: owner authorization ended: {reason}', flush=True)
-            if self.runtime.sentinel:
+            if getattr(self.runtime, 'sentinel', None):
                 self.runtime.sentinel.revoke(self.runtime.root)
+            if revoke_access := getattr(self.runtime, 'revoke_access', None):
+                revoke_access()
             if child := self.consumer:
                 child.kill()
             while not halted.wait(REVOKE_GRACE):
@@ -426,6 +428,10 @@ class Pump(threading.Thread):
     def delete(self):
         self.phase = 'deleting'
         try:
+            if getattr(self.runtime, 'sentinel', None):
+                self.runtime.sentinel.revoke(self.runtime.root)
+            if revoke_access := getattr(self.runtime, 'revoke_access', None):
+                revoke_access()
             self.runtime.destroy()
             if binding := self.store.snapshot(self.bot):
                 retired.purge(binding)
