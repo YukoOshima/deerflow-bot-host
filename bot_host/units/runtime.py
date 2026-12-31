@@ -1,14 +1,11 @@
-import fcntl
 import hashlib
 import itertools
 import json
 import os
 import re
 import secrets
-import shutil
 import signal
 import socket
-import stat
 import subprocess
 import sys
 import threading
@@ -19,15 +16,27 @@ from typing import Protocol
 
 import httpx
 
-from bot_host.units import model_proxy
+from bot_host.units import cells, model_proxy
 from bot_host.units.catalog import needs_catalog
+from bot_host.units.containers import (
+    docker,
+    remove_containers,
+    remove_networks,
+    until_absent,
+)
+from bot_host.units.root_files import (
+    exclusive,
+    has_content,
+    place,
+    read_marker,
+    remove_tree,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / 'unit'
 SOURCE = ROOT / os.environ.get('DEERFLOW_RUNTIME', '.runtime') / 'backend'
 HOST_FILES = ('.login', '.log', '.lock')
 LEVEL = re.compile('[a-z0-9/-]{1,32}', re.ASCII)
-MAX_MARKER = 512
 MAX_ITEMS_ANSWER = 256 * 1024
 
 
@@ -41,105 +50,15 @@ class BotSandboxRuntime(Protocol):
     def status(self) -> str: ...
 
 
-def exclusive(path):
-    """Lock a file. A unit can replace files in its root, so a link is refused instead of followed."""
-    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
-    handle = os.fdopen(os.open(path, flags, 0o600), 'a')
-    try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        handle.close()
-        raise
-    return handle
-
-
-def place(path, text):
-    """Write a new file in a unit root, where the unit could have planted a link."""
-    path.unlink(missing_ok=True)
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'w') as file:
-        file.write(text)
-
-
-def read_marker(path):
-    """The unit and epoch that a boot marker names, or None without a marker. The unit could have written anything here."""
-    try:
-        source = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    try:
-        if not stat.S_ISREG(os.fstat(source).st_mode):
-            raise ValueError('not a regular file')
-        content = os.read(source, MAX_MARKER + 1)
-    finally:
-        os.close(source)
-    if len(content) > MAX_MARKER:
-        raise ValueError('too long')
-    marker = json.loads(content.decode())
-    if not isinstance(marker, dict) or not isinstance(marker.get('unit'), str) or type(marker.get('issued')) is not int:
-        raise ValueError('no unit and epoch')
-    return marker
-
-
-def has_content(path):
-    try:
-        found = path.lstat()
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    return stat.S_ISREG(found.st_mode) and found.st_size > 0
-
-
 def unusable(reason):
     return RuntimeError(f'{reason}. No boot was tried and the messages wait. '
                         'Stop the host before you put the unit back; see SNAPSHOTS.md')
-
-
-def remove_tree(root):
-    """Code in a cell can take the owner's permissions off its directories. Restore them first."""
-    pending = [root]
-    while pending:
-        path = pending.pop()
-        os.chmod(path, 0o700)
-        with os.scandir(path) as entries:
-            pending += [entry.path for entry in entries if entry.is_dir(follow_symlinks=False)]
-    shutil.rmtree(root)
 
 
 def checked(response):
     if not response.is_success:
         raise RuntimeError(f'{response.request.url}: {response.status_code} {response.text[:500]}')
     return response.json()
-
-
-def docker(*args, check=True, timeout=60):
-    done = subprocess.run(['docker', *args], text=True, capture_output=True, timeout=timeout, check=False)
-    if check and done.returncode:
-        raise RuntimeError(f'docker {args[0]}: {done.stderr.strip()[:300]}')
-    return done.stdout.strip()
-
-
-def _until_absent(listing, remove, timeout):
-    """Docker reports an error for a removal that already runs, so only the listing counts."""
-    deadline = time.monotonic() + timeout
-    while ids := docker(*listing).split():
-        if time.monotonic() > deadline:
-            raise RuntimeError(f'docker {listing[0]}: {ids} remain')
-        remove(ids)
-        time.sleep(.1)
-
-
-def remove_containers(label, timeout=30):
-    _until_absent(('ps', '-aq', '--filter', 'label=' + label), lambda ids: docker('rm', '-f', *ids, check=False), timeout)
-
-
-def remove_networks(label, timeout=30):
-    def remove(ids):
-        for network in ids:
-            attached = docker('network', 'inspect', '-f', '{{range $id, $_ := .Containers}}{{$id}} {{end}}', network, check=False)
-            for endpoint in attached.split():
-                docker('network', 'disconnect', '-f', network, endpoint, check=False)
-            docker('network', 'rm', network, check=False)
-
-    _until_absent(('network', 'ls', '-q', '--filter', 'label=' + label), remove, timeout)
 
 
 class ProcessRuntime:
@@ -530,7 +449,7 @@ class DockerRuntime(ProcessRuntime):
         Only the container of this boot: one that an earlier host left stays for the operator.
         """
         if self.name:
-            _until_absent(('ps', '-aq', '--filter', f'name=^/{self.name}$'), self._end, 150)
+            until_absent(('ps', '-aq', '--filter', f'name=^/{self.name}$'), self._end, 150)
 
     @staticmethod
     def _end(ids):
@@ -576,8 +495,6 @@ class CellRuntime(DockerRuntime):
 
     @property
     def broker(self):
-        from bot_host.units import cells
-
         return cells.shared()
 
     def _brokered(self, env):
@@ -585,11 +502,9 @@ class CellRuntime(DockerRuntime):
         return (*super()._brokered(env), *CELL_CONFIG)
 
     def resume(self):
-        from bot_host.units.cells import network
-
         super().resume()
         # Joined after start: the Gateway already listens on its first interface only.
-        docker('network', 'connect', network(self.root), self.name)
+        docker('network', 'connect', cells.network(self.root), self.name)
 
     def pause(self):
         try:
@@ -598,10 +513,8 @@ class CellRuntime(DockerRuntime):
             self.broker.revoke(self.root)
 
     def _evict(self):
-        from bot_host.units.cells import close_unit
-
         super()._evict()
-        close_unit(self.root)  # raises when a cell or its network remains
+        cells.close_unit(self.root)  # raises when a cell or its network remains
 
 
 NATIVE_MODEL_CONFIG = (('    use: bot:OfflineModel', '    use: native_model:NativeModel'),)

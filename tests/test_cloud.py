@@ -39,7 +39,7 @@ from bot_host.cloud.cloud_journal import (
 )
 from bot_host.edge.host import Host, Pump
 from bot_host.ledger.control import VOLUME_IDENTITY, Control
-from bot_host.snapshots import unit_maintenance, unit_snapshot
+from bot_host.snapshots import unit_archive, unit_maintenance, unit_snapshot
 from bot_host.snapshots.object_store import SnapshotConflict, Snapshots
 from bot_host.snapshots.unit_snapshot import SnapshotRefused, restore_unit
 from bot_host.units.runtime import (
@@ -1664,7 +1664,7 @@ def slept(cluster, rehearsed, classic, tmp_path, monkeypatch):
     for key, value in {'AWS_DEFAULT_REGION': 'us-east-1', 'AWS_IGNORE_CONFIGURED_ENDPOINT_URLS': 'true',
                        'BOT_SNAPSHOT_BUCKET': BUCKET}.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setattr('bot_host.snapshots.idle_snapshot.SETTLE', 0)
+    monkeypatch.setattr('bot_host.snapshots.retired.SETTLE', 0)
     monkeypatch.setattr(cloud_snapshot, 'POLL', .02)
     wait_for = cloud.wait_for
     monkeypatch.setattr(cloud, 'wait_for', lambda read: wait_for(read, timeout=0))
@@ -2101,9 +2101,9 @@ def test_the_archive_check_unpacks_nothing_but_the_database(tmp_path, monkeypatc
     node = MaintenanceNode(Mock(), tmp_path)
     unit = 'a1' * 16
     node.fill(unit, 1)
-    created = Mock(wraps=unit_snapshot._create)
+    created = Mock(wraps=unit_archive.create)
     with unit_snapshot.archived_unit(node.volume, unit, 1, node.scratch) as archive:
-        monkeypatch.setattr(unit_snapshot, '_create', created)
+        monkeypatch.setattr(unit_archive, 'create', created)
         unit_snapshot.check_archive(archive, unit, 1, tmp_path)
     assert [call.args[0].name for call in created.call_args_list] == ['deerflow.db']
 
@@ -3395,8 +3395,8 @@ def publishing(cluster, monkeypatch):
 @pytest.fixture
 def idling(cluster, publishing, tmp_path, monkeypatch):
     """A host with snapshots at idle, whose Gateway conversation, drain and exit code are chosen by the test."""
-    for name, value in {'bot_host.snapshots.idle_snapshot.SETTLE': 0, 'bot_host.snapshots.idle_snapshot.SWEEP_POLL': .02, 'bot_host.snapshots.idle_snapshot.SWEEP_FIRST': .1,
-                        'bot_host.snapshots.idle_snapshot.SWEEP_LAST': .4, 'bot_host.owner.INTERVAL': .1, 'bot_host.edge.pump.HELD_RETRY': .05, 'bot_host.edge.pump.REVOKE_GRACE': .1}.items():
+    for name, value in {'bot_host.snapshots.retired.SETTLE': 0, 'bot_host.snapshots.retired.SWEEP_POLL': .02, 'bot_host.snapshots.retired.SWEEP_FIRST': .1,
+                        'bot_host.snapshots.retired.SWEEP_LAST': .4, 'bot_host.owner.INTERVAL': .1, 'bot_host.edge.pump.HELD_RETRY': .05, 'bot_host.edge.pump.REVOKE_GRACE': .1}.items():
         monkeypatch.setattr(name, value)
     monkeypatch.setattr(cloud_snapshot, 'POLL', .02)
     wait_for, nodes = cloud.wait_for, IdleNodes(cluster, tmp_path / 'nodes')

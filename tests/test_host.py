@@ -23,7 +23,7 @@ import yaml
 from bot_host.edge import host, pump
 from bot_host.edge.host import Host
 from bot_host.ledger.control import EXTERNAL_FAILURE, Control
-from bot_host.units import cells, model_proxy, runtime, sentinel
+from bot_host.units import cells, containers, model_proxy, runtime, sentinel
 from bot_host.units.runtime import ProcessRuntime
 from drills.fake_provider import FakeProvider
 from drills.fixtures import ProbeRuntime, turn, until
@@ -256,7 +256,8 @@ def test_a_stop_that_is_not_confirmed_still_ends_the_keys(unit, tmp_path, monkey
 
 def test_a_docker_stop_ends_a_container_that_outlived_its_client(tmp_path, monkeypatch):
     calls, listed = [], iter(['abc'])
-    monkeypatch.setattr(runtime, 'docker', lambda *args, **options: calls.append(args) or (next(listed, '') if args[0] == 'ps' else ''))
+    for module in (containers, runtime):
+        monkeypatch.setattr(module, 'docker', lambda *args, **options: calls.append(args) or (next(listed, '') if args[0] == 'ps' else ''))
     unit = runtime.DockerRuntime(tmp_path / 'units/heron')
     unit.provision()
     unit.attach_volume()
@@ -270,9 +271,10 @@ def test_a_docker_stop_ends_a_container_that_outlived_its_client(tmp_path, monke
     assert ended[:3] == [('ps', '-aq', '--filter', 'name=^/bot-unit-x$'), ('stop', '-t', '55', 'abc'), ('rm', '-f', 'abc')]
     assert unit.lease is None
     unit.attach_volume()
-    monkeypatch.setattr(runtime, 'docker', lambda *args, **options: 'abc' if args[0] == 'ps' else '')
-    until_absent = runtime._until_absent
-    monkeypatch.setattr(runtime, '_until_absent', lambda listing, remove, timeout: until_absent(listing, remove, .2))
+    for module in (containers, runtime):
+        monkeypatch.setattr(module, 'docker', lambda *args, **options: 'abc' if args[0] == 'ps' else '')
+    until_absent = runtime.until_absent
+    monkeypatch.setattr(runtime, 'until_absent', lambda listing, remove, timeout: until_absent(listing, remove, .2))
     with pytest.raises(RuntimeError, match='remain'):
         unit.pause()
     assert unit.lease is not None  # the container may still write the volume
@@ -281,7 +283,8 @@ def test_a_docker_stop_ends_a_container_that_outlived_its_client(tmp_path, monke
 
 def test_a_cell_unit_loses_its_broker_key_when_the_stop_fails(tmp_path, monkeypatch):
     revoked = []
-    monkeypatch.setattr(runtime, 'docker', lambda *args, **options: '')
+    for module in (containers, runtime):
+        monkeypatch.setattr(module, 'docker', lambda *args, **options: '')
     monkeypatch.setattr(cells, 'shared', lambda: type('Broker', (), {'revoke': revoked.append}))
     unit = runtime.CellRuntime(tmp_path / 'units/heron')
     unit.child, unit.name = Stuck(), 'bot-unit-x'
@@ -1596,7 +1599,7 @@ def broker(monkeypatch):
         return ''
 
     monkeypatch.setattr(cells, 'docker', docker)
-    monkeypatch.setattr(runtime, 'docker', docker)
+    monkeypatch.setattr(containers, 'docker', docker)
     monkeypatch.setattr(cells, 'thread_mounts', lambda *args: [])
     broker = cells.Broker()
     broker.calls = calls
@@ -1658,11 +1661,11 @@ def test_a_failed_start_leaves_no_container(broker, tmp_path, monkeypatch):
 
 def test_removal_counts_only_what_docker_still_lists(monkeypatch):
     listed = iter(['a b', 'b', ''])
-    monkeypatch.setattr(runtime, 'docker', lambda *args, **options: next(listed) if args[0] == 'ps' else '')
-    runtime.remove_containers('bot.unit=x')
-    monkeypatch.setattr(runtime, 'docker', lambda *args, **options: 'a' if args[0] == 'ps' else '')
+    monkeypatch.setattr(containers, 'docker', lambda *args, **options: next(listed) if args[0] == 'ps' else '')
+    containers.remove_containers('bot.unit=x')
+    monkeypatch.setattr(containers, 'docker', lambda *args, **options: 'a' if args[0] == 'ps' else '')
     with pytest.raises(RuntimeError, match='remain'):
-        runtime.remove_containers('bot.unit=x', timeout=.2)
+        containers.remove_containers('bot.unit=x', timeout=.2)
 
 
 def test_config_edits_match_the_unit_config():

@@ -17,7 +17,7 @@ import pytest
 from deerflow.persistence.sqlite_durability import apply_sqlite_synchronous
 from sqlalchemy import create_engine
 
-from bot_host.snapshots import object_store, unit_snapshot
+from bot_host.snapshots import object_store, unit_archive, unit_snapshot
 from bot_host.snapshots.object_store import SnapshotConflict, Snapshots
 from bot_host.snapshots.unit_snapshot import SnapshotRefused, publish_unit, restore_unit
 from bot_host.units.runtime import ROOT
@@ -706,14 +706,14 @@ def test_unusable_database_is_refused(heron, scratch, damage):
 
 @pytest.mark.parametrize('change', ['content', 'new file'])
 def test_change_during_the_snapshot_is_refused(heron, scratch, monkeypatch, change):
-    consolidate = unit_snapshot._consolidate
+    consolidate = unit_archive._consolidate
     path = heron / FILES / ('workspace/note.txt' if change == 'content' else 'workspace/later.txt')
 
     def write_meanwhile(*arguments):
         path.write_text('a sandbox still writes')
         return consolidate(*arguments)
 
-    monkeypatch.setattr(unit_snapshot, '_consolidate', write_meanwhile)
+    monkeypatch.setattr(unit_archive, '_consolidate', write_meanwhile)
     offline = Snapshots('snapshots', f'bots/{UNIT}/')
     offline.client = Mock()
     with pytest.raises(SnapshotRefused, match='changed during the snapshot'):
@@ -723,7 +723,7 @@ def test_change_during_the_snapshot_is_refused(heron, scratch, monkeypatch, chan
 
 @pytest.mark.parametrize('limit', ['MAX_ENTRIES', 'MAX_DEPTH', 'MAX_INDEX', 'MAX_ARCHIVE'])
 def test_unit_limits(heron, scratch, monkeypatch, limit):
-    monkeypatch.setattr(unit_snapshot, limit, 5)
+    monkeypatch.setattr(unit_archive, limit, 5)
     assert_refused(heron, scratch, 'more than|too much')
 
 
@@ -747,7 +747,7 @@ def build_archive(path, entries, unit=UNIT, epoch=EPOCH, directories=(), end=byt
     raw = b''
     for name, content in [('snapshot.json', index), *entries]:
         member = (renamed or {}).get(name, name)
-        raw += unit_snapshot._header(member, len(content)) + content + bytes(-len(content) % 512)
+        raw += unit_archive._header(member, len(content)) + content + bytes(-len(content) % 512)
     path.write_bytes(raw + end)
     return path
 
@@ -790,7 +790,7 @@ def test_the_end_of_an_archive_is_read_with_a_bound(end):
     """An archive that grows after the check of its size must not be read into memory as a whole."""
     source = BytesIO(end)
     with pytest.raises(SnapshotRefused, match='invalid end'):
-        list(unit_snapshot._members(source, {'files': []}))
+        list(unit_archive._members(source, {'files': []}))
     assert source.tell() <= 1025
 
 
@@ -907,7 +907,7 @@ def test_a_linked_a_busy_and_an_unreadable_volume_are_refused(packed, scratch, t
 
 @pytest.mark.parametrize('owner', [0, 10001])
 def test_only_the_lost_and_found_of_root_may_be_unreadable(monkeypatch, owner):
-    monkeypatch.setattr(unit_snapshot, '_open_beneath', Mock(side_effect=PermissionError('denied')))
+    monkeypatch.setattr(unit_snapshot, 'open_beneath', Mock(side_effect=PermissionError('denied')))
     entry = Mock(stat=Mock(return_value=Mock(st_uid=owner)))
     if owner:
         with pytest.raises(PermissionError):
@@ -948,7 +948,7 @@ def test_a_failure_before_the_first_move_leaves_a_fresh_volume(packed, scratch, 
     archive, volume = packed
     before = tree(volume)
     with monkeypatch.context() as patch:
-        patch.setattr(unit_snapshot, '_check_archived_database', Mock(side_effect=[None, failure]))
+        patch.setattr(unit_archive, '_check_archived_database', Mock(side_effect=[None, failure]))
         with pytest.raises(type(failure)), installed(archive, volume, scratch):
             pytest.fail('restored')
     assert tree(volume) == before and not list(scratch.iterdir())
@@ -966,7 +966,7 @@ def test_a_volume_that_cannot_be_cleaned_stays_refused(packed, scratch, monkeypa
         return remove(path, *arguments, **options)
 
     with monkeypatch.context() as patch:
-        patch.setattr(unit_snapshot, '_check_archived_database', Mock(side_effect=[None, OSError('damaged disk')]))
+        patch.setattr(unit_archive, '_check_archived_database', Mock(side_effect=[None, OSError('damaged disk')]))
         patch.setattr(unit_snapshot.shutil, 'rmtree', fail_on_the_volume)
         with pytest.raises(OSError, match='damaged disk'), installed(archive, volume, scratch):
             pytest.fail('restored')
@@ -977,7 +977,7 @@ def test_a_volume_that_cannot_be_cleaned_stays_refused(packed, scratch, monkeypa
 @pytest.mark.parametrize('failure', [OSError('No space left on device'), SystemExit(143)])
 def test_a_failure_after_the_first_move_leaves_a_refused_volume(packed, scratch, monkeypatch, step, failure):
     archive, volume = packed
-    name = {'second move': 'move_into_place', 'check': '_check_installed', 'marker': '_write_marker'}[step]
+    name = {'second move': 'move_into_place', 'check': 'check_installed', 'marker': '_write_marker'}[step]
     original = getattr(unit_snapshot, name)
     with monkeypatch.context() as patch:
         calls = []
@@ -998,14 +998,15 @@ KILLED = '''
 import os, signal, sys
 source, archive, volume, scratch, unit, epoch, name, count = sys.argv[1:]
 sys.path.insert(0, source)
-from bot_host.snapshots import unit_snapshot
-original, calls = getattr(unit_snapshot, name), []
+from bot_host.snapshots import unit_archive, unit_snapshot
+module = unit_archive if name == '_check_archived_database' else unit_snapshot
+original, calls = getattr(module, name), []
 def kill(*arguments):
     calls.append(arguments)
     if len(calls) == int(count):
         os.kill(os.getpid(), signal.SIGKILL)
     return original(*arguments)
-setattr(unit_snapshot, name, kill)
+setattr(module, name, kill)
 from pathlib import Path
 with unit_snapshot.fresh_volume(volume) as directory:
     with unit_snapshot.restored_unit(volume, directory, Path(archive), unit, int(epoch), scratch):
@@ -1013,8 +1014,8 @@ with unit_snapshot.fresh_volume(volume) as directory:
 '''
 
 
-@pytest.mark.parametrize('name,count', [('_unpack', 1), ('_check_archived_database', 2), ('move_into_place', 1), ('move_into_place', 2),
-                                        ('_check_installed', 1), ('_write_marker', 2)])
+@pytest.mark.parametrize('name,count', [('unpack', 1), ('_check_archived_database', 2), ('move_into_place', 1), ('move_into_place', 2),
+                                        ('check_installed', 1), ('_write_marker', 2)])
 def test_a_killed_restore_leaves_a_refused_volume(packed, scratch, name, count):
     archive, volume = packed
     result = subprocess.run([sys.executable, '-I', '-c', KILLED, ROOT, archive, volume, scratch, UNIT, str(EPOCH), name, str(count)],

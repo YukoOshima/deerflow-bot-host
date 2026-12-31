@@ -19,7 +19,7 @@ from bot_host import owner, process
 from bot_host.edge import host
 from bot_host.edge.host import Host
 from bot_host.ledger.control import EXTERNAL_FAILURE, Control
-from bot_host.snapshots import idle_snapshot, unit_recovery
+from bot_host.snapshots import idle_snapshot, retired, unit_recovery
 from bot_host.snapshots.object_store import Snapshots
 from bot_host.snapshots.unit_snapshot import SnapshotRefused, restore_unit
 from bot_host.units import cells, model_proxy
@@ -157,9 +157,9 @@ def quick(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(model_proxy, '_shared', None)
     monkeypatch.setattr(cells, '_shared', None)
-    monkeypatch.setattr(idle_snapshot, 'SETTLE', .1)
+    monkeypatch.setattr(retired, 'SETTLE', .1)
     for name, value in {'SWEEP_POLL': .02, 'SWEEP_FIRST': .1, 'SWEEP_LAST': .4}.items():
-        monkeypatch.setattr(idle_snapshot, name, value)
+        monkeypatch.setattr(retired, name, value)
 
 
 @pytest.fixture
@@ -943,7 +943,7 @@ def test_sweeps_become_rarer_and_a_failure_is_retried_soon(tmp_path, monkeypatch
         store.begin_delete('heron')
         assert store.retired_snapshots() == []
         store.finish_delete('heron')
-        sweeper = idle_snapshot.RetiredSweeper(store)
+        sweeper = retired.RetiredSweeper(store)
         for attempt in range(7):
             assert sweeper.step() and not sweeper.step()
             delays.append(sweeper.schedule[unit]['delay'])

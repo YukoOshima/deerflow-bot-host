@@ -20,7 +20,7 @@ from bot_host.snapshots.unit_snapshot import (
     move_into_place,
     stage_unit,
 )
-from bot_host.units.runtime import exclusive
+from bot_host.units.root_files import exclusive
 
 MAX_LOGIN = 4096
 
