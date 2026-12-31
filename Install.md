@@ -42,7 +42,7 @@ Ask the user to tell you when it prints `Done`.
 1. `~/bot-host/current/deploy/botctl --instance ~/bot status` must show `edge` and `desk` as `running`.
 2. `make extension-list` in the DeerFlow checkout must show `bots` as enabled.
 3. DeerFlow must be restarted. Ask first if it is running, then run `make stop` and `make dev-daemon` in the checkout. If a port is still in use, wait half a minute and try again.
-4. `curl -s -o /dev/null -w '%{http_code}' http://localhost:2026` must print a status below 400.
+4. `curl -sSf -o /dev/null http://localhost:2026` must end without an error. The first start can take a few minutes.
 
 ## Report
 
