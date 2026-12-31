@@ -4,7 +4,7 @@ Local experiment for [DeerFlow #9332](https://github.com/bytedance/deer-flow/iss
 
 **Quickstart:** `deploy/quickstart ~/deer-flow` sets up a Host and the Bots page for a DeerFlow checkout on a Mac. [DEPLOY.md](DEPLOY.md) describes this command, and how to build, install and run a packaged Host by hand.
 
-**In the DeerFlow workspace:** [extension/](https://github.com/YukoOshima/deerflow-bot-host/blob/main/extension/README.md) is the Bots page as a DeerFlow extension, with no change to DeerFlow. Its browser drills are in [extension_drill/](https://github.com/YukoOshima/deerflow-bot-host/blob/main/extension_drill/README.md).
+**In the DeerFlow workspace:** [deerflow-extension-bots](https://github.com/deer-flow/deerflow-extension-bots) is the Bots page as a DeerFlow extension, with no change to DeerFlow. Its browser drills with this Host are in [extension_drill/](https://github.com/YukoOshima/deerflow-bot-host/blob/main/extension_drill/README.md).
 
 ## Reproduce
 

@@ -1,12 +1,12 @@
 # Browser drills of the Bots extension
 
-These drills run the page in [extension/](../extension/README.md) in a real browser, on an unmodified DeerFlow and with this Bot Host. They started as a trial for [RFC #9332](https://github.com/bytedance/deer-flow/issues/9332): can the Bots page be an extension, with no change to DeerFlow?
+These drills run the page of [deerflow-extension-bots](https://github.com/deer-flow/deerflow-extension-bots) in a real browser, on an unmodified DeerFlow and with this Bot Host. They started as a trial for [RFC #9332](https://github.com/bytedance/deer-flow/issues/9332): can the Bots page be an extension, with no change to DeerFlow?
 
-**Answer: yes for these functions.** The results below are from an unmodified DeerFlow `0995c4653` and from the Host at `3b96bdc` with version 0.1.1 of the page. The limits are in the look and in navigation, not in the data path. See [Limits](../extension/README.md#limits).
+**Answer: yes for these functions.** The results below are from an unmodified DeerFlow `0995c4653` and from the Host at `3b96bdc` with version 0.1.1 of the page. The limits are in the look and in navigation, not in the data path. See [Limits](https://github.com/deer-flow/deerflow-extension-bots#limits).
 
 ## Run
 
-The drill installs nothing. It copies the package to an import path of its own Gateway only.
+The drill installs nothing. It downloads the source archive of version 0.1.1 from PyPI once, checks its SHA-256, and copies the package to an import path of its own Gateway only. To test another version, change the three lines at the top of `drill.py`. The tests of this directory need the archive too.
 
 ```sh
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 ../.venv/bin/python -m pytest -q tests          # the rules of Gate 1, in this directory
@@ -37,7 +37,7 @@ macOS arm64, Chromium, one Gateway worker. Evidence: [hop.json](evidence/hop.jso
 
 - **Streams can end without an `end` event.** `host.py` leaves its loop once the turn is over, so it can drop the last frame. The page then reads the reply from the history. The evidence shows this as `reached_the_end: false` beside a normal duration.
 - **Heartbeats matter.** The Next.js proxy ends a connection after 30 seconds without a byte. The real unit sends a heartbeat about every 15 seconds, and the desk passes it on. The held streams of the browser drill lasted 38 seconds through both.
-- **Aborted before an answer.** If the browser leaves a join while the desk hangs, the connection to the desk stays until the route's own limit of 15 seconds: 5 connections, closed 14.4 seconds after the measurement began. The route ends its other requests at once; that was tested in `extension/tests/test_extension.py`, not in this drill.
+- **Aborted before an answer.** If the browser leaves a join while the desk hangs, the connection to the desk stays until the route's own limit of 15 seconds: 5 connections, closed 14.4 seconds after the measurement began. The route ends its other requests at once; that was tested in `tests/test_extension.py` of the extension, not in this drill.
 
 | Scenario with real accounts | Next.js proxy | nginx |
 | --- | --- | --- |
@@ -122,6 +122,7 @@ All other full runs with the new page, also the failed ones:
 
 - Two trial runs failed because of the drill itself. In the first, a new fault was placed before the click that its view needs. In the second, a fault put the ID of a Bot into a classic address, and the later check of the Gateway's log rightly found it. Both faults were corrected; no rule was loosened.
 - Eight series of three runs passed, with commits `b644738`, `1f7f559`, `580cd4b`, `0677617`, `831ce1e`, `437cc50`, `0aecc6e` and `81ed8fa`. They are not the evidence, because the Host, the page or the drills changed after each.
+- On 2026-12-31, with the page from the archive on PyPI, one run failed: without the plugin, 4 of 5 replies were late after three visits, so there was nothing to compare with. A series of three runs right after it passed. The files of the page are the same as in the evidence.
 
 | Question | Result |
 | --- | --- |
