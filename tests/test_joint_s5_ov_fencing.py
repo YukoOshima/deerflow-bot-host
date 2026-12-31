@@ -355,7 +355,9 @@ def test_joint_s3_drain_and_pause_timestamped_four_key_and_fence_order(
         # Verify mirrored files landed on host and `:1933` received exact 1 batch (`ov_flushed == outbox_committed == 1`).
         assert (user_data / 'workspace/result.txt').read_bytes() == f'synced-{lifecycle_mode}'.encode()
         assert (user_data / 'outputs/summary.md').read_bytes() == b'# Done\n'
-        assert len(ov_server.session_messages('acme', 'default', heron_sid)) == 2
+        heron_id = mem_proxy.unit_identity('heron')
+        assert heron_id is not None
+        assert len(ov_server.session_messages(*heron_id, heron_sid)) == 2
         assert ov_server.append_calls == 1
         check_ob = UnitOutboxStore(heron_root / 'db' / 'deerflow.db')
         try:
@@ -713,27 +715,28 @@ def test_partial_failure_delete_matrix_a_s5_succeeds_ov_502_blocks_then_idempote
             extra_session_thread='bot-heron-topic-2',
         )
         crane = _seed_bot_s5_and_ov_state(service, s5_broker, vefaas_server, 'crane')
-        sid_first, sid_second = sorted(heron['session_ids'])
+        heron_ov_id = service.memory_proxy.unit_identity('heron')
+        crane_ov_id = service.memory_proxy.unit_identity('crane')
+        assert heron_ov_id is not None and crane_ov_id is not None
+        assert heron_ov_id != crane_ov_id
 
-        # Intercept `:1933` DELETE so `sid_first` succeeds (200) on Attempt 1, `sid_second` fails 502 on Attempt 1,
-        # and on Attempt 2 `sid_first` returns 404 (already deleted!) while `sid_second` returns 200!
-        attempt_counter = {'delete_calls': 0, 'fail_second': True}
+        # Intercept `:1933` DELETE so `DELETE /api/v1/admin/accounts/{acc}/users/{uid}` fails 502 on Attempt 1,
+        # and succeeds (`202` + async task poll) on Attempt 2.
+        heron_del_path = f'/api/v1/admin/accounts/{heron_ov_id[0]}/users/{heron_ov_id[1]}'
+        attempt_counter = {'delete_calls': 0, 'fail_user_delete': True}
         orig_do_delete = ov_server._httpd.RequestHandlerClass.do_DELETE
 
         def scripted_do_delete(handler_self: Any) -> None:
             path = urlsplit(handler_self.path).path
-            if path.startswith('/api/v1/sessions/'):
-                sid = path.split('/')[4]
+            if path == heron_del_path:
                 attempt_counter['delete_calls'] += 1
-                if sid == sid_second and attempt_counter['fail_second']:
+                if attempt_counter['fail_user_delete']:
                     return handler_self._reply(502, {'error': f'upstream gateway bad ({ov_secret})'})
-                if sid == sid_first and not attempt_counter['fail_second']:
-                    return handler_self._reply(404, {'error': 'session already deleted on attempt 1'})
             return orig_do_delete(handler_self)
 
         monkeypatch.setattr(ov_server._httpd.RequestHandlerClass, 'do_DELETE', scripted_do_delete)
 
-        # Attempt 1: S5 teardown succeeds, OV `:1933` fails 502 on 2nd session -> blocked!
+        # Attempt 1: S5 teardown succeeds, OV `:1933` fails 502 on user delete -> blocked!
         service.execute('delete', 'heron')
         until(
             lambda: not service.pumps['heron'].is_alive() and service.pumps['heron'].phase == 'blocked',
@@ -762,10 +765,12 @@ def test_partial_failure_delete_matrix_a_s5_succeeds_ov_502_blocks_then_idempote
         ]
         assert heron['unit_root'].exists()
         assert service.memory_proxy.tombstones('heron') == []
-        assert any(item.startswith('ov-session:heron:') for item in blocked_pump.runtime.residue())
+        res_items = blocked_pump.runtime.residue()
+        assert any(item.startswith('ov-session:heron:') for item in res_items)
+        assert f'ov-user:heron:{heron_ov_id[1]}' in res_items
 
-        # Attempt 2: `:1933` recovers (`sid_first` returns 404 already-absent, `sid_second` returns 200).
-        attempt_counter['fail_second'] = False
+        # Attempt 2: `:1933` recovers (`202` + async task poll).
+        attempt_counter['fail_user_delete'] = False
         service.execute('delete', 'heron')
         until(lambda: all(r['bot'] != 'heron' for r in service.store.catalog()), timeout=10.0)
         deleted_runtime = service.pumps['heron'].runtime
@@ -784,15 +789,17 @@ def test_partial_failure_delete_matrix_a_s5_succeeds_ov_502_blocks_then_idempote
         assert receipt['key_revoked'] is True
         assert receipt['outbox_rows_deleted'] == heron['expected_outbox_rows']  # 3 rows (2 flushed + 1 pending)
         assert receipt['ledger_rows_deleted'] == 2
-        assert receipt['remote_sessions_deleted'] == 2
+        assert receipt['remote_sessions_deleted'] == 1
+        assert receipt['remote_tombstones'][0]['user_deleted'] is True
         for sid in heron['session_ids']:
-            assert ov_server.session_messages('acme', 'default', sid) == []
+            assert ov_server.session_messages(*heron_ov_id, sid) == []
+        assert ov_server.user_extracted_memories(*heron_ov_id) == []
 
         # Neighbour `crane` kept its sandbox, snapshot, keys, and OpenViking `:1933` memory untouched!
         assert crane['sandbox']['container_id'] in vefaas_server.sandboxes
         assert crane['snapshot_id'] in vefaas_server.snapshots
         assert crane['cell_api'].get('/api/sandboxes/main/presence').json()['exists'] is True
-        assert len(ov_server.session_messages('acme', 'default', crane['session_ids'][0])) == 1
+        assert len(ov_server.session_messages(*crane_ov_id, crane['session_ids'][0])) == 1
     finally:
         service.close()
         ov_server.close()
@@ -834,6 +841,10 @@ def test_partial_failure_delete_matrix_b_s5_409_writer_fenced_preserves_ov_until
         crane = _seed_bot_s5_and_ov_state(service, s5_broker, vefaas_server, 'crane')
         heron_sid = heron['session_ids'][0]
         crane_sid = crane['session_ids'][0]
+        heron_ov_id = service.memory_proxy.unit_identity('heron')
+        crane_ov_id = service.memory_proxy.unit_identity('crane')
+        assert heron_ov_id is not None and crane_ov_id is not None
+        assert heron_ov_id != crane_ov_id
 
         # Attempt 1: `KillSandbox` times out -> S5 `VeFaaSWriterFencedError` blocks deletion before OV `erase_unit`!
         vefaas_server.kill_error = (504, 'GatewayTimeout', 'KillSandbox timed out during delete')
@@ -862,7 +873,7 @@ def test_partial_failure_delete_matrix_b_s5_409_writer_fenced_preserves_ov_until
             runtime_mod.exclusive(heron['unit_root'].with_suffix('.lock'))
         assert heron['snapshot_id'] in vefaas_server.snapshots
         assert purged_prefixes == []
-        assert len(ov_server.session_messages('acme', 'default', heron_sid)) == 1
+        assert len(ov_server.session_messages(*heron_ov_id, heron_sid)) == 1
         assert service.memory_proxy.tombstones('heron') == []
 
         # Wrong generation `pod_uid` on admin recovery is rejected with 409 and does NOT clear the fence.
@@ -880,7 +891,7 @@ def test_partial_failure_delete_matrix_b_s5_409_writer_fenced_preserves_ov_until
             timeout=10.0,
         )
         assert service.pumps['heron'].runtime.lease is not None
-        assert len(ov_server.session_messages('acme', 'default', heron_sid)) == 1
+        assert len(ov_server.session_messages(*heron_ov_id, heron_sid)) == 1
 
         # Operator reconciles remote sandbox via admin `recovery?pod_uid=...`, then retries `delete`.
         vefaas_server.kill_error = None
@@ -914,7 +925,9 @@ def test_partial_failure_delete_matrix_b_s5_409_writer_fenced_preserves_ov_until
         assert final_runtime.last_erasure_receipt['outbox_rows_deleted'] == heron['expected_outbox_rows']
         assert final_runtime.last_erasure_receipt['ledger_rows_deleted'] == 1
         assert final_runtime.last_erasure_receipt['remote_sessions_deleted'] == 1
-        assert ov_server.session_messages('acme', 'default', heron_sid) == []
+        assert final_runtime.last_erasure_receipt['user_deleted'] is True
+        assert ov_server.session_messages(*heron_ov_id, heron_sid) == []
+        assert ov_server.user_extracted_memories(*heron_ov_id) == []
 
         assert not heron['unit_root'].exists()
         assert final_runtime.lease is None
@@ -924,7 +937,7 @@ def test_partial_failure_delete_matrix_b_s5_409_writer_fenced_preserves_ov_until
         assert crane['sandbox']['container_id'] in vefaas_server.sandboxes
         assert crane['snapshot_id'] in vefaas_server.snapshots
         assert crane['cell_api'].get('/api/sandboxes/main/presence').json()['exists'] is True
-        assert len(ov_server.session_messages('acme', 'default', crane_sid)) == 1
+        assert len(ov_server.session_messages(*crane_ov_id, crane_sid)) == 1
         assert service.memory_proxy.residue('crane') != []
     finally:
         service.close()

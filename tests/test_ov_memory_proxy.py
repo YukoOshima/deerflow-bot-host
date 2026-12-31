@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -113,11 +114,21 @@ class MockOpenVikingServer:
 
     def __init__(self, api_key_to_user: dict[str, tuple[str, str]]) -> None:
         self._keys = dict(api_key_to_user)
+        self.admin_keys = set(api_key_to_user.keys())
         self._lock = threading.Lock()
+        self.accounts: set[str] = {"default"} | {acc for acc, _ in api_key_to_user.values()}
+        self.users: dict[tuple[str, str], str] = {
+            (acc, uid): key for key, (acc, uid) in api_key_to_user.items()
+        }
         self.sessions: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        self.extracted_memories: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.commits: dict[tuple[str, str, str], int] = {}
+        self.tasks: dict[str, dict[str, Any]] = {}
         self.append_calls = 0
         self.search_calls = 0
+        self.user_create_calls = 0
+        self.user_delete_calls = 0
+        self.task_poll_calls = 0
         self.last_search_body: dict[str, Any] | None = None
         self.tombstones: list[dict[str, Any]] = []
         self.seen_idempotency_keys: list[str] = []
@@ -128,6 +139,9 @@ class MockOpenVikingServer:
         self.hold_recall = threading.Event()
         self.hold_recall.set()
         self.recall_entered = threading.Event()
+        self.hold_batch = threading.Event()
+        self.hold_batch.set()
+        self.batch_entered = threading.Event()
 
         server = self
 
@@ -157,6 +171,10 @@ class MockOpenVikingServer:
                 key = self.headers.get("X-API-Key", "")
                 return server._keys.get(key)
 
+            def _is_admin(self) -> bool:
+                key = self.headers.get("X-API-Key", "")
+                return key in server.admin_keys
+
             @staticmethod
             def _valid_add_message(item: Any) -> bool:
                 if not isinstance(item, dict) or not set(item).issubset(_ALLOWED_ADD_MESSAGE_KEYS):
@@ -171,6 +189,27 @@ class MockOpenVikingServer:
                     if not server.available:
                         return self._reply(503, {"status": "unavailable", "healthy": False})
                     return self._reply(200, {"status": "ok", "healthy": True})
+                if path.startswith("/api/v1/admin/accounts/") and "/users/" in path:
+                    if not self._auth() or not self._is_admin():
+                        return self._reply(403, {"error": "admin key required"})
+                    parts = path.split("/")
+                    if len(parts) == 8 and parts[6] == "users":
+                        account_id, user_id = parts[5], parts[7]
+                        with server._lock:
+                            if (account_id, user_id) not in server.users:
+                                return self._reply(404, {"status": "error", "error": {"code": "NOT_FOUND"}})
+                        return self._reply(200, {"status": "ok", "result": {"user_id": user_id, "role": "user"}})
+                if path.startswith("/api/v1/tasks/"):
+                    if not self._auth() or not self._is_admin():
+                        return self._reply(403, {"error": "admin key required"})
+                    task_id = path.split("/")[4]
+                    with server._lock:
+                        server.task_poll_calls += 1
+                        task = server.tasks.get(task_id)
+                        if task is None:
+                            return self._reply(404, {"status": "error", "error": {"code": "NOT_FOUND"}})
+                        snap = dict(task)
+                    return self._reply(200, {"status": "ok", "result": snap})
                 if path.startswith("/api/v1/sessions/") and path.endswith("/context"):
                     if not server.available:
                         return self._reply(503, {"error": "openviking unavailable"})
@@ -202,6 +241,60 @@ class MockOpenVikingServer:
                 account_id, user_id = principal
                 path = urlsplit(self.path).path
                 body = self._read_json()
+
+                # OpenViking Admin API: accounts, users, and user key rotation.
+                if path == "/api/v1/admin/accounts":
+                    if not self._is_admin():
+                        return self._reply(403, {"error": "admin key required"})
+                    acc = str(body.get("account_id") or "").strip()
+                    admin_uid = str(body.get("admin_user_id") or "admin").strip()
+                    if not acc:
+                        return self._reply(422, {"detail": "account_id required"})
+                    with server._lock:
+                        if acc in server.accounts:
+                            return self._reply(409, {"error": "account already exists"})
+                        server.accounts.add(acc)
+                        ukey = f"ov-admin-{acc}-{hashlib.sha256(f'{acc}:{admin_uid}'.encode()).hexdigest()[:12]}"
+                        server.users[(acc, admin_uid)] = ukey
+                        server._keys[ukey] = (acc, admin_uid)
+                    return self._reply(200, {"status": "ok", "result": {"account_id": acc, "user_id": admin_uid, "user_key": ukey}})
+
+                if path.startswith("/api/v1/admin/accounts/") and path.endswith("/users"):
+                    if not self._is_admin():
+                        return self._reply(403, {"error": "admin key required"})
+                    parts = path.split("/")
+                    if len(parts) == 7:
+                        acc = parts[5]
+                        uid = str(body.get("user_id") or "").strip()
+                        if not uid:
+                            return self._reply(422, {"detail": "user_id required"})
+                        with server._lock:
+                            if acc not in server.accounts:
+                                return self._reply(404, {"error": "account not found"})
+                            if (acc, uid) in server.users:
+                                return self._reply(409, {"error": "user already exists"})
+                            server.user_create_calls += 1
+                            ukey = f"ov-user-{acc}-{uid}-{server.user_create_calls}-{os.urandom(4).hex()}"
+                            server.users[(acc, uid)] = ukey
+                            server._keys[ukey] = (acc, uid)
+                        return self._reply(200, {"status": "ok", "result": {"account_id": acc, "user_id": uid, "user_key": ukey}})
+
+                if path.startswith("/api/v1/admin/accounts/") and path.endswith("/key"):
+                    if not self._is_admin():
+                        return self._reply(403, {"error": "admin key required"})
+                    parts = path.split("/")
+                    if len(parts) == 9 and parts[6] == "users":
+                        acc, uid = parts[5], parts[7]
+                        with server._lock:
+                            old_key = server.users.get((acc, uid))
+                            if old_key is None:
+                                return self._reply(404, {"error": "user not found"})
+                            server._keys.pop(old_key, None)
+                            server.user_create_calls += 1
+                            new_key = f"ov-user-{acc}-{uid}-{server.user_create_calls}-{os.urandom(4).hex()}"
+                            server.users[(acc, uid)] = new_key
+                            server._keys[new_key] = (acc, uid)
+                        return self._reply(200, {"status": "ok", "result": {"user_key": new_key}})
 
                 # OpenViking 4e38a6e: `/sessions/{id}/messages` accepts ONE `AddMessageRequest` (rejects lists with 422).
                 if path.startswith("/api/v1/sessions/") and path.endswith("/messages"):
@@ -235,6 +328,9 @@ class MockOpenVikingServer:
                         or not all(self._valid_add_message(m) for m in messages)
                     ):
                         return self._reply(422, {"detail": "invalid BatchAddMessageRequest messages"})
+                    if not server.hold_batch.is_set():
+                        server.batch_entered.set()
+                        server.hold_batch.wait(timeout=10.0)
                     sid = parts[4]
                     idem = self.headers.get("Idempotency-Key", "")
                     with server._lock:
@@ -266,12 +362,24 @@ class MockOpenVikingServer:
                         key = (account_id, user_id, sid)
                         server.commits[key] = server.commits.get(key, 0) + 1
                         commit_no = server.commits[key]
+                        extracted = server.extracted_memories.setdefault((account_id, user_id), [])
+                        for idx, msg in enumerate(server.sessions.get(key, [])):
+                            text = str(msg.get("content", ""))
+                            extracted.append({
+                                "uri": f"viking://user/memories/extracted/{sid}/{commit_no}/{idx}",
+                                "category": "memory",
+                                "score": 0.9,
+                                "detail": "l2",
+                                "text": text,
+                            })
                     return self._reply(
                         200,
                         {"status": "ok", "result": {"session_id": sid, "status": "committed", "commit": commit_no}},
                     )
 
                 # OpenViking 4e38a6e: `/api/v1/search/search` (`SearchRequest`, `extra="forbid"`, `mode="context"`).
+                # Searches ALL extracted memories (and uncommitted session messages) owned by the authenticated
+                # `(account_id, user_id)` WITHOUT filtering by `session_id` (matching real `gather.py`).
                 if path == "/api/v1/search/search":
                     if not isinstance(body, dict) or not set(body).issubset(_ALLOWED_SEARCH_KEYS):
                         return self._reply(422, {"detail": "extra fields not permitted in SearchRequest"})
@@ -295,27 +403,33 @@ class MockOpenVikingServer:
                     query_tokens = [tok for tok in re.findall(r"[a-z0-9_]+", query) if len(tok) >= 3]
                     if not query_tokens and query.strip():
                         query_tokens = re.findall(r"[a-z0-9_]+", query)
-                    target_sid = body.get("session_id")
                     hits: list[dict[str, Any]] = []
+                    seen_texts: set[str] = set()
                     with server._lock:
                         server.search_calls += 1
                         server.last_search_body = dict(body)
+                        candidates: list[dict[str, Any]] = list(
+                            server.extracted_memories.get((account_id, user_id), [])
+                        )
                         for (acc, uid, sid), msgs in server.sessions.items():
                             if (acc, uid) != (account_id, user_id):
                                 continue
-                            if target_sid and sid != target_sid:
-                                continue
                             for idx, msg in enumerate(msgs):
-                                text = str(msg.get("content", ""))
-                                haystack = text.lower()
-                                if not query_tokens or any(tok in haystack for tok in query_tokens):
-                                    hits.append({
-                                        "uri": f"viking://user/memories/{sid}/{idx}",
-                                        "category": "memory",
-                                        "score": 0.9,
-                                        "detail": "l2",
-                                        "text": text,
-                                    })
+                                candidates.append({
+                                    "uri": f"viking://user/memories/{sid}/{idx}",
+                                    "category": "memory",
+                                    "score": 0.85,
+                                    "detail": "l2",
+                                    "text": str(msg.get("content", "")),
+                                })
+                        for cand in candidates:
+                            text = cand["text"]
+                            if text in seen_texts:
+                                continue
+                            haystack = text.lower()
+                            if not query_tokens or any(tok in haystack for tok in query_tokens):
+                                seen_texts.add(text)
+                                hits.append(cand)
                     entries = hits[:limit]
                     rendered = "\n\n".join(
                         f'<memory uri="{e["uri"]}" type="{e["category"]}" score="{e["score"]:.2f}" detail="{e["detail"]}">\n'
@@ -349,9 +463,50 @@ class MockOpenVikingServer:
                     return self._reply(401, {"error": "invalid USER API key"})
                 account_id, user_id = principal
                 path = urlsplit(self.path).path
+                if path.startswith("/api/v1/admin/accounts/") and "/users/" in path:
+                    if not self._is_admin():
+                        return self._reply(403, {"error": "admin key required"})
+                    parts = path.split("/")
+                    if len(parts) == 8 and parts[6] == "users":
+                        acc, uid = parts[5], parts[7]
+                        with server._lock:
+                            server.user_delete_calls += 1
+                            old_key = server.users.pop((acc, uid), None)
+                            if old_key is None:
+                                return self._reply(404, {"status": "error", "error": {"code": "NOT_FOUND"}})
+                            server._keys.pop(old_key, None)
+                            removed_msgs = 0
+                            for s_key in [k for k in server.sessions if k[0] == acc and k[1] == uid]:
+                                removed_msgs += len(server.sessions.pop(s_key, []))
+                                server.commits.pop(s_key, None)
+                            removed_memories = len(server.extracted_memories.pop((acc, uid), []))
+                            task_id = f"task-del-{server.user_delete_calls}"
+                            server.tasks[task_id] = {"task_id": task_id, "status": "completed"}
+                            server.tombstones.append({
+                                "account_id": acc,
+                                "user_id": uid,
+                                "user_deleted": True,
+                                "removed_messages": removed_msgs,
+                                "removed_memories": removed_memories,
+                                "task_id": task_id,
+                                "deleted_at": int(time.time()),
+                            })
+                        return self._reply(
+                            202,
+                            {
+                                "status": "ok",
+                                "result": {
+                                    "account_id": acc,
+                                    "user_id": uid,
+                                    "status": "deleting",
+                                    "task_id": task_id,
+                                },
+                            },
+                        )
                 if path.startswith("/api/v1/sessions/"):
                     sid = path.split("/")[4]
                     with server._lock:
+                        # Session-only delete leaves `extracted_memories[(account_id, user_id)]` intact!
                         removed_msgs = len(server.sessions.pop((account_id, user_id, sid), []))
                         server.commits.pop((account_id, user_id, sid), None)
                         deleted_at = int(time.time())
@@ -378,12 +533,17 @@ class MockOpenVikingServer:
         with self._lock:
             return list(self.sessions.get((account_id, user_id, sid), []))
 
+    def user_extracted_memories(self, account_id: str, user_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self.extracted_memories.get((account_id, user_id), []))
+
     def total_messages(self) -> int:
         with self._lock:
             return sum(len(v) for v in self.sessions.values())
 
     def close(self) -> None:
         self.hold_recall.set()
+        self.hold_batch.set()
         self._httpd.shutdown()
         self._httpd.server_close()
 
@@ -538,6 +698,7 @@ def test_real_sigkill_after_proxy_commit_before_unit_flushed_replays_without_dup
     sid = session_id("alice", "deerflow", "bot-heron", tenant_id="acme")
     try:
         boot1_key = proxy.admit("heron", owner_user_id="alice", tenant_id="acme")
+        ov_acc, ov_uid = proxy.unit_identity("heron")
 
         boot1_script = """
 import sys, time
@@ -579,7 +740,7 @@ flusher.flush_once(after_http_before_mark_hook=crash_window)
             assert banner.startswith("PROXY_COMMITTED:committed:rcpt_"), child1.stderr.read()
             first_receipt_id = banner.split(":", 2)[2]
             # OpenViking `:1933` already accepted & committed the batch before SIGKILL hits the unit.
-            assert len(ov_server.session_messages("acme", "alice", sid)) == 2
+            assert len(ov_server.session_messages(ov_acc, ov_uid, sid)) == 2
             assert ov_server.append_calls == 1
             os.kill(child1.pid, signal.SIGKILL)
             assert child1.wait(timeout=10) == -signal.SIGKILL
@@ -598,8 +759,9 @@ flusher.flush_once(after_http_before_mark_hook=crash_window)
         finally:
             mid_store.close()
 
-        # Boot 2 gets a fresh MEMORY_KEY; old boot1_key is immediately 401.
+        # Boot 2 gets a fresh MEMORY_KEY; old boot1_key is immediately 401; OV identity is reused.
         boot2_key = proxy.admit("heron", owner_user_id="alice", tenant_id="acme")
+        assert proxy.unit_identity("heron") == (ov_acc, ov_uid)
         assert httpx.get(
             f"{proxy.url}/v1/memory/health",
             headers={"Authorization": f"Bearer {boot1_key}"},
@@ -646,8 +808,8 @@ store.close()
 
         # Zero duplicate appends or commits on OpenViking `:1933`.
         assert ov_server.append_calls == 1
-        assert ov_server.commits[("acme", "alice", sid)] == 1
-        assert len(ov_server.session_messages("acme", "alice", sid)) == 2
+        assert ov_server.commits[(ov_acc, ov_uid, sid)] == 1
+        assert len(ov_server.session_messages(ov_acc, ov_uid, sid)) == 2
     finally:
         proxy.close()
 
@@ -732,11 +894,13 @@ time.sleep(60)
         assert ov_server.append_calls == 1
         assert ov_server.total_messages() == 1
 
-        # `unit_sessions` also survived SIGKILL, so `erase_unit` deletes the remote `:1933` session.
+        # `unit_sessions` and `unit_bindings` also survived SIGKILL, so `erase_unit` deletes the remote OV user.
         receipt = restarted.erase_unit("heron")
+        assert receipt["user_deleted"] is True
         assert receipt["remote_sessions_deleted"] == 1
         assert receipt["ledger_rows_deleted"] == 1
         assert ov_server.total_messages() == 0
+        assert restarted.unit_identity("heron") is None
     finally:
         restarted.close()
 
@@ -1148,8 +1312,12 @@ def test_host_control_plane_drain_key_order_revoke_and_fail_closed_erase_unit(
 
         heron_sid = session_id("default", "deerflow", "bot-heron", tenant_id="acme")
         crane_sid = session_id("default", "deerflow", "bot-crane", tenant_id="acme")
-        assert len(ov_server.session_messages("acme", "default", heron_sid)) == 1
-        assert len(ov_server.session_messages("acme", "default", crane_sid)) == 1
+        heron_id = service.memory_proxy.unit_identity("heron")
+        crane_id = service.memory_proxy.unit_identity("crane")
+        assert heron_id is not None and crane_id is not None
+        assert heron_id != crane_id
+        assert len(ov_server.session_messages(*heron_id, heron_sid)) == 1
+        assert len(ov_server.session_messages(*crane_id, crane_sid)) == 1
 
         # Also test Pump.revoke() immediate MEMORY_KEY revocation on a live unit.
         heron_pump = service.pumps["heron"]
@@ -1207,7 +1375,8 @@ def test_host_control_plane_drain_key_order_revoke_and_fail_closed_erase_unit(
         until(lambda: "heron" not in [r["bot"] for r in service.store.catalog()], timeout=15)
         assert not heron_pump.runtime.root.exists()
         assert heron_pump.runtime.residue() == []
-        assert ov_server.session_messages("acme", "default", heron_sid) == []
+        assert ov_server.session_messages(*heron_id, heron_sid) == []
+        assert ov_server.user_extracted_memories(*heron_id) == []
 
         tombstones = service.memory_proxy.tombstones("heron")
         assert len(tombstones) == 1
@@ -1243,7 +1412,7 @@ def test_host_control_plane_drain_key_order_revoke_and_fail_closed_erase_unit(
         assert not (control_tables & {"proxy_receipts", "unit_sessions", "erasure_tombstones", "memory_outbox"})
 
         # Neighbour Bot `crane` kept its OpenViking `:1933` session and `ov_memory.db` tracking untouched!
-        assert len(ov_server.session_messages("acme", "default", crane_sid)) == 1
+        assert len(ov_server.session_messages(*crane_id, crane_sid)) == 1
         crane_tracked = service.memory_proxy._db.execute(
             "SELECT COUNT(*) FROM unit_sessions WHERE unit_scope = 'crane'"
         ).fetchone()[0]
@@ -1449,6 +1618,7 @@ def test_openviking_4e38a6e_wire_contract_and_pre_append_session_registration(
     proxy = MemoryProxy(ov_server.url, tmp_path / "ov_memory.db", ov_api_key=alice_secret)
     try:
         unit_key = proxy.admit("heron", owner_user_id="alice", tenant_id="acme")
+        ov_acc, ov_uid = proxy.unit_identity("heron")
         ov_server.fail_commit_status = 502
 
         msgs = [{"id": "m-partial-1", "role": "user", "content": "Created before commit failure"}]
@@ -1472,7 +1642,7 @@ def test_openviking_4e38a6e_wire_contract_and_pre_append_session_registration(
         # `/messages/batch` already auto-created the session on `:1933`, and `proxy_receipts` is still 0,
         # yet `unit_sessions` ALREADY persisted `(heron, sid)` before the upstream call!
         assert ov_server.append_calls == 1
-        assert len(ov_server.session_messages("acme", "alice", sid)) == 1
+        assert len(ov_server.session_messages(ov_acc, ov_uid, sid)) == 1
         receipt_count = proxy._db.execute("SELECT COUNT(*) FROM proxy_receipts WHERE unit_scope = 'heron'").fetchone()[0]
         tracked_sessions = [
             row[0]
@@ -1500,12 +1670,13 @@ def test_openviking_4e38a6e_wire_contract_and_pre_append_session_registration(
         assert "<memory " in recall_data["rendered"]
         assert recall_data["session_context"]["session_id"] == sid
 
-        # 3. Deleting the Bot erases the pre-registered session on `:1933` and leaves zero residue.
+        # 3. Deleting the Bot erases the dedicated OpenViking user (and its pre-registered session) with zero residue.
         erasure = proxy.erase_unit("heron")
+        assert erasure["user_deleted"] is True
         assert erasure["remote_sessions_deleted"] == 1
         assert erasure["ledger_rows_deleted"] == 0
-        assert ov_server.session_messages("acme", "alice", sid) == []
-        assert any(t["session_id"] == sid for t in ov_server.tombstones)
+        assert ov_server.session_messages(ov_acc, ov_uid, sid) == []
+        assert any(t.get("user_id") == ov_uid and t.get("user_deleted") for t in ov_server.tombstones)
         assert proxy.residue("heron") == []
     finally:
         ov_server.fail_commit_status = None
@@ -1580,8 +1751,9 @@ def test_real_bot_unit_e2e_owner_recall_loop_and_external_isolation(
         assert not worker.error
         until(lambda: worker.phase == "stopped", timeout=30)
         assert worker.runtime.boots == 1
-        assert len(ov_server.session_messages("acme", "default", heron_sid)) == 2
-        assert ov_server.commits[("acme", "default", heron_sid)] == 1
+        ov_acc, ov_uid = service.memory_proxy.unit_identity("heron")
+        assert len(ov_server.session_messages(ov_acc, ov_uid, heron_sid)) == 2
+        assert ov_server.commits[(ov_acc, ov_uid, heron_sid)] == 1
 
         # --- Turn 2 (external `ext-*`): zero recall read and zero outbox write ---
         searches_before_ext = ov_server.search_calls
@@ -1681,5 +1853,600 @@ print(json.dumps({
         "loaded_on_process_host": False,
         "has_mem_proxy": True,
     }
+
+
+# --- 8. Per-Bot OpenViking Identity Isolation, Full User Erasure & Write Barrier ---
+
+
+def test_per_bot_openviking_identity_isolation_same_owner(
+    tmp_path: Path, ov_server: MockOpenVikingServer
+) -> None:
+    """Two Bots owned by the exact same user/tenant get distinct OpenViking users & API keys.
+
+    Even though OpenViking's `POST /api/v1/search/search` (`mode='context'`) searches across ALL
+    data owned by the authenticated user without filtering by `session_id`, Bot A never recalls
+    Bot B's memories (and vice versa), and the Host root key is never persisted in `ov_memory.db`.
+    """
+    root_secret = "ov-secret-host-7788"
+    proxy = MemoryProxy(
+        ov_server.url,
+        tmp_path / "ov_memory.db",
+        ov_api_key=root_secret,
+        ov_account_id="bots-isolated",
+        default_owner_user_id="alice",
+        default_tenant_id="acme",
+    )
+    try:
+        key_a = proxy.admit("heron")
+        key_b = proxy.admit("crane")
+        id_a = proxy.unit_identity("heron")
+        id_b = proxy.unit_identity("crane")
+        assert id_a is not None and id_b is not None
+        assert id_a[0] == "bots-isolated" and id_b[0] == "bots-isolated"
+        assert id_a[1] != id_b[1]
+
+        # Re-admitting heron reuses its existing provisioned OpenViking user ID.
+        key_a2 = proxy.admit("heron")
+        assert proxy.unit_identity("heron") == id_a
+        assert key_a2 != key_a
+
+        for unit_key, unit_scope, thread_id, secret_note in (
+            (key_a2, "heron", "bot-heron", "obsidian_compass_4821 belongs to heron only"),
+            (key_b, "crane", "bot-crane", "vermilion_lantern_9374 belongs to crane only"),
+        ):
+            msgs = [{"id": f"m-{unit_scope}", "role": "user", "content": secret_note}]
+            r = httpx.post(
+                f"{proxy.url}/v1/memory/outbox/batch",
+                headers={"Authorization": f"Bearer {unit_key}"},
+                json={"unit_scope": unit_scope, "thread_id": thread_id, "messages": msgs},
+                trust_env=False,
+            )
+            assert r.status_code == 200 and r.json()["status"] == "committed"
+
+        # Cross-Bot recall: Bot A asking for Bot B's secret gets 0 hits (and vice versa).
+        a_own = httpx.post(
+            f"{proxy.url}/v1/memory/recall",
+            headers={"Authorization": f"Bearer {key_a2}"},
+            json={"query": "obsidian_compass_4821", "thread_id": "bot-heron"},
+            trust_env=False,
+        )
+        a_cross = httpx.post(
+            f"{proxy.url}/v1/memory/recall",
+            headers={"Authorization": f"Bearer {key_a2}"},
+            json={"query": "vermilion_lantern_9374", "thread_id": "bot-heron"},
+            trust_env=False,
+        )
+        b_own = httpx.post(
+            f"{proxy.url}/v1/memory/recall",
+            headers={"Authorization": f"Bearer {key_b}"},
+            json={"query": "vermilion_lantern_9374", "thread_id": "bot-crane"},
+            trust_env=False,
+        )
+        b_cross = httpx.post(
+            f"{proxy.url}/v1/memory/recall",
+            headers={"Authorization": f"Bearer {key_b}"},
+            json={"query": "obsidian_compass_4821", "thread_id": "bot-crane"},
+            trust_env=False,
+        )
+        assert a_own.status_code == 200 and "obsidian_compass_4821" in a_own.json()["rendered"]
+        assert a_cross.status_code == 200 and a_cross.json()["entries"] == []
+        assert b_own.status_code == 200 and "vermilion_lantern_9374" in b_own.json()["rendered"]
+        assert b_cross.status_code == 200 and b_cross.json()["entries"] == []
+
+        # Host root/admin key is never persisted in ov_memory.db.
+        for path in tmp_path.rglob("*"):
+            if path.is_file():
+                assert root_secret.encode("utf-8") not in path.read_bytes()
+    finally:
+        proxy.close()
+
+
+def test_erase_unit_deletes_openviking_user_and_extracted_memories(
+    tmp_path: Path, ov_server: MockOpenVikingServer
+) -> None:
+    """`erase_unit()` must delete the Bot's OpenViking user (not just session files).
+
+    First proves that a raw `DELETE /api/v1/sessions/{sid}` leaves extracted memories recallable,
+    then proves `erase_unit()` deletes the user via Admin API + polls task completion, revokes
+    the old `ov_user_key`, wipes extracted memories, and preserves neighbour Bot B.
+    """
+    root_secret = "ov-secret-host-7788"
+    proxy = MemoryProxy(
+        ov_server.url,
+        tmp_path / "ov_memory.db",
+        ov_api_key=root_secret,
+        default_owner_user_id="alice",
+        default_tenant_id="acme",
+    )
+    try:
+        key_a = proxy.admit("heron")
+        key_b = proxy.admit("crane")
+        id_a = proxy.unit_identity("heron")
+        id_b = proxy.unit_identity("crane")
+        assert id_a is not None and id_b is not None
+
+        binding_a = proxy.resolve_key(key_a)
+        assert binding_a is not None
+        ov_key_a = binding_a.ov_api_key
+
+        batch_a = httpx.post(
+            f"{proxy.url}/v1/memory/outbox/batch",
+            headers={"Authorization": f"Bearer {key_a}"},
+            json={
+                "unit_scope": "heron",
+                "thread_id": "bot-heron",
+                "messages": [{"id": "a1", "role": "user", "content": "extracted_alpha_secret"}],
+            },
+            trust_env=False,
+        )
+        assert batch_a.status_code == 200
+        sid_a = batch_a.json()["session_id"]
+
+        batch_b = httpx.post(
+            f"{proxy.url}/v1/memory/outbox/batch",
+            headers={"Authorization": f"Bearer {key_b}"},
+            json={
+                "unit_scope": "crane",
+                "thread_id": "bot-crane",
+                "messages": [{"id": "b1", "role": "user", "content": "extracted_beta_secret"}],
+            },
+            trust_env=False,
+        )
+        assert batch_b.status_code == 200
+
+        # Prove session-only DELETE is NOT enough: extracted memory remains recallable on `:1933`.
+        sess_del = httpx.delete(
+            f"{ov_server.url}/api/v1/sessions/{sid_a}",
+            headers={"X-API-Key": ov_key_a},
+            trust_env=False,
+        )
+        assert sess_del.status_code == 200
+        assert len(ov_server.user_extracted_memories(*id_a)) == 1
+        still_there = httpx.post(
+            f"{ov_server.url}/api/v1/search/search",
+            headers={"X-API-Key": ov_key_a},
+            json={"query": "extracted_alpha_secret", "mode": "context", "max_tokens": 512, "limit": 5},
+            trust_env=False,
+        )
+        assert still_there.status_code == 200
+        assert "extracted_alpha_secret" in still_there.json()["result"]["rendered"]
+
+        # Full Bot erasure via `erase_unit` calls `DELETE .../users/{ov_user_id}` + task poll.
+        polls_before = ov_server.task_poll_calls
+        deletes_before = ov_server.user_delete_calls
+        receipt = proxy.erase_unit("heron")
+        assert receipt["user_deleted"] is True
+        assert receipt["ov_account_id"] == id_a[0]
+        assert receipt["ov_user_id"] == id_a[1]
+        assert ov_server.user_delete_calls == deletes_before + 1
+        assert ov_server.task_poll_calls >= polls_before + 1
+
+        # Bot A's old OpenViking user key is immediately revoked, extracted memories are gone, residue is empty.
+        assert httpx.post(
+            f"{ov_server.url}/api/v1/search/search",
+            headers={"X-API-Key": ov_key_a},
+            json={"query": "extracted_alpha_secret", "mode": "context", "max_tokens": 512, "limit": 5},
+            trust_env=False,
+        ).status_code == 401
+        assert ov_server.user_extracted_memories(*id_a) == []
+        assert proxy.residue("heron") == []
+
+        # Neighbour Bot B remains completely intact and recallable.
+        assert len(ov_server.user_extracted_memories(*id_b)) == 1
+        b_recall = httpx.post(
+            f"{proxy.url}/v1/memory/recall",
+            headers={"Authorization": f"Bearer {key_b}"},
+            json={"query": "extracted_beta_secret", "thread_id": "bot-crane"},
+            trust_env=False,
+        )
+        assert b_recall.status_code == 200
+        assert "extracted_beta_secret" in b_recall.json()["rendered"]
+    finally:
+        proxy.close()
+
+
+def test_erase_unit_waits_for_inflight_outbox_write_barrier(
+    tmp_path: Path, ov_server: MockOpenVikingServer
+) -> None:
+    """`erase_unit()` must block until an in-flight `/messages/batch` finishes so no session resurrects."""
+    root_secret = "ov-secret-host-7788"
+    proxy = MemoryProxy(
+        ov_server.url,
+        tmp_path / "ov_memory.db",
+        ov_api_key=root_secret,
+        default_owner_user_id="alice",
+        default_tenant_id="acme",
+        drain_timeout=5.0,
+    )
+    try:
+        key_a = proxy.admit("heron")
+        id_a = proxy.unit_identity("heron")
+        assert id_a is not None
+
+        ov_server.hold_batch.clear()
+        ov_server.batch_entered.clear()
+        batch_errors: list[BaseException] = []
+        erase_done = threading.Event()
+        erase_result: list[dict[str, Any]] = []
+        erase_errors: list[BaseException] = []
+
+        def _slow_batch() -> None:
+            try:
+                with httpx.Client(trust_env=False, timeout=10.0) as client:
+                    client.post(
+                        f"{proxy.url}/v1/memory/outbox/batch",
+                        headers={"Authorization": f"Bearer {key_a}"},
+                        json={
+                            "unit_scope": "heron",
+                            "thread_id": "bot-heron",
+                            "messages": [{"id": "w1", "role": "user", "content": "inflight_race_note"}],
+                        },
+                    )
+            except BaseException as exc:  # noqa: BLE001
+                batch_errors.append(exc)
+
+        def _run_erase() -> None:
+            try:
+                erase_result.append(proxy.erase_unit("heron"))
+            except BaseException as exc:  # noqa: BLE001
+                erase_errors.append(exc)
+            finally:
+                erase_done.set()
+
+        writer = threading.Thread(target=_slow_batch, daemon=True)
+        writer.start()
+        assert ov_server.batch_entered.wait(timeout=5.0)
+
+        eraser = threading.Thread(target=_run_erase, daemon=True)
+        eraser.start()
+
+        # While the batch is held in OpenViking, `MEMORY_KEY` is immediately revoked (401),
+        # `residue()` reports the active write, and `erase_unit()` MUST remain blocked.
+        until(lambda: not proxy.has_active_key("heron"), timeout=5.0)
+        assert httpx.get(
+            f"{proxy.url}/v1/memory/health",
+            headers={"Authorization": f"Bearer {key_a}"},
+            trust_env=False,
+        ).status_code == 401
+        assert any(item.startswith("ov-active-write:heron:") for item in proxy.residue("heron"))
+        assert not erase_done.wait(timeout=0.25)
+
+        # Release the held batch; erase_unit finishes cleanly with zero resurrected state.
+        ov_server.hold_batch.set()
+        writer.join(timeout=5.0)
+        eraser.join(timeout=5.0)
+        assert erase_done.is_set()
+        assert not erase_errors, erase_errors
+        assert len(erase_result) == 1 and erase_result[0]["user_deleted"] is True
+
+        assert proxy.residue("heron") == []
+        for table in ("proxy_receipts", "unit_sessions", "unit_bindings"):
+            count = proxy._db.execute(
+                f"SELECT COUNT(*) FROM {table} WHERE unit_scope = 'heron'"
+            ).fetchone()[0]
+            assert int(count) == 0
+        assert ov_server.total_messages() == 0
+        assert ov_server.user_extracted_memories(*id_a) == []
+    finally:
+        ov_server.hold_batch.set()
+        proxy.close()
+
+
+def _find_openviking_server_bin() -> str | None:
+    env_bin = os.environ.get("OPENVIKING_SERVER_BIN", "").strip()
+    if env_bin and Path(env_bin).is_file():
+        return env_bin
+    on_path = shutil.which("openviking-server")
+    if on_path:
+        return on_path
+    home_local = Path.home() / ".local" / "bin" / "openviking-server"
+    if home_local.is_file():
+        return str(home_local)
+    return None
+
+
+def test_live_local_openviking_server_isolation_and_user_erasure(tmp_path: Path) -> None:
+    """Real local `openviking-server` integration test (zero external network / LLM spend).
+
+    Discovers `openviking-server` via `OPENVIKING_SERVER_BIN`, `PATH`, or `~/.local/bin`, and
+    skips cleanly in CI environments where the binary is absent.
+    """
+    import socket
+
+    ov_bin = _find_openviking_server_bin()
+    if ov_bin is None:
+        pytest.skip("openviking-server binary not installed")
+
+    def _stub_embed(text: str, dim: int = 64) -> list[float]:
+        vec = [0.0] * dim
+        tokens = re.findall(r"[a-z0-9_]+", text.lower()) or [text.lower()]
+        for tok in tokens:
+            digest = hashlib.sha256(tok.encode("utf-8")).digest()
+            idx = digest[0] % dim
+            vec[idx] += 1.0 if digest[1] % 2 == 0 else -1.0
+        norm = sum(x * x for x in vec) ** 0.5 or 1.0
+        return [x / norm for x in vec]
+
+    class StubOpenAIHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def _reply(self, status: int, payload: dict[str, Any]) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.close_connection = True
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+            path = urlsplit(self.path).path
+            if path.endswith("/embeddings"):
+                raw_input = body.get("input", "")
+                inputs = raw_input if isinstance(raw_input, list) else [raw_input]
+                data = []
+                for idx, item in enumerate(inputs):
+                    text = item if isinstance(item, str) else json.dumps(item)
+                    data.append({"object": "embedding", "index": idx, "embedding": _stub_embed(text)})
+                return self._reply(
+                    200,
+                    {
+                        "object": "list",
+                        "data": data,
+                        "model": body.get("model", "stub-embed"),
+                        "usage": {"prompt_tokens": 1, "total_tokens": 1},
+                    },
+                )
+            if path.endswith("/chat/completions"):
+                # Return a minimal valid OpenAI chat completion with empty JSON object/array safe for extractors.
+                return self._reply(
+                    200,
+                    {
+                        "id": "chatcmpl-stub",
+                        "object": "chat.completion",
+                        "created": int(time.time()),
+                        "model": body.get("model", "stub-vlm"),
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {"role": "assistant", "content": '{"memories": []}'},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                    },
+                )
+            self._reply(404, {"error": "not found"})
+
+    stub_httpd = ThreadingHTTPServer(("127.0.0.1", 0), StubOpenAIHandler)
+    stub_httpd.daemon_threads = True
+    stub_url = f"http://127.0.0.1:{stub_httpd.server_port}"
+    stub_thread = threading.Thread(target=stub_httpd.serve_forever, name="ov-openai-stub", daemon=True)
+    stub_thread.start()
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        ov_port = sock.getsockname()[1]
+
+    root_key = "ov-live-root-key-" + os.urandom(6).hex()
+    data_dir = tmp_path / "ov-data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    conf_path = tmp_path / "ov.conf"
+    conf_path.write_text(
+        json.dumps({
+            "server": {
+                "host": "127.0.0.1",
+                "port": ov_port,
+                "workers": 1,
+                "auth_mode": "api_key",
+                "root_api_key": root_key,
+            },
+            "storage": {
+                "workspace": str(data_dir),
+                "vectordb": {"name": "context", "backend": "local", "path": str(data_dir)},
+                "agfs": {"backend": "local", "path": str(data_dir)},
+            },
+            "embedding": {
+                "dense": {
+                    "provider": "openai",
+                    "model": "stub-embed",
+                    "api_key": "stub-key",
+                    "api_base": f"{stub_url}/v1",
+                    "dimension": 64,
+                    "input": "text",
+                    "encoding_format": "float",
+                }
+            },
+            "vlm": {
+                "provider": "openai",
+                "model": "stub-vlm",
+                "api_key": "stub-key",
+                "api_base": f"{stub_url}/v1",
+                "temperature": 0.0,
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    ov_url = f"http://127.0.0.1:{ov_port}"
+    ov_log_path = tmp_path / "openviking-server.log"
+    ov_log = ov_log_path.open("w", encoding="utf-8")
+    ov_proc = subprocess.Popen(
+        [ov_bin, "--config", str(conf_path)],
+        stdout=ov_log,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env={"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path / "ov-home")},
+    )
+    proxy: MemoryProxy | None = None
+    try:
+        # Wait for real OpenViking server readiness.
+        ready_deadline = time.monotonic() + 60.0
+        ready = False
+        while time.monotonic() < ready_deadline:
+            if ov_proc.poll() is not None:
+                ov_log.flush()
+                raise AssertionError(
+                    f"openviking-server exited early ({ov_proc.returncode}): {ov_log_path.read_text(encoding='utf-8')[-2000:]}"
+                )
+            try:
+                resp = httpx.get(f"{ov_url}/health", timeout=1.0, trust_env=False)
+                if resp.status_code == 200:
+                    ready = True
+                    break
+            except httpx.HTTPError:
+                pass
+            time.sleep(0.2)
+        assert ready, f"openviking-server not ready in 60s: {ov_log_path.read_text(encoding='utf-8')[-2000:]}"
+
+        proxy = MemoryProxy(
+            ov_url,
+            tmp_path / "ov_memory.db",
+            ov_api_key=root_key,
+            ov_account_id="bot-host-live",
+            default_owner_user_id="alice",
+            default_tenant_id="acme",
+            erase_task_timeout=30.0,
+        )
+        key_a = proxy.admit("bot_alpha")
+        key_b = proxy.admit("bot_beta")
+        id_a = proxy.unit_identity("bot_alpha")
+        id_b = proxy.unit_identity("bot_beta")
+        assert id_a is not None and id_b is not None
+        assert id_a[0] == "bot-host-live" and id_b[0] == "bot-host-live"
+        assert id_a[1] != id_b[1]
+
+        ov_key_a = proxy.resolve_key(key_a).ov_api_key
+        ov_key_b = proxy.resolve_key(key_b).ov_api_key
+        assert ov_key_a != ov_key_b
+
+        # Verify both users exist on real OpenViking and write isolated sessions through MemoryProxy.
+        for unit_id in (id_a, id_b):
+            check_u = httpx.get(
+                f"{ov_url}/api/v1/admin/accounts/{unit_id[0]}/users/{unit_id[1]}",
+                headers={"X-API-Key": root_key},
+                trust_env=False,
+            )
+            assert check_u.status_code == 200, check_u.text
+
+        batch_a = httpx.post(
+            f"{proxy.url}/v1/memory/outbox/batch",
+            headers={"Authorization": f"Bearer {key_a}"},
+            json={
+                "unit_scope": "bot_alpha",
+                "thread_id": "bot-alpha",
+                "messages": [{"id": "la1", "role": "user", "content": "obsidian_compass_4821 alpha secret"}],
+            },
+            trust_env=False,
+        )
+        batch_b = httpx.post(
+            f"{proxy.url}/v1/memory/outbox/batch",
+            headers={"Authorization": f"Bearer {key_b}"},
+            json={
+                "unit_scope": "bot_beta",
+                "thread_id": "bot-beta",
+                "messages": [{"id": "lb1", "role": "user", "content": "vermilion_lantern_9374 beta secret"}],
+            },
+            trust_env=False,
+        )
+        assert batch_a.status_code == 200, batch_a.text
+        assert batch_b.status_code == 200, batch_b.text
+
+        # Real OpenViking recall (`POST /api/v1/search/search` mode="context") works & isolates both Bots.
+        wait_resp = httpx.post(
+            f"{ov_url}/api/v1/system/wait",
+            headers={"X-API-Key": root_key},
+            json={"timeout": 15.0},
+            trust_env=False,
+            timeout=20.0,
+        )
+        assert wait_resp.status_code in (200, 404, 422), wait_resp.text
+
+        recall_a = httpx.post(
+            f"{proxy.url}/v1/memory/recall",
+            headers={"Authorization": f"Bearer {key_a}"},
+            json={"query": "vermilion_lantern_9374", "thread_id": "bot-alpha"},
+            trust_env=False,
+            timeout=20.0,
+        )
+        recall_b = httpx.post(
+            f"{proxy.url}/v1/memory/recall",
+            headers={"Authorization": f"Bearer {key_b}"},
+            json={"query": "obsidian_compass_4821", "thread_id": "bot-beta"},
+            trust_env=False,
+            timeout=20.0,
+        )
+        assert recall_a.status_code == 200, recall_a.text
+        assert recall_b.status_code == 200, recall_b.text
+        assert "vermilion_lantern_9374" not in recall_a.json()["rendered"]
+        assert "obsidian_compass_4821" not in recall_b.json()["rendered"]
+
+        # Verify session context isolation directly on real OpenViking too.
+        sid_a = batch_a.json()["session_id"]
+        sid_b = batch_b.json()["session_id"]
+        assert httpx.get(
+            f"{ov_url}/api/v1/sessions/{sid_a}/context",
+            headers={"X-API-Key": ov_key_b},
+            trust_env=False,
+        ).status_code in (403, 404)
+        assert httpx.get(
+            f"{ov_url}/api/v1/sessions/{sid_b}/context",
+            headers={"X-API-Key": ov_key_a},
+            trust_env=False,
+        ).status_code in (403, 404)
+
+        # Erase bot_alpha -> DELETE .../users/{alpha_uid} 202 + poll task to completed.
+        receipt = proxy.erase_unit("bot_alpha")
+        assert receipt["user_deleted"] is True
+        assert receipt["ov_account_id"] == id_a[0]
+        assert receipt["ov_user_id"] == id_a[1]
+        assert proxy.residue("bot_alpha") == []
+
+        # Bot A's old OpenViking key is immediately revoked (401) and user record is gone (404).
+        assert httpx.post(
+            f"{ov_url}/api/v1/search/search",
+            headers={"X-API-Key": ov_key_a},
+            json={"query": "obsidian_compass_4821", "mode": "context", "max_tokens": 512, "limit": 5},
+            trust_env=False,
+        ).status_code == 401
+        assert httpx.get(
+            f"{ov_url}/api/v1/admin/accounts/{id_a[0]}/users/{id_a[1]}",
+            headers={"X-API-Key": root_key},
+            trust_env=False,
+        ).status_code == 404
+
+        # Neighbour bot_beta remains alive and healthy on real OpenViking.
+        assert httpx.get(
+            f"{ov_url}/api/v1/admin/accounts/{id_b[0]}/users/{id_b[1]}",
+            headers={"X-API-Key": root_key},
+            trust_env=False,
+        ).status_code == 200
+        recall_b_after = httpx.post(
+            f"{proxy.url}/v1/memory/recall",
+            headers={"Authorization": f"Bearer {key_b}"},
+            json={"query": "vermilion_lantern_9374", "thread_id": "bot-beta"},
+            trust_env=False,
+            timeout=20.0,
+        )
+        assert recall_b_after.status_code == 200, recall_b_after.text
+    finally:
+        if proxy is not None:
+            proxy.close()
+        if ov_proc.poll() is None:
+            ov_proc.terminate()
+            try:
+                ov_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                ov_proc.kill()
+                ov_proc.wait(timeout=5)
+        ov_log.close()
+        stub_httpd.shutdown()
+        stub_httpd.server_close()
 
 

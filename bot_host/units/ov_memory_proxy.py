@@ -108,6 +108,10 @@ CREATE TABLE IF NOT EXISTS unit_bindings (
     owner_user_id TEXT NOT NULL,
     tenant_id TEXT,
     default_peer_id TEXT NOT NULL,
+    ov_account_id TEXT NOT NULL DEFAULT 'default',
+    ov_user_id TEXT NOT NULL DEFAULT '',
+    ov_user_key TEXT NOT NULL DEFAULT '',
+    provisioned_by_proxy INTEGER NOT NULL DEFAULT 0,
     updated_at REAL NOT NULL
 );
 
@@ -168,6 +172,14 @@ class UnitBinding:
     tenant_id: str | None
     default_peer_id: str
     ov_api_key: str
+    ov_account_id: str = "default"
+    ov_user_id: str = ""
+    provisioned_by_proxy: bool = False
+
+
+class _MemoryProxyHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 64
+    daemon_threads = True
 
 
 class _MemoryUnit(Unit):
@@ -291,18 +303,24 @@ class MemoryProxy:
         ledger_db_path: Path | str,
         *,
         ov_api_key: str | None = None,
+        ov_account_id: str = "default",
         default_owner_user_id: str = "default",
         default_tenant_id: str | None = None,
         default_peer_id: str = "deerflow",
+        drain_timeout: float = 15.0,
+        erase_task_timeout: float = 30.0,
     ) -> None:
         normalized_url, local = _validate_ov_url(ov_base_url)
         if ov_api_key is not None and not ov_api_key.strip():
             raise ValueError("BOT_OV_API_KEY must not be empty")
         self.ov_base_url = normalized_url
         self._default_ov_api_key = ov_api_key.strip() if ov_api_key is not None else None
+        self.ov_account_id = ov_account_id.strip() or "default"
         self.default_owner_user_id = default_owner_user_id.strip() or "default"
         self.default_tenant_id = default_tenant_id.strip() if isinstance(default_tenant_id, str) and default_tenant_id.strip() else None
         self.default_peer_id = default_peer_id.strip() or "deerflow"
+        self.drain_timeout = float(drain_timeout)
+        self.erase_task_timeout = float(erase_task_timeout)
 
         self.ledger_db_path = Path(ledger_db_path).resolve()
         self.ledger_db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -310,6 +328,10 @@ class MemoryProxy:
         self._owner_lock = _exclusive_lock(lock_path)
         try:
             self._db = sqlite3.connect(self.ledger_db_path, isolation_level=None, check_same_thread=False)
+            try:
+                os.chmod(self.ledger_db_path, 0o600)
+            except OSError:
+                pass
             self._db.row_factory = sqlite3.Row
             journal = str(self._db.execute("PRAGMA journal_mode = WAL;").fetchone()[0]).lower()
             self._db.execute("PRAGMA synchronous = FULL;")
@@ -319,6 +341,7 @@ class MemoryProxy:
             self._db.execute("PRAGMA secure_delete = ON;")
             self._db.execute("PRAGMA busy_timeout = 5000;")
             self._db.executescript(LEDGER_SCHEMA)
+            self._migrate_unit_bindings()
             self._client = httpx.Client(
                 timeout=httpx.Timeout(10.0, connect=3.0),
                 trust_env=not local,
@@ -326,13 +349,15 @@ class MemoryProxy:
                 limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
             )
             self._lock = threading.Lock()
+            self._write_cond = threading.Condition(self._lock)
             self._units: dict[str, _MemoryUnit] = {}
             self._unit_keys: dict[str, str] = {}
             self._draining: set[str] = set()
+            self._erasing: set[str] = set()
+            self._active_writes: dict[str, int] = {}
             self.closed = False
 
-            self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-            self.server.daemon_threads = True
+            self.server = _MemoryProxyHTTPServer(("127.0.0.1", 0), Handler)
             self.server.proxy = self  # type: ignore[attr-defined]
             self.port = self.server.server_port
             self.url = f"http://127.0.0.1:{self.port}"
@@ -346,25 +371,157 @@ class MemoryProxy:
             self._owner_lock.close()
             raise
 
+    def _migrate_unit_bindings(self) -> None:
+        cols = {str(r["name"]) for r in self._db.execute("PRAGMA table_info(unit_bindings)").fetchall()}
+        migrations = (
+            ("ov_account_id", "ALTER TABLE unit_bindings ADD COLUMN ov_account_id TEXT NOT NULL DEFAULT 'default'"),
+            ("ov_user_id", "ALTER TABLE unit_bindings ADD COLUMN ov_user_id TEXT NOT NULL DEFAULT ''"),
+            ("ov_user_key", "ALTER TABLE unit_bindings ADD COLUMN ov_user_key TEXT NOT NULL DEFAULT ''"),
+            ("provisioned_by_proxy", "ALTER TABLE unit_bindings ADD COLUMN provisioned_by_proxy INTEGER NOT NULL DEFAULT 0"),
+        )
+        for name, sql in migrations:
+            if name not in cols:
+                self._db.execute(sql)
+
+    def _provision_ov_user(self, account_id: str, user_id: str) -> str:
+        """Provision a dedicated OpenViking USER identity and return its API key."""
+        admin_key = self._default_ov_api_key
+        if not admin_key:
+            raise RuntimeError("Host OpenViking admin/root API key is required to provision per-Bot identity")
+
+        def _create_user() -> tuple[int, dict[str, Any]]:
+            return self._ov_request(
+                "POST",
+                f"/api/v1/admin/accounts/{account_id}/users",
+                admin_key,
+                {"user_id": user_id, "role": "user"},
+            )
+
+        status, data = _create_user()
+        if status == 404:
+            acc_status, _ = self._ov_request(
+                "POST",
+                "/api/v1/admin/accounts",
+                admin_key,
+                {"account_id": account_id, "admin_user_id": "bot-host-admin"},
+            )
+            if acc_status not in (200, 201, 409):
+                raise RuntimeError(f"OpenViking account creation failed for {account_id}: HTTP {acc_status}")
+            status, data = _create_user()
+        if status == 409:
+            status, data = self._ov_request(
+                "POST",
+                f"/api/v1/admin/accounts/{account_id}/users/{user_id}/key",
+                admin_key,
+                {},
+            )
+        if status not in (200, 201) or not isinstance(data, dict):
+            raise RuntimeError(f"OpenViking user provisioning failed for {account_id}/{user_id}: HTTP {status}")
+        result = data.get("result")
+        user_key = result.get("user_key") if isinstance(result, dict) else None
+        if not isinstance(user_key, str) or not user_key.strip():
+            raise RuntimeError(f"OpenViking did not return user_key for {account_id}/{user_id}")
+        return user_key.strip()
+
     def admit(
         self,
         unit: Path | str,
         *,
         owner_user_id: str | None = None,
         ov_api_key: str | None = None,
+        ov_account_id: str | None = None,
         tenant_id: Any = _UNSET,
         default_peer_id: str | None = None,
     ) -> str:
-        """Issue a fresh per-boot `MEMORY_KEY` for *unit*, revoking any prior key."""
+        """Issue a fresh per-boot `MEMORY_KEY` for *unit* backed by a dedicated OpenViking user identity."""
         unit_scope, _ = _scope_and_root(unit)
-        resolved_key = (ov_api_key.strip() if ov_api_key is not None else self._default_ov_api_key)
-        if not resolved_key:
-            raise ValueError("ov_api_key is required to admit a unit")
         resolved_owner = (owner_user_id or self.default_owner_user_id).strip()
         if not resolved_owner:
             raise ValueError("owner_user_id must not be empty")
         resolved_tenant = self.default_tenant_id if tenant_id is _UNSET else tenant_id
         resolved_peer = (default_peer_id or self.default_peer_id).strip()
+        resolved_account = (ov_account_id or self.ov_account_id).strip() or "default"
+
+        with self._lock:
+            if unit_scope in self._erasing:
+                raise RuntimeError(f"cannot admit {unit_scope}: erasure in progress")
+            existing_row = self._db.execute(
+                """
+                SELECT ov_account_id, ov_user_id, ov_user_key, provisioned_by_proxy
+                FROM unit_bindings WHERE unit_scope = ?
+                """,
+                (unit_scope,),
+            ).fetchone()
+
+        if ov_api_key is not None:
+            resolved_key = ov_api_key.strip()
+            if not resolved_key:
+                raise ValueError("ov_api_key must not be empty")
+            ov_user_id = str(existing_row["ov_user_id"]) if existing_row is not None else ""
+            provisioned_by_proxy = False
+        else:
+            if not self._default_ov_api_key:
+                raise ValueError("ov_api_key is required to admit a unit")
+            provisioned_by_proxy = True
+            if (
+                existing_row is not None
+                and int(existing_row["provisioned_by_proxy"]) == 1
+                and str(existing_row["ov_user_id"])
+                and str(existing_row["ov_user_key"])
+            ):
+                resolved_account = str(existing_row["ov_account_id"]) or resolved_account
+                ov_user_id = str(existing_row["ov_user_id"])
+                resolved_key = str(existing_row["ov_user_key"])
+            else:
+                if (
+                    existing_row is not None
+                    and int(existing_row["provisioned_by_proxy"]) == 1
+                    and str(existing_row["ov_user_id"])
+                ):
+                    resolved_account = str(existing_row["ov_account_id"]) or resolved_account
+                    ov_user_id = str(existing_row["ov_user_id"])
+                else:
+                    digest = hashlib.sha256(unit_scope.encode("utf-8")).hexdigest()[:12]
+                    ov_user_id = f"bot-{digest}-{secrets.token_hex(6)}"
+                # Persist the dedicated OpenViking user ID BEFORE contacting :1933 so a crash
+                # mid-provision still leaves the remote user tracked and erasable.
+                now_pre = time.time()
+                with self._lock:
+                    if unit_scope in self._erasing:
+                        raise RuntimeError(f"cannot admit {unit_scope}: erasure in progress")
+                    self._db.execute(
+                        """
+                        INSERT INTO unit_bindings (
+                            unit_scope, owner_user_id, tenant_id, default_peer_id,
+                            ov_account_id, ov_user_id, ov_user_key, provisioned_by_proxy, updated_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, '', 1, ?)
+                        ON CONFLICT(unit_scope) DO UPDATE SET
+                            owner_user_id = excluded.owner_user_id,
+                            tenant_id = excluded.tenant_id,
+                            default_peer_id = excluded.default_peer_id,
+                            ov_account_id = excluded.ov_account_id,
+                            ov_user_id = excluded.ov_user_id,
+                            ov_user_key = '',
+                            provisioned_by_proxy = 1,
+                            updated_at = excluded.updated_at
+                        """,
+                        (unit_scope, resolved_owner, resolved_tenant, resolved_peer, resolved_account, ov_user_id, now_pre),
+                    )
+                with self._lock:
+                    if unit_scope in self._erasing:
+                        raise RuntimeError(f"cannot admit {unit_scope}: erasure in progress")
+                    self._active_writes[unit_scope] = self._active_writes.get(unit_scope, 0) + 1
+                try:
+                    resolved_key = self._provision_ov_user(resolved_account, ov_user_id)
+                finally:
+                    with self._lock:
+                        remaining = self._active_writes.get(unit_scope, 1) - 1
+                        if remaining <= 0:
+                            self._active_writes.pop(unit_scope, None)
+                        else:
+                            self._active_writes[unit_scope] = remaining
+                        self._write_cond.notify_all()
 
         self.revoke(unit_scope)
         key = secrets.token_hex(32)
@@ -374,21 +531,43 @@ class MemoryProxy:
             tenant_id=resolved_tenant,
             default_peer_id=resolved_peer,
             ov_api_key=resolved_key,
+            ov_account_id=resolved_account,
+            ov_user_id=ov_user_id,
+            provisioned_by_proxy=provisioned_by_proxy,
         )
         mem_unit = _MemoryUnit(unit_scope, binding)
         now = time.time()
         with self._lock:
+            if unit_scope in self._erasing:
+                raise RuntimeError(f"cannot admit {unit_scope}: erasure in progress")
             self._db.execute(
                 """
-                INSERT INTO unit_bindings (unit_scope, owner_user_id, tenant_id, default_peer_id, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO unit_bindings (
+                    unit_scope, owner_user_id, tenant_id, default_peer_id,
+                    ov_account_id, ov_user_id, ov_user_key, provisioned_by_proxy, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(unit_scope) DO UPDATE SET
                     owner_user_id = excluded.owner_user_id,
                     tenant_id = excluded.tenant_id,
                     default_peer_id = excluded.default_peer_id,
+                    ov_account_id = excluded.ov_account_id,
+                    ov_user_id = excluded.ov_user_id,
+                    ov_user_key = excluded.ov_user_key,
+                    provisioned_by_proxy = excluded.provisioned_by_proxy,
                     updated_at = excluded.updated_at
                 """,
-                (unit_scope, resolved_owner, resolved_tenant, resolved_peer, now),
+                (
+                    unit_scope,
+                    resolved_owner,
+                    resolved_tenant,
+                    resolved_peer,
+                    resolved_account,
+                    ov_user_id,
+                    resolved_key if provisioned_by_proxy else "",
+                    int(provisioned_by_proxy),
+                    now,
+                ),
             )
             self._units[key] = mem_unit
             self._unit_keys[unit_scope] = key
@@ -471,8 +650,26 @@ class MemoryProxy:
                 self._db.execute("ROLLBACK;")
                 raise
 
+    def unit_identity(self, unit: Path | str) -> tuple[str, str] | None:
+        """Return `(ov_account_id, ov_user_id)` for a proxy-provisioned unit, or `None`."""
+        unit_scope, _ = _scope_and_root(unit)
+        with self._lock:
+            row = self._db.execute(
+                """
+                SELECT ov_account_id, ov_user_id, provisioned_by_proxy
+                FROM unit_bindings WHERE unit_scope = ?
+                """,
+                (unit_scope,),
+            ).fetchone()
+        if row is None or int(row["provisioned_by_proxy"]) != 1 or not str(row["ov_user_id"]):
+            return None
+        return str(row["ov_account_id"]), str(row["ov_user_id"])
+
     def _handle_recall(self, unit: _MemoryUnit, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         binding = unit.binding
+        with self._lock:
+            if binding.unit_scope in self._erasing or not unit.live:
+                return 401, {"error": "unit key revoked or erasing"}
         requested_scope = body.get("unit_scope")
         if requested_scope is not None and requested_scope != binding.unit_scope:
             return 403, {"error": "unit_scope mismatch"}
@@ -631,89 +828,124 @@ class MemoryProxy:
         if supplied_digest is not None and (not isinstance(supplied_digest, str) or supplied_digest != computed_digest):
             return 400, {"error": "sequence_digest mismatch"}
 
-        # Idempotency check BEFORE contacting upstream OpenViking `:1933`.
+        # Unit-local write admission + in-flight barrier for `erase_unit()`.
         with self._lock:
-            existing = self._db.execute(
-                """
-                SELECT receipt_id FROM proxy_receipts
-                WHERE session_id = ? AND sequence_digest = ?
-                """,
-                (expected_sid, computed_digest),
-            ).fetchone()
-            if existing is not None:
-                return 200, {
-                    "status": "duplicate_ignored",
-                    "session_id": expected_sid,
-                    "sequence_digest": computed_digest,
-                    "receipt_id": str(existing["receipt_id"]),
-                }
-
-        # Persist `expected_sid` durably BEFORE `/messages/batch` (which `auto_create=True` creates on `:1933`)
-        # and `/commit`, so a mid-flight commit error or crash never leaves an untracked remote session.
-        self._record_session(binding.unit_scope, expected_sid)
-
-        ov_messages = [_to_ov_batch_message(m, resolved_peer) for m in messages]
-        for offset in range(0, len(ov_messages), OV_BATCH_MAX_MESSAGES):
-            chunk = ov_messages[offset : offset + OV_BATCH_MAX_MESSAGES]
-            idem_key = (
-                f"{expected_sid}:{computed_digest}"
-                if len(ov_messages) <= OV_BATCH_MAX_MESSAGES
-                else f"{expected_sid}:{computed_digest}:{offset}"
-            )
-            append_status, append_data = self._ov_request(
-                "POST",
-                f"/api/v1/sessions/{expected_sid}/messages/batch",
-                binding.ov_api_key,
-                {"messages": chunk},
-                extra_headers={"Idempotency-Key": idem_key},
-            )
-            if append_status != 200 or (isinstance(append_data, dict) and append_data.get("status") not in (None, "ok")):
-                return 502, {"error": "openviking append failed", "upstream_status": append_status}
-
-        commit_status, commit_data = self._ov_request(
-            "POST",
-            f"/api/v1/sessions/{expected_sid}/commit",
-            binding.ov_api_key,
-            {},
-        )
-        if commit_status != 200 or (isinstance(commit_data, dict) and commit_data.get("status") not in (None, "ok")):
-            return 502, {"error": "openviking commit failed", "upstream_status": commit_status}
-
-        receipt_id = "rcpt_" + hashlib.sha256(
-            f"{binding.unit_scope}\x00{expected_sid}\x00{computed_digest}".encode()
-        ).hexdigest()[:24]
-        now = time.time()
-        with self._lock:
-            self._db.execute("BEGIN IMMEDIATE;")
-            try:
-                self._db.execute(
+            if binding.unit_scope in self._erasing or not unit.live:
+                return 401, {"error": "unit key revoked or erasing"}
+            self._active_writes[binding.unit_scope] = self._active_writes.get(binding.unit_scope, 0) + 1
+        try:
+            # Idempotency check BEFORE contacting upstream OpenViking `:1933`.
+            with self._lock:
+                existing = self._db.execute(
                     """
-                    INSERT OR IGNORE INTO proxy_receipts (
-                        unit_scope, session_id, sequence_digest, receipt_id, message_count, committed_at
-                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    SELECT receipt_id FROM proxy_receipts
+                    WHERE session_id = ? AND sequence_digest = ?
                     """,
-                    (binding.unit_scope, expected_sid, computed_digest, receipt_id, len(messages), now),
-                )
-                self._db.execute(
-                    "INSERT OR IGNORE INTO unit_sessions (unit_scope, session_id) VALUES (?, ?)",
-                    (binding.unit_scope, expected_sid),
-                )
-                self._db.execute("COMMIT;")
-            except BaseException:
-                self._db.execute("ROLLBACK;")
-                raise
+                    (expected_sid, computed_digest),
+                ).fetchone()
+                if existing is not None:
+                    return 200, {
+                        "status": "duplicate_ignored",
+                        "session_id": expected_sid,
+                        "sequence_digest": computed_digest,
+                        "receipt_id": str(existing["receipt_id"]),
+                    }
 
-        return 200, {
-            "status": "committed",
-            "session_id": expected_sid,
-            "sequence_digest": computed_digest,
-            "receipt_id": receipt_id,
-        }
+            # Persist `expected_sid` durably BEFORE `/messages/batch` (which `auto_create=True` creates on `:1933`)
+            # and `/commit`, so a mid-flight commit error or crash never leaves an untracked remote session.
+            self._record_session(binding.unit_scope, expected_sid)
+
+            ov_messages = [_to_ov_batch_message(m, resolved_peer) for m in messages]
+            for offset in range(0, len(ov_messages), OV_BATCH_MAX_MESSAGES):
+                chunk = ov_messages[offset : offset + OV_BATCH_MAX_MESSAGES]
+                idem_key = (
+                    f"{expected_sid}:{computed_digest}"
+                    if len(ov_messages) <= OV_BATCH_MAX_MESSAGES
+                    else f"{expected_sid}:{computed_digest}:{offset}"
+                )
+                append_status, append_data = self._ov_request(
+                    "POST",
+                    f"/api/v1/sessions/{expected_sid}/messages/batch",
+                    binding.ov_api_key,
+                    {"messages": chunk},
+                    extra_headers={"Idempotency-Key": idem_key},
+                )
+                if append_status != 200 or (isinstance(append_data, dict) and append_data.get("status") not in (None, "ok")):
+                    return 502, {"error": "openviking append failed", "upstream_status": append_status}
+
+            commit_status, commit_data = self._ov_request(
+                "POST",
+                f"/api/v1/sessions/{expected_sid}/commit",
+                binding.ov_api_key,
+                {},
+            )
+            if commit_status != 200 or (isinstance(commit_data, dict) and commit_data.get("status") not in (None, "ok")):
+                return 502, {"error": "openviking commit failed", "upstream_status": commit_status}
+
+            receipt_id = "rcpt_" + hashlib.sha256(
+                f"{binding.unit_scope}\x00{expected_sid}\x00{computed_digest}".encode()
+            ).hexdigest()[:24]
+            now = time.time()
+            with self._lock:
+                if binding.unit_scope in self._erasing or not unit.live:
+                    return 401, {"error": "unit key revoked or erasing"}
+                self._db.execute("BEGIN IMMEDIATE;")
+                try:
+                    self._db.execute(
+                        """
+                        INSERT OR IGNORE INTO proxy_receipts (
+                            unit_scope, session_id, sequence_digest, receipt_id, message_count, committed_at
+                        ) VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (binding.unit_scope, expected_sid, computed_digest, receipt_id, len(messages), now),
+                    )
+                    self._db.execute(
+                        "INSERT OR IGNORE INTO unit_sessions (unit_scope, session_id) VALUES (?, ?)",
+                        (binding.unit_scope, expected_sid),
+                    )
+                    self._db.execute("COMMIT;")
+                except BaseException:
+                    self._db.execute("ROLLBACK;")
+                    raise
+
+            return 200, {
+                "status": "committed",
+                "session_id": expected_sid,
+                "sequence_digest": computed_digest,
+                "receipt_id": receipt_id,
+            }
+        finally:
+            with self._lock:
+                remaining = self._active_writes.get(binding.unit_scope, 1) - 1
+                if remaining <= 0:
+                    self._active_writes.pop(binding.unit_scope, None)
+                else:
+                    self._active_writes[binding.unit_scope] = remaining
+                self._write_cond.notify_all()
 
     def flush_outbox(self, outbox: UnitOutboxStore, unit_key: str, *, limit: int = 50) -> tuple[int, int]:
         """Replay pending Unit SQLite `memory_outbox` rows through the proxy HTTP API."""
         flusher = OutboxFlusher(outbox, self.url, unit_key)
         return flusher.flush_once(limit=limit)
+
+    def _wait_delete_task(self, admin_key: str, task_id: str, timeout: float) -> str:
+        deadline = time.monotonic() + timeout
+        while True:
+            status, payload = self._ov_request("GET", f"/api/v1/tasks/{task_id}", admin_key, None)
+            if status == 200 and isinstance(payload, dict):
+                result = payload.get("result")
+                if isinstance(result, dict):
+                    task_status = str(result.get("status") or "").lower()
+                    if task_status == "completed":
+                        return "completed"
+                    if task_status in ("failed", "cancelled", "error"):
+                        raise RuntimeError(f"OpenViking user delete task {task_id} ended with status {task_status}")
+            elif status not in (200, 202):
+                raise RuntimeError(f"OpenViking delete task poll failed for {task_id}: HTTP {status}")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError(f"OpenViking user delete task {task_id} timed out after {timeout:.1f}s")
+            time.sleep(min(0.1, remaining))
 
     def erase_unit(
         self,
@@ -724,149 +956,210 @@ class MemoryProxy:
         ov_api_key: str | None = None,
         tenant_id: Any = _UNSET,
         outbox: UnitOutboxStore | None = None,
+        drain_timeout: float | None = None,
     ) -> dict[str, Any]:
-        """Execute fail-closed 5-step verifiable deletion and return a SHA-256 tombstone receipt.
+        """Execute fail-closed verifiable deletion (with write barrier + full OV user erasure).
 
         Order:
-        1. Immediately revoke per-boot `MEMORY_KEY` (`401` + `SHUT_RDWR`).
-        2. Delete every tracked OpenViking session on `:1933` (`DELETE /api/v1/sessions/{sid}`).
-           Fail-closed: raises `RuntimeError` on any `:1933` error/timeout BEFORE purging local state.
-        3. Purge Host `proxy_receipts`, `unit_sessions`, and `unit_bindings` in one transaction.
-        4. Purge Unit SQLite `memory_outbox` rows (via *outbox* or *unit_root*).
-        5. Persist and return verifiable SHA-256 tombstone receipt `tomb_<proof_sha256[:24]>`.
+        1. Enter erasure fence (`_erasing`) + revoke per-boot `MEMORY_KEY` (`401` + `SHUT_RDWR`).
+        2. Wait for every in-flight write for *unit* to finish (`_active_writes == 0`).
+        3. Delete the Bot's dedicated OpenViking user identity via Admin API (`DELETE .../users/{id}`
+           + poll `GET /api/v1/tasks/{task_id}` to `completed`), wiping BOTH session transcripts
+           AND extracted long-term memories. (Legacy pre-provisioned user-key mode falls back to
+           per-session `DELETE /api/v1/sessions/{sid}`.) Fail-closed on any error/timeout.
+        4. Purge Host `proxy_receipts`, `unit_sessions`, and `unit_bindings` in one transaction.
+        5. Purge Unit SQLite `memory_outbox` rows and persist the SHA-256 tombstone receipt.
         """
         unit_scope, resolved_root = _scope_and_root(unit, unit_root)
+        wait_limit = self.drain_timeout if drain_timeout is None else float(drain_timeout)
 
-        # Step 1: Immediate key revocation + open socket SHUT_RDWR.
-        self.revoke(unit_scope)
-        key_revoked = not self.has_active_key(unit_scope)
-
+        # Step 1: Enter erasure fence before revoking so no new admit or write can sneak in.
         with self._lock:
-            stored_binding = self._db.execute(
-                "SELECT owner_user_id, tenant_id FROM unit_bindings WHERE unit_scope = ?",
-                (unit_scope,),
-            ).fetchone()
-            session_rows = self._db.execute(
-                "SELECT session_id FROM unit_sessions WHERE unit_scope = ? ORDER BY session_id ASC",
-                (unit_scope,),
-            ).fetchall()
-            session_ids = [str(r["session_id"]) for r in session_rows]
+            self._erasing.add(unit_scope)
+        try:
+            self.revoke(unit_scope)
+            key_revoked = not self.has_active_key(unit_scope)
 
-        resolved_owner = (
-            owner_user_id
-            or (str(stored_binding["owner_user_id"]) if stored_binding is not None else None)
-            or self.default_owner_user_id
-        )
-        if tenant_id is _UNSET:
-            resolved_tenant = (
-                stored_binding["tenant_id"]
-                if stored_binding is not None
-                else self.default_tenant_id
+            # Step 2: Wait for all in-flight `/messages/batch` + `/commit` writes to drain completely.
+            deadline = time.monotonic() + wait_limit
+            with self._lock:
+                while self._active_writes.get(unit_scope, 0) > 0:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise RuntimeError(
+                            f"erase_unit timed out waiting for {self._active_writes[unit_scope]} in-flight write(s) on {unit_scope}"
+                        )
+                    self._write_cond.wait(timeout=remaining)
+
+                stored_binding = self._db.execute(
+                    """
+                    SELECT owner_user_id, tenant_id, ov_account_id, ov_user_id, provisioned_by_proxy
+                    FROM unit_bindings WHERE unit_scope = ?
+                    """,
+                    (unit_scope,),
+                ).fetchone()
+                session_rows = self._db.execute(
+                    "SELECT session_id FROM unit_sessions WHERE unit_scope = ? ORDER BY session_id ASC",
+                    (unit_scope,),
+                ).fetchall()
+                session_ids = [str(r["session_id"]) for r in session_rows]
+
+            resolved_owner = (
+                owner_user_id
+                or (str(stored_binding["owner_user_id"]) if stored_binding is not None else None)
+                or self.default_owner_user_id
             )
-        else:
-            resolved_tenant = tenant_id
-        resolved_ov_key = (ov_api_key.strip() if ov_api_key is not None else self._default_ov_api_key)
-        if not resolved_ov_key:
-            raise RuntimeError("OpenViking API key unavailable for erase_unit")
+            if tenant_id is _UNSET:
+                resolved_tenant = (
+                    stored_binding["tenant_id"]
+                    if stored_binding is not None
+                    else self.default_tenant_id
+                )
+            else:
+                resolved_tenant = tenant_id
+            resolved_ov_key = ov_api_key.strip() if ov_api_key is not None else self._default_ov_api_key
+            if not resolved_ov_key:
+                raise RuntimeError("OpenViking API key unavailable for erase_unit")
 
-        # Step 2: Fail-closed remote `:1933` session deletion (idempotent if already 404/204 on retry).
-        remote_tombstones: list[dict[str, Any]] = []
-        for sid in session_ids:
-            status, payload = self._ov_request("DELETE", f"/api/v1/sessions/{sid}", resolved_ov_key, None)
-            if status not in (200, 204, 404):
-                raise RuntimeError(f"OpenViking delete failed for session {sid}: HTTP {status}")
-            tombstone = payload.get("tombstone") if status == 200 and isinstance(payload, dict) else None
-            if not isinstance(tombstone, dict):
-                tombstone = {
-                    "session_id": sid,
+            # Step 3: Fail-closed remote `:1933` erasure.
+            remote_tombstones: list[dict[str, Any]] = []
+            ov_account = str(stored_binding["ov_account_id"]) if stored_binding is not None else self.ov_account_id
+            ov_user_id = str(stored_binding["ov_user_id"]) if stored_binding is not None else ""
+            is_proxy_user = (
+                stored_binding is not None
+                and int(stored_binding["provisioned_by_proxy"]) == 1
+                and bool(ov_user_id)
+            )
+            if is_proxy_user:
+                status, payload = self._ov_request(
+                    "DELETE",
+                    f"/api/v1/admin/accounts/{ov_account}/users/{ov_user_id}",
+                    resolved_ov_key,
+                    None,
+                )
+                if status not in (200, 202, 204, 404):
+                    raise RuntimeError(
+                        f"OpenViking delete failed for user {ov_account}/{ov_user_id}: HTTP {status}"
+                    )
+                task_id: str | None = None
+                if status in (200, 202) and isinstance(payload, dict):
+                    res = payload.get("result")
+                    if isinstance(res, dict) and isinstance(res.get("task_id"), str) and res["task_id"]:
+                        task_id = res["task_id"]
+                if task_id is not None:
+                    self._wait_delete_task(resolved_ov_key, task_id, self.erase_task_timeout)
+                user_tombstone: dict[str, Any] = {
+                    "account_id": ov_account,
+                    "user_id": ov_user_id,
+                    "user_deleted": True,
                     "deleted_at": int(time.time()),
+                    **({"task_id": task_id} if task_id else {}),
                     **({"status": "already_absent"} if status == 404 else {}),
                 }
-            remote_tombstones.append(tombstone)
+                remote_tombstones.append(user_tombstone)
+            else:
+                for sid in session_ids:
+                    status, payload = self._ov_request("DELETE", f"/api/v1/sessions/{sid}", resolved_ov_key, None)
+                    if status not in (200, 204, 404):
+                        raise RuntimeError(f"OpenViking delete failed for session {sid}: HTTP {status}")
+                    tombstone = payload.get("tombstone") if status == 200 and isinstance(payload, dict) else None
+                    if not isinstance(tombstone, dict):
+                        tombstone = {
+                            "session_id": sid,
+                            "deleted_at": int(time.time()),
+                            **({"status": "already_absent"} if status == 404 else {}),
+                        }
+                    remote_tombstones.append(tombstone)
 
-        # Step 3: Purge Host idempotency ledger & tracked unit sessions in one transaction.
-        with self._lock:
-            self._db.execute("BEGIN IMMEDIATE;")
-            try:
-                cur_receipts = self._db.execute(
-                    "DELETE FROM proxy_receipts WHERE unit_scope = ?",
-                    (unit_scope,),
-                )
+            # Step 4: Purge Host idempotency ledger & tracked unit sessions/bindings in one transaction.
+            with self._lock:
+                self._db.execute("BEGIN IMMEDIATE;")
+                try:
+                    cur_receipts = self._db.execute(
+                        "DELETE FROM proxy_receipts WHERE unit_scope = ?",
+                        (unit_scope,),
+                    )
+                    self._db.execute(
+                        "DELETE FROM unit_sessions WHERE unit_scope = ?",
+                        (unit_scope,),
+                    )
+                    self._db.execute(
+                        "DELETE FROM unit_bindings WHERE unit_scope = ?",
+                        (unit_scope,),
+                    )
+                    self._db.execute("COMMIT;")
+                    ledger_deleted = int(cur_receipts.rowcount)
+                except BaseException:
+                    self._db.execute("ROLLBACK;")
+                    raise
+                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+
+            # Step 5: Purge Unit SQLite `memory_outbox` rows.
+            if outbox is not None:
+                outbox_deleted = outbox.erase_unit(unit_scope)
+            elif resolved_root is not None:
+                outbox_deleted = purge_unit_outbox_files(resolved_root, unit_scope)
+            else:
+                outbox_deleted = 0
+
+            # Step 6: Persist and return verifiable SHA-256 tombstone receipt.
+            erased_at = time.time()
+            remote_json = json.dumps(remote_tombstones, sort_keys=True, separators=(",", ":"))
+            proof_input = (
+                f"{unit_scope}\x00{resolved_owner}\x00{resolved_tenant or ''}\x00"
+                f"{int(key_revoked)}\x00{outbox_deleted}\x00{ledger_deleted}\x00"
+                f"{remote_json}\x00{erased_at:.6f}"
+            ).encode()
+            proof_sha256 = hashlib.sha256(proof_input).hexdigest()
+            receipt_id = f"tomb_{proof_sha256[:24]}"
+
+            with self._lock:
                 self._db.execute(
-                    "DELETE FROM unit_sessions WHERE unit_scope = ?",
-                    (unit_scope,),
+                    """
+                    INSERT INTO erasure_tombstones (
+                        receipt_id, unit_scope, owner_user_id, tenant_id,
+                        key_revoked, outbox_rows_deleted, ledger_rows_deleted,
+                        remote_sessions_deleted, remote_tombstones_json,
+                        erased_at, proof_sha256
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        receipt_id,
+                        unit_scope,
+                        resolved_owner,
+                        resolved_tenant,
+                        int(key_revoked),
+                        outbox_deleted,
+                        ledger_deleted,
+                        len(remote_tombstones),
+                        remote_json,
+                        erased_at,
+                        proof_sha256,
+                    ),
                 )
-                self._db.execute(
-                    "DELETE FROM unit_bindings WHERE unit_scope = ?",
-                    (unit_scope,),
-                )
-                self._db.execute("COMMIT;")
-                ledger_deleted = int(cur_receipts.rowcount)
-            except BaseException:
-                self._db.execute("ROLLBACK;")
-                raise
-            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE);")
 
-        # Step 4: Purge Unit SQLite `memory_outbox` rows.
-        if outbox is not None:
-            outbox_deleted = outbox.erase_unit(unit_scope)
-        elif resolved_root is not None:
-            outbox_deleted = purge_unit_outbox_files(resolved_root, unit_scope)
-        else:
-            outbox_deleted = 0
-
-        # Step 5: Persist and return verifiable SHA-256 tombstone receipt.
-        erased_at = time.time()
-        remote_json = json.dumps(remote_tombstones, sort_keys=True, separators=(",", ":"))
-        proof_input = (
-            f"{unit_scope}\x00{resolved_owner}\x00{resolved_tenant or ''}\x00"
-            f"{int(key_revoked)}\x00{outbox_deleted}\x00{ledger_deleted}\x00"
-            f"{remote_json}\x00{erased_at:.6f}"
-        ).encode()
-        proof_sha256 = hashlib.sha256(proof_input).hexdigest()
-        receipt_id = f"tomb_{proof_sha256[:24]}"
-
-        with self._lock:
-            self._db.execute(
-                """
-                INSERT INTO erasure_tombstones (
-                    receipt_id, unit_scope, owner_user_id, tenant_id,
-                    key_revoked, outbox_rows_deleted, ledger_rows_deleted,
-                    remote_sessions_deleted, remote_tombstones_json,
-                    erased_at, proof_sha256
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    receipt_id,
-                    unit_scope,
-                    resolved_owner,
-                    resolved_tenant,
-                    int(key_revoked),
-                    outbox_deleted,
-                    ledger_deleted,
-                    len(remote_tombstones),
-                    remote_json,
-                    erased_at,
-                    proof_sha256,
-                ),
-            )
-
-        return {
-            "receipt_id": receipt_id,
-            "unit_scope": unit_scope,
-            "owner_user_id": resolved_owner,
-            "tenant_id": resolved_tenant,
-            "key_revoked": key_revoked,
-            "outbox_rows_deleted": outbox_deleted,
-            "ledger_rows_deleted": ledger_deleted,
-            "remote_sessions_deleted": len(remote_tombstones),
-            "remote_tombstones": remote_tombstones,
-            "erased_at": erased_at,
-            "proof_sha256": proof_sha256,
-        }
+            return {
+                "receipt_id": receipt_id,
+                "unit_scope": unit_scope,
+                "owner_user_id": resolved_owner,
+                "tenant_id": resolved_tenant,
+                "key_revoked": key_revoked,
+                "outbox_rows_deleted": outbox_deleted,
+                "ledger_rows_deleted": ledger_deleted,
+                "remote_sessions_deleted": len(remote_tombstones),
+                "remote_tombstones": remote_tombstones,
+                "user_deleted": is_proxy_user,
+                **({"ov_account_id": ov_account, "ov_user_id": ov_user_id} if is_proxy_user else {}),
+                "erased_at": erased_at,
+                "proof_sha256": proof_sha256,
+            }
+        finally:
+            with self._lock:
+                self._erasing.discard(unit_scope)
+                self._write_cond.notify_all()
 
     def residue(self, unit: Path | str) -> list[str]:
-        """Return any unrevoked key or unpurged Host ledger rows remaining for *unit*."""
+        """Return any unrevoked key, active write, or unpurged Host ledger rows remaining for *unit*."""
         if getattr(self, "closed", True):
             return []
         unit_scope, _ = _scope_and_root(unit)
@@ -874,6 +1167,8 @@ class MemoryProxy:
         with self._lock:
             if any(u.root == unit_scope for u in self._units.values()):
                 left.append(f"ov-key:{unit_scope}")
+            if self._active_writes.get(unit_scope, 0) > 0:
+                left.append(f"ov-active-write:{unit_scope}:{self._active_writes[unit_scope]}")
             for row in self._db.execute(
                 "SELECT session_id FROM unit_sessions WHERE unit_scope = ? ORDER BY session_id ASC",
                 (unit_scope,),
@@ -884,8 +1179,14 @@ class MemoryProxy:
                 (unit_scope,),
             ):
                 left.append(f"ov-receipt:{unit_scope}:{row['receipt_id']}")
-            if self._db.execute("SELECT 1 FROM unit_bindings WHERE unit_scope = ?", (unit_scope,)).fetchone():
+            binding_row = self._db.execute(
+                "SELECT ov_user_id, provisioned_by_proxy FROM unit_bindings WHERE unit_scope = ?",
+                (unit_scope,),
+            ).fetchone()
+            if binding_row is not None:
                 left.append(f"ov-binding:{unit_scope}")
+                if int(binding_row["provisioned_by_proxy"]) == 1 and binding_row["ov_user_id"]:
+                    left.append(f"ov-user:{unit_scope}:{binding_row['ov_user_id']}")
         return left
 
     def tombstones(self, unit_scope: str | None = None) -> list[dict[str, Any]]:
@@ -1002,6 +1303,7 @@ def shared(root: Path | str | None = None) -> MemoryProxy | None:
                 base_env,
                 db_root / "ov_memory.db",
                 ov_api_key=key,
+                ov_account_id=os.environ.get("BOT_OV_ACCOUNT_ID", "default"),
                 default_owner_user_id=os.environ.get("BOT_OV_OWNER_USER_ID", "default"),
                 default_tenant_id=os.environ.get("BOT_OV_TENANT_ID", "") or None,
                 default_peer_id=os.environ.get("BOT_OV_DEFAULT_PEER_ID", "deerflow"),
