@@ -5,6 +5,8 @@
 """
 import argparse
 import contextlib
+import hashlib
+import io
 import json
 import os
 import platform
@@ -13,15 +15,41 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
+import urllib.request
 from contextlib import ExitStack
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-sys.path[:0] = [str(ROOT), str(ROOT / 'extension/tests')]
+# The page under test: the source archive on PyPI, because the wheel has no fake_desk.py. A new version needs all three lines.
+VERSION = '0.1.1'
+ARCHIVE = 'https://files.pythonhosted.org/packages/e8/ac/cd974640583baca163e960b2b75e2d06075070c8e362f3e041431fb1e698/deerflow_extension_bots-0.1.1.tar.gz'
+SHA256 = '1bfd74c4a0f0e795f445941465c0439bd0e953a79354fcb4af38cd082a85b340'
+
+
+def page(folder):
+    """Unpack the archive. It is downloaded once and checked every time."""
+    kept = ROOT / '.state-bots-page' / ARCHIVE.rsplit('/', 1)[1]
+    if not kept.exists():
+        kept.parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=kept.parent) as part, urllib.request.urlopen(ARCHIVE, timeout=60) as answer:
+            (Path(part) / kept.name).write_bytes(answer.read())
+            (Path(part) / kept.name).replace(kept)
+    data = kept.read_bytes()
+    if hashlib.sha256(data).hexdigest() != SHA256:
+        raise SystemExit(f'{kept} is not the expected file; remove it yourself')
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        archive.extractall(folder, filter='data')
+    return Path(folder) / f'deerflow_extension_bots-{VERSION}'
+
+
+UNPACKED = tempfile.TemporaryDirectory(prefix='bots-page-')  # removed at the end of the process
+PAGE = page(UNPACKED.name)
+sys.path[:0] = [str(ROOT), str(PAGE / 'tests')]
 
 from fake_desk import FakeDesk
 
@@ -29,11 +57,11 @@ from drills import native_browser as native
 from drills import owner_browser as owned
 
 WORK = ROOT / '.state-bots-extension'
-PACKAGE = ROOT / 'extension/deerflow_extension_bots'
+PACKAGE = PAGE / 'deerflow_extension_bots'
 NGINX_IMAGE = 'nginx:1.31.2-alpine'
 TIME_LIMIT = 1200
 DRILL = (*(f'extension_drill/{name}' for name in ('drill.py', 'drill.mjs', 'hop.mjs', 'browser.mjs', 'drill_control.py')),
-         'extension/tests/fake_desk.py', 'drills/native_browser_items.mjs', 'drills/owner_browser_audit.mjs')
+         'drills/native_browser_items.mjs', 'drills/owner_browser_audit.mjs')
 NAMES = {'A': 'Alder', 'B': 'Birch'}
 
 

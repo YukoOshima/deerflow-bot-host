@@ -35,7 +35,6 @@ assets = [
 ]
 development = [
     "drills/",
-    "extension/",
     "extension_drill/",
     "tests/",
     "unit/fixture.py",
