@@ -117,7 +117,7 @@ A queue stays full while the Bot does not answer, for example during a Host outa
 
 ## Limits
 
-- Text messages in private chats only. To bind somebody other than the owner, use an [external route](README.md#owner-and-external-conversations) of the Bot and not the owner's. A Bot still has one IM sender, so its owner cannot be bound as well. The Host accepts groups on such a route too, but this bridge reads none. Groups, edits, images, files, voice, cards and Feishu rich text (`post`) are confirmed to the provider and ignored, and the user gets no notice. `serve` prints a line for an unsupported message of a bound sender, but not for groups and edits. A message above about 60 kB is refused too.
+- Text messages in private chats only. To bind somebody other than the owner, use an [external route](REFERENCE.md#owner-and-external-conversations) of the Bot and not the owner's. A Bot still has one IM sender, so its owner cannot be bound as well. The Host accepts groups on such a route too, but this bridge reads none. Groups, edits, images, files, voice, cards and Feishu rich text (`post`) are confirmed to the provider and ignored, and the user gets no notice. `serve` prints a line for an unsupported message of a bound sender, but not for groups and edits. A message above about 60 kB is refused too.
 - Replies are plain text, without streaming, a typing indicator or Markdown. Telegram link previews are off, so a link in a reply is not fetched by Telegram.
 - Only the reply to an IM message goes to IM. Replies to Web messages and alarms stay in the Host.
 - At most 100 messages of a binding can wait. Further ones stay with the provider, which has its own limits and can hold back other senders; see [Full queue](#full-queue).
@@ -137,7 +137,7 @@ The bridge uses four commands on `control.sock`, one JSON line each. Anything th
 | `["im-send", bot, route, registration_id, event_id, text]` | `{"bot": str, "seq": int}`, and the same answer for a repeat |
 | `["im-receipt", bot, route, registration_id, seq]` | the receipt with `bot`, `seq`, `event_id` and `reply` (`null` until the turn ended) |
 
-- The same commands work for an [external route](README.md#owner-and-external-conversations) of the Bot. Its `registration_id` is that of the Bot, and `im-receipt` answers for messages of the asking route only. If such a message failed, its `reply` is the fixed failure text. Send only `reply` to a chat: `failure` is for the operator.
+- The same commands work for an [external route](REFERENCE.md#owner-and-external-conversations) of the Bot. Its `registration_id` is that of the Bot, and `im-receipt` answers for messages of the asking route only. If such a message failed, its `reply` is the fixed failure text. Send only `reply` to a chat: `failure` is for the operator.
 - A registration ID never changes and is never used again. `im-send` and `im-receipt` check it in the same transaction or lock as their work.
 - An error is `{"error": str}`. The bridge does not interpret the text. It ends a binding only when `im-registrations` answers `deleted`, and treats it as stale only when `im-binding` returns a different ID.
 - `deleted` is final and must never be answered for a Bot that can still run. `im-registrations` is called every five seconds, needs no owner check and does not ask the classic Gateway.

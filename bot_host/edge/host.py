@@ -1,4 +1,4 @@
-"""The service that owns the worker of every Bot, and the meaning of every command. See README.md."""
+"""The service that owns the worker of every Bot, and the meaning of every command. See REFERENCE.md."""
 import argparse
 import json
 import os
@@ -681,7 +681,7 @@ class Host:
                         for row in rows if (pump := self.pumps.get(row['bot']))]
             case _:
                 raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, external, externals, alarm, cron, crons, cancel-cron, wait, waits, cancel-wait, items, item, history, '
-                                 'receipt, im-binding, im-registrations, im-send, im-receipt, grant, intents, intent, retired-snapshots, forget-snapshots, status or delete; see README, OWNER and SNAPSHOTS')
+                                 'receipt, im-binding, im-registrations, im-send, im-receipt, grant, intents, intent, retired-snapshots, forget-snapshots, status or delete; see REFERENCE, OWNER and SNAPSHOTS')
 
 
 def main():

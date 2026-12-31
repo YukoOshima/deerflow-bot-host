@@ -23,7 +23,7 @@ There is no command to start a unit or Sentinel. `botctl status` shows both, fro
 | --- | --- | --- |
 | Your account | The instance directory is closed to other accounts. Root is refused. | Every process of your account can read the instance and use `control.sock`, which has no login. |
 | `docker` unit (default) | It sees its own volume and the read-only plugin, runs without capabilities and as your user ID, and gets no provider key. | The edge needs the Docker socket, which is equal to root on that Docker host. Outbound network access of a unit is not blocked. |
-| `cells` unit | As `docker`. The tools run in separate containers. | See the limits in [README.md](README.md). |
+| `cells` unit | As `docker`. The tools run in separate containers. | See the limits in [REFERENCE.md](REFERENCE.md). |
 | `process` unit | Nothing. It runs as your account and can read the state and secrets of every Bot. | Use it for development only. |
 | `kubernetes` unit | A Pod and an exclusive volume per Bot. | You provide the namespace, network policy, storage class and access rights. |
 | Desk | Listens on `127.0.0.1`. | Without owner mode it has no login. Do not publish or tunnel it. |
@@ -55,7 +55,7 @@ You need Git. Any Python 3.12 runs the script; `uv` can provide it.
 uv run --no-project --python 3.12 python -I deploy/release.py build --output dist
 ```
 
-The archive holds the import closure of the entry points in `deploy/release.toml`, the listed guides with every guide they link to, and the listed assets. State, caches, `.runtime`, `.venv`, tests, local drills and raw evidence cannot get in by accident, because nothing is copied by pattern. [RESULTS.md](RESULTS.md) is included because the README cites it; its links to `evidence/`, and the drills in the README, need the repository. `cloud_acceptance.py` is included for the procedure in [CLOUD.md](CLOUD.md#acceptance-run). The build stops at a link, at an uncommitted file, at a new file in `unit/` that nobody classified, and when a release module imports a development file. `--allow-dirty` is for local tests and marks the version.
+The archive holds the import closure of the entry points in `deploy/release.toml`, the listed guides with every guide they link to, and the listed assets. State, caches, `.runtime`, `.venv`, tests, local drills and raw evidence cannot get in by accident, because nothing is copied by pattern. [RESULTS.md](RESULTS.md) is included because REFERENCE.md cites it; its links to `evidence/`, and the drills in REFERENCE.md, need the repository. `cloud_acceptance.py` is included for the procedure in [CLOUD.md](CLOUD.md#acceptance-run). The build stops at a link, at an uncommitted file, at a new file in `unit/` that nobody classified, and when a release module imports a development file. `--allow-dirty` is for local tests and marks the version.
 
 The same commit gives the same bytes. Order, times, owners and modes are fixed, and the archive is not compressed. Publish the printed `sha256` over a separate channel: the archive is not signed.
 
@@ -136,7 +136,7 @@ BOT_MODEL_BASE_URL = "https://provider.example/v1"
 BOT_MODEL_API_KEY = "secrets/model-key"
 ```
 
-`[environment]` takes any setting that [README.md](README.md) documents, such as `BOT_TURN_TIMEOUT`, `BOT_SHUTDOWN_GRACE` or `BOT_KUBE_CONTEXT`. Names that look like credentials belong in `[secret_files]`, which maps a name to a file. Without `BOT_MODEL_API_KEY` the units use the offline fixture model, which only repeats text and runs the demo commands.
+`[environment]` takes any setting that [REFERENCE.md](REFERENCE.md) documents, such as `BOT_TURN_TIMEOUT`, `BOT_SHUTDOWN_GRACE` or `BOT_KUBE_CONTEXT`. Names that look like credentials belong in `[secret_files]`, which maps a name to a file. Without `BOT_MODEL_API_KEY` the units use the offline fixture model, which only repeats text and runs the demo commands.
 
 To back up Kubernetes units [at every idle stop](SNAPSHOTS.md#idle-snapshots-on-kubernetes), add these to the `BOT_KUBE_*` settings and put the AWS credentials into `[secret_files]`. It is off without the first line, and it needs an image with the DeerFlow drain API. The bucket and endpoint belong to the registrations, so set them before the first Bot:
 
@@ -209,7 +209,7 @@ botctl status
 
 Install the new release before you stop: a running edge keeps the files of its own release. Use the same backend as before. For `docker` and `cells`, build the image of the new release first if its DeerFlow revision changed.
 
-The edge and the Gateways migrate their databases forward at the next start. A release from before [external conversations](README.md#owner-and-external-conversations) refuses the migrated `control.db` at its start, and no other downgrade is tested. So a rollback needs the backup:
+The edge and the Gateways migrate their databases forward at the next start. A release from before [external conversations](REFERENCE.md#owner-and-external-conversations) refuses the migrated `control.db` at its start, and no other downgrade is tested. So a rollback needs the backup:
 
 ```sh
 botctl stop

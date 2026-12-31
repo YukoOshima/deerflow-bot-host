@@ -2,7 +2,7 @@
 
 [RFC #9332](https://github.com/bytedance/deer-flow/issues/9332), "Hardened in-unit attack surface": the unit holds only an internal principal, while the classic Gateway re-verifies the real owner before each wake and every 30 seconds while awake. Revocation stops streams and pauses the unit.
 
-Owner mode is opt-in through `--owner-gateway`. Without it the host and the desk stay in the local single-user mode of the README, which has no login. Neither process falls back to local mode when an owner setting is missing or malformed: it refuses to start.
+Owner mode is opt-in through `--owner-gateway`. Without it the host and the desk stay in the local single-user mode of [REFERENCE.md](REFERENCE.md), which has no login. Neither process falls back to local mode when an owner setting is missing or malformed: it refuses to start.
 
 ## What is verified
 
@@ -12,8 +12,8 @@ Owner mode is opt-in through `--owner-gateway`. Without it the host and the desk
 | Who sends this browser request? | The DeerFlow session cookie | Every request, and every 30 seconds of an open stream |
 | May this IM adapter reach the Bot? | `registration_id`, and the owner's PAT | Every `im-*` command |
 | May this webhook sender or [Worker](WEBHOOK.md#worker-receipts) reach the Bot? | The signature, `registration_id`, and the owner's PAT | Every request |
-| May the operator read or change [Items](README.md#items)? | The owner's PAT | Every `items` and `item` command, and again before a wake |
-| May this browser read or change Items? | The session cookie, and the owner's PAT | On arrival, before a wake, right before the request reaches the unit, and before its answer leaves the host. See the [Item API](README.md#item-api-of-the-desk). |
+| May the operator read or change [Items](REFERENCE.md#items)? | The owner's PAT | Every `items` and `item` command, and again before a wake |
+| May this browser read or change Items? | The session cookie, and the owner's PAT | On arrival, before a wake, right before the request reaches the unit, and before its answer leaves the host. See the [Item API](REFERENCE.md#item-api-of-the-desk). |
 
 Both credentials go to `GET /api/v1/auth/me` of the classic Gateway, which rejects a revoked or expired token, a changed session version and a disabled account. The account ID comes from that answer only. An administrator gets no access to the Bots of others.
 
@@ -82,7 +82,7 @@ The adapter runs as the service user and talks to `<root>/control.sock` (mode 06
 
 | Command | Answer |
 | --- | --- |
-| `["im-binding", bot, route]` | `{"registration_id": "…"}`, with `"external": true` for an [external route](README.md#owner-and-external-conversations) |
+| `["im-binding", bot, route]` | `{"registration_id": "…"}`, with `"external": true` for an [external route](REFERENCE.md#owner-and-external-conversations) |
 | `["im-registrations", registration_id, …]` | `{"registrations": {"…": "live"}}` with one state per ID (1–100 IDs) |
 | `["im-send", bot, route, registration_id, event_id, text]` | `{"bot": "…", "seq": 1}`, the same as `send` |
 | `["im-receipt", bot, route, registration_id, seq]` | The same as `receipt`; `reply` is `null` until the turn is done. `failure` says why an external message got the failure text; never send it to a chat. |
@@ -92,7 +92,7 @@ The adapter runs as the service user and talks to `<root>/control.sock` (mode 06
 - Only `deleted` for that ID authorizes automatic retirement. Neither `live` nor `unknown` permits rebinding. See [Deleted Bots](IM.md#deleted-bots) for retries and manual cleanup after an upgrade.
 - In owner mode `im-binding`, `im-send` and `im-receipt` verify the owner on the Gateway first. A refusal answers `{"error": "owner not verified: …", "denied": true}` and stores nothing. The cause can be a short Gateway outage, so keep the event and retry. The local registration lookup needs no Gateway authorization and does not grant message access.
 - `im-send` returns after the message is durable. Acknowledge the provider only then. Repeat it with the same `event_id` after a lost answer: the same text returns the same `seq`, and another text is an error.
-- **The adapter must authenticate the sender.** The host knows the owner of a Bot, not who typed an IM message. Bind one provider account and sender to one registration, and refuse all others. Never send a message of a group or of another person to the owner's route; the operator adds an [external route](README.md#owner-and-external-conversations) for each such conversation.
+- **The adapter must authenticate the sender.** The host knows the owner of a Bot, not who typed an IM message. Bind one provider account and sender to one registration, and refuse all others. Never send a message of a group or of another person to the owner's route; the operator adds an [external route](REFERENCE.md#owner-and-external-conversations) for each such conversation.
 
 The older operator command `send ROUTE EVENT_ID TEXT` still queues a message for an unverified owner. The Bot stays asleep until the owner is verified. Adapters should use `im-send`.
 
