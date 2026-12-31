@@ -6,7 +6,9 @@ These drills run the page of [deerflow-extension-bots](https://github.com/deer-f
 
 ## Run
 
-The drill installs nothing. It downloads the source archive of version 0.1.1 from PyPI once, checks its SHA-256, and copies the package to an import path of its own Gateway only. To test another version, change the three lines at the top of `drill.py`. The tests of this directory need the archive too.
+The drill installs nothing. It downloads the source archive of version 0.1.1 from PyPI once, checks its SHA-256, and copies the package to an import path of its own Gateway only. The tests of this directory need the archive too. To test another version, change the three lines at the top of `drill.py`.
+
+**Before a release of the page,** run the drills on its checkout, because a version on PyPI cannot be replaced: put `BOTS_PAGE=/path/to/deerflow-extension-bots` before each command. The evidence has the SHA-256 of every file of the page, so it shows which code was tested. Commit evidence of a published version only.
 
 ```sh
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 ../.venv/bin/python -m pytest -q tests          # the rules of Gate 1, in this directory

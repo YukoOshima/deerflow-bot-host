@@ -2,6 +2,7 @@
 
 `prepare` builds the frontend once. `hop` measures the transport with a fake desk, through the Next.js proxy and through nginx.
 `run` is the scenario with real accounts, host.py and desk.py, through one of the two.
+BOTS_PAGE is a checkout of the page to test instead of the published version.
 """
 import argparse
 import contextlib
@@ -48,7 +49,7 @@ def page(folder):
 
 
 UNPACKED = tempfile.TemporaryDirectory(prefix='bots-page-')  # removed at the end of the process
-PAGE = page(UNPACKED.name)
+PAGE = Path(os.environ['BOTS_PAGE']).resolve(strict=True) if os.environ.get('BOTS_PAGE') else page(UNPACKED.name)
 sys.path[:0] = [str(ROOT), str(PAGE / 'tests')]
 
 from fake_desk import FakeDesk
