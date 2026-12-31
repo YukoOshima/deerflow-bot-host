@@ -48,10 +48,11 @@ def options(short, monkeypatch):
     monkeypatch.setattr(qs.os, 'getuid', lambda: 501)
     monkeypatch.setattr(qs.shutil, 'which', lambda name: '/bin/' + name)
     def quiet(*args, **env):
-        output = f'{REV}\tHEAD\n' if 'ls-remote' in args else ''
+        output = f'{REV}\trefs/tags/v0.1.1\n' if 'ls-remote' in args else ''
         return subprocess.CompletedProcess(args, 0, output, '')
 
     monkeypatch.setattr(qs, 'quiet', quiet)
+    monkeypatch.setattr(qs.urllib.request, 'urlopen', lambda url, timeout: io.BytesIO(b'{"info": {"version": "0.1.1"}}'))
     monkeypatch.setattr(qs, 'answered', lambda port: False)
     monkeypatch.setattr(qs, 'build_release', Mock(side_effect=AssertionError('unexpected install')))
     monkeypatch.setattr(qs, 'ask_model', Mock(side_effect=AssertionError('unexpected model prompt')))
@@ -486,6 +487,34 @@ def test_resolve_page_once_with_tag_precedence_and_no_prompt(monkeypatch, suffix
     monkeypatch.setattr(qs.subprocess, 'run', Mock(side_effect=git))
     assert qs.page_source('git+' + GIT + suffix) == PIN
     qs.subprocess.run.assert_called_once()
+
+
+def test_the_default_page_is_the_newest_published_version(options, monkeypatch):
+    assert options.extension is None and qs.newest_release() == f'git+{GIT}@refs/tags/v0.1.1' and qs.page_source(qs.newest_release()) == PIN
+    for answer in (b'', b'[]', b'{}', b'{"info": {"version": null}}', b'{"info": {"version": "0.2.0rc1"}}', b'{"info": {"version": "1 --x"}}'):
+        monkeypatch.setattr(qs.urllib.request, 'urlopen', lambda url, timeout, answer=answer: io.BytesIO(answer))
+        with pytest.raises(qs.QuickstartError, match='PyPI'):
+            qs.newest_release()
+
+
+def test_a_branch_named_like_the_release_is_not_the_release(options, monkeypatch):
+    refs = f'{PREVIOUS}\trefs/heads/v0.1.1\n{PREVIOUS}\trefs/heads/refs/tags/v0.1.1\n'
+    monkeypatch.setattr(qs, 'quiet', lambda *args, **env: subprocess.CompletedProcess(args, 0, refs, ''))
+    with pytest.raises(qs.QuickstartError, match='cannot read'):
+        qs.page_source(qs.newest_release())
+    assert qs.page_source(f'git+{GIT}@v0.1.1') == f'git+{GIT}@{PREVIOUS}'
+    refs += f'{PREVIOUS}\trefs/tags/v0.1.1\n{REV}\trefs/tags/v0.1.1^{{}}\n'
+    assert qs.page_source(qs.newest_release()) == PIN
+
+
+def test_an_unreadable_list_of_versions_stops_before_questions_or_changes(short, options, monkeypatch):
+    monkeypatch.setattr(qs.urllib.request, 'urlopen', Mock(side_effect=OSError('offline')))
+    before = snapshot(short)
+    with pytest.raises(qs.QuickstartError, match='PyPI'):
+        qs.quickstart(options)
+    assert snapshot(short) == before
+    qs.ask_model.assert_not_called()
+    qs.build_release.assert_not_called()
 
 
 def test_local_page_and_full_commit_do_not_need_git(tmp_path, monkeypatch):
