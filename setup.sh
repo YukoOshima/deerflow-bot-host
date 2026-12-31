@@ -19,6 +19,9 @@ echo "$revision" > "$runtime/revision"
 if [ "$runtime" = .runtime ]; then
     UV_PROJECT_ENVIRONMENT="$PWD/.venv" uv sync --project .runtime/backend --python 3.12 --frozen --no-dev
     uv pip install --python .venv/bin/python pytest==9.2.0 ruff
+    if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+        npm --prefix pi_sidecar ci
+    fi
 fi
 if [ "${1:-}" = docker ]; then
     docker build -f Dockerfile -t "bot-gateway:$(printf %.7s "$revision")" "$runtime"

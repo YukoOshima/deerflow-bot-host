@@ -35,7 +35,7 @@ def configured(backend):
         return None
     if choice != '1':
         raise ValueError('BOT_SNAPSHOT_ON_IDLE must be 0 or 1')
-    if backend != 'kubernetes' and issubclass(backend, DockerRuntime):
+    if backend != 'kubernetes' and (issubclass(backend, DockerRuntime) or getattr(backend, 'has_cells', False)):
         raise ValueError('BOT_SNAPSHOT_ON_IDLE supports the process and kubernetes backends only')
     bucket = os.environ.get('BOT_SNAPSHOT_BUCKET', '').strip()
     if not bucket:

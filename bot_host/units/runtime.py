@@ -35,6 +35,7 @@ from bot_host.units.root_files import (
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / 'unit'
+PI_SIDECAR = ROOT / 'pi_sidecar'
 SOURCE = ROOT / os.environ.get('DEERFLOW_RUNTIME', '.runtime') / 'backend'
 HOST_FILES = ('.login', '.log', '.lock')
 LEVEL = re.compile('[a-z0-9/-]{1,32}', re.ASCII)
@@ -82,6 +83,7 @@ class ProcessRuntime:
     owner_account = None
     last_erasure_receipt = None
     needs_drain = False
+    has_cells = False
 
     def __init__(self, root: Path):
         self.root = root.resolve()
@@ -557,10 +559,14 @@ class DockerRuntime(ProcessRuntime):
 
 class CellRuntime(DockerRuntime):
     """A Docker unit whose native tools run in per-thread AIO sandbox containers outside it."""
+    has_cells = True
 
     @property
     def broker(self):
         return cells.shared()
+
+    def revoke_access(self):
+        self.broker.revoke_key(self.root)
 
     def _brokered(self, env):
         env.update(CELL_KEY=self.broker.admit(self.root), CELL_URL=self.broker.url)
@@ -708,6 +714,49 @@ class VeFaaSCellRuntime(ProcessRuntime):
 
     def residue(self):
         return super().residue() + self.broker.residue(self.root)
+
+
+class PiDurableRuntime(ProcessRuntime):
+    """A single-PID Node/TypeScript pi-durable Bot Unit sidecar speaking the exact Bot Unit wire contract."""
+    needs_drain = True
+
+    def _brokered(self, env):
+        super()._brokered(env)
+        return ()
+
+    def _launch(self, env, port, log):
+        if node := os.environ.get('BOT_NODE_EXECUTABLE'):
+            env['BOT_NODE_EXECUTABLE'] = node
+        return subprocess.Popen([sys.executable, PI_SIDECAR / 'launch.py', '127.0.0.1', str(port)],
+                                env=env, cwd=self.root, stdout=log, stderr=log, start_new_session=True)
+
+
+class PiDurableCellRuntime(PiDurableRuntime):
+    """A pi-durable Bot Unit sidecar whose bash tool runs in host-brokered S5 execution cells."""
+    has_cells = True
+
+    @property
+    def broker(self):
+        return cells.shared()
+
+    def revoke_access(self):
+        self.broker.revoke_key(self.root)
+
+    def _brokered(self, env):
+        super()._brokered(env)
+        env.update(CELL_KEY=self.broker.admit(self.root),
+                   CELL_URL=f'http://{self.host_address}:{self.broker.server.server_port}')
+        return ()
+
+    def pause(self):
+        try:
+            super().pause()
+        finally:
+            self.broker.revoke(self.root)
+
+    def _evict(self):
+        super()._evict()
+        cells.close_unit(self.root)
 
 
 NATIVE_MODEL_CONFIG = (('    use: bot:OfflineModel', '    use: native_model:NativeModel'),)
