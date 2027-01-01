@@ -182,10 +182,14 @@ botctl call host send chat-1 msg-1 'hello'
 botctl call host receipt heron 1
 botctl call im bind telegram SENDER heron chat-1
 botctl call recover inspect heron        # Kubernetes, with the edge stopped
+botctl rescue-sync heron                 # vefaas_cells: start archiving stuck sandbox files and stop a blocked Bot
+botctl discard-sync heron --confirm      # vefaas_cells: start dropping unsynced sandbox files and stop a blocked Bot
 botctl stop
 ```
 
 `call` runs the operator commands of `host.py`, `im_bridge.py`, `webhook.py` and `cloud_recovery.py` on this instance. It runs in the instance directory, so pass absolute file paths. Kubernetes recovery is described in [CLOUD.md](CLOUD.md). With an `owner_gateway`, `call recover` adds `--owner-mode` itself.
+
+On `vefaas_cells`, `rescue-sync` and `discard-sync` unblock a Bot whose stop failed during host sync (for example, `node_modules` exceeding the sync limit, a case collision, or an unreachable sandbox data plane). Both commands return immediately and run asynchronously in the Bot's worker without blocking other Bots; use `botctl status` to confirm completion. If a recovery fails, the Bot stays `blocked` with the sandbox preserved for retry. `rescue-sync` saves the rescued files **only** in the archive tarball under the thread's `user-data/sync-rescues/` directory; they are not unpacked back into `workspace/`. `discard-sync --confirm` destroys the stuck remote sandboxes without saving unsynced files.
 
 `status` leaves out routes, instructions and tokens; use `botctl call host status` for the full rows. For the bridge, `running` means that its process lives, not that the provider is connected. `unsettled` lists external writes that wait for a decision.
 

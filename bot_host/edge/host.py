@@ -34,9 +34,14 @@ from bot_host.ledger.schema import OWNER
 from bot_host.snapshots import idle_snapshot, retired
 from bot_host.units import cells, model_proxy, sentinel
 from bot_host.units.catalog import Catalog, needs_catalog
-from bot_host.units.runtime import CellRuntime, DockerRuntime, ProcessRuntime
+from bot_host.units.runtime import (
+    CellRuntime,
+    DockerRuntime,
+    ProcessRuntime,
+    VeFaaSCellRuntime,
+)
 
-BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime}
+BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime, 'vefaas_cells': VeFaaSCellRuntime}
 REVISION = re.compile('[0-9]{1,18}')
 VISIT_WAIT = 180
 VISIT_ANSWER = 60
@@ -78,6 +83,9 @@ class Host:
                 target = self.cloud.bucket, self.cloud.endpoint
         elif issubclass(self.backend, CellRuntime):
             cells.shared()
+        elif issubclass(self.backend, VeFaaSCellRuntime):
+            from bot_host.units import vefaas_cells
+            vefaas_cells.shared(root)
         self.catalog = None
         try:
             if not self.cloud and (checkout := os.environ.get('BOT_DEERFLOW_ROOT')):
@@ -193,7 +201,7 @@ class Host:
 
     def available_tools(self):
         tools = list(TOOLS)
-        if self.cloud or not issubclass(self.backend, CellRuntime):
+        if self.cloud or not issubclass(self.backend, (CellRuntime, VeFaaSCellRuntime)):
             tools.remove('bash')
         if self.cloud:
             tools.remove('external_write')
@@ -603,6 +611,42 @@ class Host:
                 self.pumps[bot] = replacement
                 replacement.start()
                 return {'retrying': bot}
+            case 'rescue-sync', (str() as bot,):
+                worker = self.pumps.get(bot)
+                if not worker or self.store.deleting(bot):
+                    raise ValueError('unknown bot')
+                if not isinstance(worker.runtime, VeFaaSCellRuntime):
+                    raise TypeError('rescue-sync is only supported for vefaas_cells bots')
+                if worker.phase == 'blocked' and worker.is_alive():
+                    worker.join(0.1)
+                if worker.is_alive():
+                    raise ValueError('bot must be blocked before rescue-sync')
+                replacement = self.worker(bot, worker.runtime)
+                replacement.phase = 'draining'
+                replacement.sync_recovery = 'rescue'
+                replacement.shutdown_run = worker.shutdown_run
+                self.pumps[bot] = replacement
+                replacement.start()
+                return {'rescuing_sync': bot, 'rescued_files_location': 'archive_only'}
+            case 'discard-sync', (str() as bot, *rest):
+                if len(rest) != 1 or rest[0] not in ('--confirm', True):
+                    raise ValueError('discard-sync requires --confirm')
+                worker = self.pumps.get(bot)
+                if not worker or self.store.deleting(bot):
+                    raise ValueError('unknown bot')
+                if not isinstance(worker.runtime, VeFaaSCellRuntime):
+                    raise TypeError('discard-sync is only supported for vefaas_cells bots')
+                if worker.phase == 'blocked' and worker.is_alive():
+                    worker.join(0.1)
+                if worker.is_alive():
+                    raise ValueError('bot must be blocked before discard-sync')
+                replacement = self.worker(bot, worker.runtime)
+                replacement.phase = 'draining'
+                replacement.sync_recovery = 'discard'
+                replacement.shutdown_run = worker.shutdown_run
+                self.pumps[bot] = replacement
+                replacement.start()
+                return {'discarding_sync': bot}
             case 'send', (route, event_id, text):
                 return self.store.accept(route, event_id, text)
             case 'handoff', (route, event_id, text, bot, display_name):
@@ -641,10 +685,18 @@ class Host:
                 worker = self.pumps.get(bot)
                 if self.catalog and worker:
                     self.catalog.mcp.revoke(worker.runtime.root)
+                if self.sentinel and worker:
+                    self.sentinel.revoke(worker.runtime.root)
+                if worker and (revoke_access := getattr(worker.runtime, 'revoke_access', None)):
+                    revoke_access()
                 if worker and worker.phase == 'blocked':
                     worker.join(1)  # its thread is about to end, and only a new worker retries
                 if worker and worker.is_alive():
                     worker.abort()
+                elif worker and getattr(worker.runtime, 'lease', None) is not None:
+                    replacement = self.worker(bot, worker.runtime)
+                    self.pumps[bot] = replacement
+                    replacement.start()
                 elif worker:  # blocked earlier: a new worker resumes the delete
                     del self.pumps[bot]
                     self.tick()
@@ -680,20 +732,25 @@ class Host:
                                 if self.cloud and not row['deleting'] and pump.provision_token and not pump.is_alive() else {}))
                         for row in rows if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, external, externals, alarm, cron, crons, cancel-cron, wait, waits, cancel-wait, items, item, history, '
+                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, rescue-sync, discard-sync, personas, send, web, external, externals, alarm, cron, crons, cancel-cron, wait, waits, cancel-wait, items, item, history, '
                                  'receipt, im-binding, im-registrations, im-send, im-receipt, grant, intents, intent, retired-snapshots, forget-snapshots, status or delete; see REFERENCE, OWNER and SNAPSHOTS')
 
 
-def main():
-    os.umask(0o077)
+def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', type=Path, default=Path('.state'))
     parser.add_argument('--backend', choices=[*BACKENDS, 'kubernetes'], default='process')
     parser.add_argument('--idle', type=float, default=10)
     parser.add_argument('--owner-gateway', help='classic Gateway origin; serve verifies the owner of every Bot there')
     parser.add_argument('--self-enroll', action='store_true', help='serve lets every account of that Gateway enroll itself on the Bots page')
+    parser.add_argument('--confirm', action='store_true', help='confirm discarding unsynced remote files for discard-sync')
     parser.add_argument('command', nargs='+')
-    args = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def main():
+    os.umask(0o077)
+    args = parse_args()
     path = str(args.root / 'control.sock')
     if args.command == ['serve']:
         host = Host(args.root, args.backend, args.idle, owner_gateway=args.owner_gateway, self_enroll=args.self_enroll)
@@ -709,7 +766,8 @@ def main():
             Path(path).unlink(missing_ok=True)
             host.close()
     else:
-        response = request_host(path, args.command)
+        command = [*args.command, '--confirm'] if args.confirm else args.command
+        response = request_host(path, command)
         print(json.dumps(response, ensure_ascii=False))
         if isinstance(response, dict) and 'error' in response:
             sys.exit(1)

@@ -22,7 +22,7 @@ from pathlib import Path
 
 RELEASE = Path(__file__).resolve().parent.parent
 PLATFORM = sys.platform
-BACKENDS = ('docker', 'process', 'cells', 'kubernetes')
+BACKENDS = ('docker', 'process', 'cells', 'vefaas_cells', 'kubernetes')
 COMPONENTS = ('edge', 'desk', 'im', 'webhook')
 TOOLS = {'host': 'host.py', 'im': 'im_bridge.py', 'webhook': 'webhook.py', 'recover': 'cloud_recovery.py'}
 SOCKET_LIMIT = 103
@@ -513,6 +513,11 @@ def command_line():
     calling = commands.add_parser('call', help='run an operator command of host.py, im_bridge.py, webhook.py or cloud_recovery.py')
     calling.add_argument('tool', choices=TOOLS)
     calling.add_argument('arguments', nargs=argparse.REMAINDER)
+    rescuing = commands.add_parser('rescue-sync', help='start archiving stuck veFaaS sandbox files and stop a blocked Bot in its worker')
+    rescuing.add_argument('bot')
+    discarding = commands.add_parser('discard-sync', help='start discarding unsynced veFaaS sandbox files and stop a blocked Bot in its worker')
+    discarding.add_argument('bot')
+    discarding.add_argument('--confirm', action='store_true', required=True, help='confirm irreversible discard of unsynced files')
     saving = commands.add_parser('backup', help='archive the state of a stopped instance')
     saving.add_argument('target', type=Path)
     defining = commands.add_parser('service', help='print a service definition')
@@ -539,6 +544,13 @@ def main():
                 serve(instance, arguments.component)
             case 'call':
                 call(instance, arguments.tool, arguments.arguments)
+            case 'rescue-sync' | 'discard-sync':
+                command = (['rescue-sync', arguments.bot] if arguments.command == 'rescue-sync'
+                           else ['discard-sync', arguments.bot, '--confirm'])
+                answer = request(instance, command, timeout=120)
+                print(json.dumps(answer, indent=1))
+                if isinstance(answer, dict) and 'error' in answer:
+                    sys.exit(1)
             case 'backup':
                 with holding(instance.root / 'run/operation.lock'):
                     backup(instance, arguments.target)
