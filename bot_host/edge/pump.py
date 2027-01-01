@@ -19,6 +19,7 @@ from bot_host.edge.failures import REPEAT, UnknownBot, Unsent
 from bot_host.ledger.control import StaleProfile
 from bot_host.ledger.schema import OWNER
 from bot_host.snapshots import retired
+from bot_host.units import ov_memory_proxy
 
 HELD_RETRY = 5
 REVOKE_GRACE = 3
@@ -222,6 +223,8 @@ class Pump(threading.Thread):
                 self.runtime.sentinel.revoke(self.runtime.root)
             if revoke_access := getattr(self.runtime, 'revoke_access', None):
                 revoke_access()
+            if mem_proxy := (getattr(self.runtime, 'memory_proxy', None) or ov_memory_proxy.shared()):
+                mem_proxy.revoke(self.runtime.root)
             if child := self.consumer:
                 child.kill()
             while not halted.wait(REVOKE_GRACE):
@@ -449,6 +452,8 @@ class Pump(threading.Thread):
                 self.runtime.sentinel.revoke(self.runtime.root)
             if revoke_access := getattr(self.runtime, 'revoke_access', None):
                 revoke_access()
+            if mem_proxy := (getattr(self.runtime, 'memory_proxy', None) or ov_memory_proxy.shared()):
+                mem_proxy.revoke(self.runtime.root)
             self.runtime.destroy()
             if binding := self.store.snapshot(self.bot):
                 retired.purge(binding)

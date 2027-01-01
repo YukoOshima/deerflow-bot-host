@@ -32,7 +32,7 @@ from bot_host.ledger.control import (
 from bot_host.ledger.policy import TOOLS, validate_policy
 from bot_host.ledger.schema import OWNER
 from bot_host.snapshots import idle_snapshot, retired
-from bot_host.units import cells, model_proxy, sentinel
+from bot_host.units import cells, model_proxy, ov_memory_proxy, sentinel
 from bot_host.units.catalog import Catalog, needs_catalog
 from bot_host.units.runtime import (
     CellRuntime,
@@ -87,12 +87,18 @@ class Host:
             from bot_host.units import vefaas_cells
             vefaas_cells.shared(root)
         self.catalog = None
+        self.memory_proxy = None
         try:
+            self.memory_proxy = ov_memory_proxy.shared(root)
+            if self.cloud and self.memory_proxy:
+                raise ValueError('Kubernetes units cannot reach the host loopback memory proxy')
             if not self.cloud and (checkout := os.environ.get('BOT_DEERFLOW_ROOT')):
                 self.catalog = Catalog(Path(checkout).resolve(strict=True))
             self.store = Control(root, cloud=self.cloud.target if self.cloud else None, owned=gateway is not None,
                                  snapshots=target)
         except Exception:
+            if self.memory_proxy:
+                self.memory_proxy.close()
             if self.catalog:
                 self.catalog.close()
             if self.cloud:
@@ -131,6 +137,8 @@ class Host:
             unit = self.cloud.runtime(root, self.store) if self.cloud else self.backend(root)
             unit.registration_id = registration_id
             unit.sentinel = self.sentinel
+            unit.memory_proxy = self.memory_proxy
+            unit.owner_account = row.get('account')
             unit.display_name = row['display_name']
             unit.instructions = row['instructions']
             unit.policy = row['policy']
@@ -193,6 +201,8 @@ class Host:
             worker.join()
         self.sweeper.join(1)
         self.sentinel.close()
+        if self.memory_proxy:
+            self.memory_proxy.close()
         if self.catalog:
             self.catalog.close()
         self.store.close()
@@ -689,6 +699,8 @@ class Host:
                     self.sentinel.revoke(worker.runtime.root)
                 if worker and (revoke_access := getattr(worker.runtime, 'revoke_access', None)):
                     revoke_access()
+                if self.memory_proxy and worker:
+                    self.memory_proxy.revoke(worker.runtime.root)
                 if worker and worker.phase == 'blocked':
                     worker.join(1)  # its thread is about to end, and only a new worker retries
                 if worker and worker.is_alive():

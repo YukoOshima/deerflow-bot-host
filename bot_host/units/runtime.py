@@ -17,7 +17,7 @@ from typing import Protocol
 
 import httpx
 
-from bot_host.units import cells, model_proxy
+from bot_host.units import cells, model_proxy, ov_memory_proxy
 from bot_host.units.catalog import needs_catalog
 from bot_host.units.containers import (
     docker,
@@ -78,6 +78,9 @@ def free_port():
 class ProcessRuntime:
     host_address = '127.0.0.1'
     sentinel = None  # set by the host: the broker for external writes
+    memory_proxy = None  # set by the host: the broker for OpenViking long-term memory
+    owner_account = None
+    last_erasure_receipt = None
     needs_drain = False
 
     def __init__(self, root: Path):
@@ -180,6 +183,20 @@ class ProcessRuntime:
             raise RuntimeError('host model is unavailable')
         if self.sentinel and (self.policy is None or 'external_write' in self.policy['tools']):
             env.update(WRITE_KEY=self.sentinel.admit(self.root), WRITE_URL=f'http://{self.host_address}:{self.sentinel.port}/v1/writes')
+        if mem_proxy := (self.memory_proxy or ov_memory_proxy.shared()):
+            owner_id = self.owner_account or mem_proxy.default_owner_user_id
+            try:
+                memory_key = mem_proxy.admit(self.root, owner_user_id=owner_id)
+            except ov_memory_proxy.OpenVikingUnavailableError:
+                print(f'ov memory proxy unavailable for {self.root.name}; starting without memory', flush=True)
+            else:
+                env.update(
+                    MEMORY_KEY=memory_key,
+                    MEMORY_URL=f'http://{self.host_address}:{mem_proxy.port}/v1/memory',
+                    BOT_UNIT_SCOPE=self.root.name,
+                    BOT_OV_OWNER_ID=owner_id,
+                    **({'BOT_OV_TENANT_ID': mem_proxy.default_tenant_id} if mem_proxy.default_tenant_id is not None else {}),
+                )
         if model.startswith('deerflow:'):
             return NATIVE_MODEL_CONFIG
         if not proxy:
@@ -290,6 +307,14 @@ class ProcessRuntime:
             # so no other client that reaches this Gateway can get an account.
             response = self.client.post('/api/v1/auth/initialize', json=credentials)
         checked(response)
+    def _drain_outbox(self, timeout):
+        response = self.client.post('/api/bot-unit/drain', headers=self.headers, json={'timeout': timeout})
+        if response.status_code == 404:
+            return None
+        if response.status_code not in (200, 503, 504):
+            checked(response)
+        return response.json()['outcome']
+
     def drain(self, timeout=40, grace=20):
         """Stop native admission, then wait for Runs and memory. None: this DeerFlow has no drain API.
 
@@ -297,16 +322,25 @@ class ProcessRuntime:
         """
         if self.status() != 'running':
             return 'exited'
+        mem_proxy = self.memory_proxy or ov_memory_proxy.shared()
+        if mem_proxy:
+            mem_proxy.begin_drain(self.root)
         try:
+            deadline = time.monotonic() + timeout
             with self._limit(timeout + grace):
+                outcome = None
                 response = self.client.post('/api/lifecycle/drain', headers=self.control)
-                if response.status_code == 404:
-                    return None
-                checked(response)
-                response = self.client.post('/api/lifecycle/wait-drained', headers=self.control, json={'timeout': timeout})
-                if response.status_code not in (200, 503, 504):
+                if response.status_code != 404:
                     checked(response)
-                return response.json()['outcome']
+                    response = self.client.post('/api/lifecycle/wait-drained', headers=self.control, json={'timeout': timeout})
+                    if response.status_code not in (200, 503, 504):
+                        checked(response)
+                    outcome = response.json()['outcome']
+                if mem_proxy and getattr(self, 'headers', None):
+                    outbox_outcome = self._drain_outbox(max(0.0, deadline - time.monotonic()))
+                    if outbox_outcome is not None and outcome in (None, 'drained'):
+                        outcome = outbox_outcome
+                return outcome
         except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError) as error:
             return f'failed: {type(error).__name__}'
 
@@ -368,6 +402,8 @@ class ProcessRuntime:
         finally:
             if self.catalog and self.policy and self.policy['model'].startswith('deerflow:'):
                 self.catalog.models.revoke(self.root)
+            if mem_proxy := (self.memory_proxy or ov_memory_proxy.shared()):
+                mem_proxy.revoke(self.root)  # after the exit, because drain and shutdown flush still use MEMORY_KEY
             if proxy := model_proxy.shared():
                 proxy.revoke(self.root)  # after the exit, because the shutdown flush can still call the model
         if self.lease:
@@ -415,10 +451,17 @@ class ProcessRuntime:
                 time.sleep(.1)
 
     def _after_remote_destroy(self):
-        """Hook for host-brokered remote state erasure before local root and .lock removal."""
+        if mem_proxy := (self.memory_proxy or ov_memory_proxy.shared()):
+            self.last_erasure_receipt = mem_proxy.erase_unit(
+                self.root.name,
+                self.root,
+                owner_user_id=self.owner_account,
+            )
 
     def destroy(self):
         """Remove the unit without starting it, whether it runs, is stopped or lost its host."""
+        if mem_proxy := (self.memory_proxy or ov_memory_proxy.shared()):
+            mem_proxy.revoke(self.root)
         self.pause()
         self.clear_scratch()
         self._evict()
@@ -434,7 +477,10 @@ class ProcessRuntime:
             self._beside(suffix).unlink(missing_ok=True)
 
     def residue(self):
-        return [str(path) for path in (self.root, self.scratch, *map(self._beside, HOST_FILES)) if path.exists()]
+        left = [str(path) for path in (self.root, self.scratch, *map(self._beside, HOST_FILES)) if path.exists()]
+        if mem_proxy := (self.memory_proxy or ov_memory_proxy.shared()):
+            left.extend(mem_proxy.residue(self.root.name))
+        return left
 
     def rss_mib(self):
         return int(subprocess.check_output(['ps', '-o', 'rss=', '-p', str(self.child.pid)])) / 1024
@@ -559,11 +605,15 @@ class VeFaaSCellRuntime(ProcessRuntime):
         self.broker.revoke_key(self.root, close_sockets=True)
 
     def drain(self, timeout=40, grace=20):
-        """S3 drain barrier: 503 admission -> revoke WRITE_KEY -> finish runs/mirror -> revoke CELL_KEY & kill cells."""
+        """S3 drain barrier: 503 admission -> revoke WRITE_KEY -> finish runs/mirror -> revoke CELL_KEY & kill cells -> flush outbox."""
         if self.status() != 'running':
             return 'exited'
+        mem_proxy = self.memory_proxy or ov_memory_proxy.shared()
+        if mem_proxy:
+            mem_proxy.begin_drain(self.root)
         outcome = None
         try:
+            deadline = time.monotonic() + timeout
             with self._limit(timeout + grace):
                 response = self.client.post('/api/lifecycle/drain', headers=self.control)
                 if response.status_code != 404:
@@ -581,6 +631,10 @@ class VeFaaSCellRuntime(ProcessRuntime):
                 elif self.sentinel:
                     self.sentinel.revoke(self.root)
                 self.broker.revoke_and_drain(self.root)
+                if mem_proxy and getattr(self, 'headers', None):
+                    outbox_outcome = self._drain_outbox(max(0.0, deadline - time.monotonic()))
+                    if outbox_outcome is not None and outcome in (None, 'drained'):
+                        outcome = outbox_outcome
                 return outcome
         except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError) as error:
             return f'failed: {type(error).__name__}'
@@ -607,10 +661,12 @@ class VeFaaSCellRuntime(ProcessRuntime):
         return vefaas_cells.scope(self.root)
 
     def destroy(self):
-        """Verifiably tear down remote veFaaS sandboxes/snapshots/storage before deleting local root or releasing .lock."""
+        """Verifiably tear down remote veFaaS sandboxes/snapshots/storage and OV memory before deleting local root or releasing .lock."""
         if self.sentinel:
             self.sentinel.revoke(self.root)
         self.broker.revoke_key(self.root, close_sockets=True)
+        if mem_proxy := (self.memory_proxy or ov_memory_proxy.shared()):
+            mem_proxy.revoke(self.root)
         if not self.lease:
             self.clear_scratch()
             self._hold()
@@ -634,6 +690,8 @@ class VeFaaSCellRuntime(ProcessRuntime):
                 self.catalog.mcp.revoke(self.root)
                 if self.policy and self.policy['model'].startswith('deerflow:'):
                     self.catalog.models.revoke(self.root)
+            if mem_proxy := (self.memory_proxy or ov_memory_proxy.shared()):
+                mem_proxy.revoke(self.root)
             if proxy := model_proxy.shared():
                 proxy.revoke(self.root)
         self._evict()

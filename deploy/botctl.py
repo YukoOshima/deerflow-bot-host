@@ -439,8 +439,12 @@ def backup(instance, target):
                     bundle.add(instance.root / 'config.toml', 'config.toml')
                     if instance.im['enabled']:
                         bundle.add(instance.bridge_config(), instance.im['config'])
-                    # Tokens that owners brought themselves are credentials, like `secrets`.
-                    bundle.add(instance.state, 'state', filter=lambda entry: None if entry.name == 'state/owners' else entry)
+                    # Tokens that owners brought themselves and per-Bot OpenViking keys are credentials, like `secrets`.
+                    bundle.add(
+                        instance.state,
+                        'state',
+                        filter=lambda entry: None if entry.name in ('state/owners', 'state/ov_memory.keys.json') else entry,
+                    )
                 output.flush()
                 os.fsync(output.fileno())
         except BaseException:
