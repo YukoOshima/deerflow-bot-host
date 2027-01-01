@@ -1201,6 +1201,8 @@ class _OutboxSimUnit(ProcessRuntime):
 
     def record_simulated_turn(self, text: str) -> str:
         env = self._current_env
+        if "MEMORY_KEY" not in env:
+            return "no-memory"
         store = UnitOutboxStore(self.root / "db" / "deerflow.db")
         try:
             sid = session_id(
@@ -2448,5 +2450,248 @@ def test_live_local_openviking_server_isolation_and_user_erasure(tmp_path: Path)
         ov_log.close()
         stub_httpd.shutdown()
         stub_httpd.server_close()
+
+
+def _load_botctl():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("deploy_botctl_ov_test", REPO_ROOT / "deploy" / "botctl.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_ov_user_keys_excluded_from_db_and_backup_and_reissued_on_restore(
+    tmp_path: Path, ov_server: MockOpenVikingServer
+) -> None:
+    """Per-Bot OpenViking user keys live in `ov_memory.keys.json` (0600), excluded from backups like `state/owners`."""
+    import stat
+    import tarfile
+    import tempfile
+
+    botctl = _load_botctl()
+    short_dir = Path(tempfile.mkdtemp(prefix="bot-ov-", dir="/tmp")).resolve()
+    root_secret = "ov-secret-host-7788"
+    try:
+        inst_root = short_dir / "instance"
+        botctl.create(inst_root, "process")
+        instance = botctl.Instance(inst_root)
+        owners_dir = instance.state / "owners"
+        owners_dir.mkdir(mode=0o700)
+        owner_tok = owners_dir / "alice"
+        owner_tok.write_text("owner-secret-token-xyz", encoding="utf-8")
+        owner_tok.chmod(0o600)
+
+        db_path = instance.state / "ov_memory.db"
+        keys_path = instance.state / "ov_memory.keys.json"
+        proxy = MemoryProxy(
+            ov_server.url,
+            db_path,
+            ov_api_key=root_secret,
+            default_owner_user_id="alice",
+            default_tenant_id="acme",
+        )
+        try:
+            mem_key = proxy.admit("heron")
+            unit_id = proxy.unit_identity("heron")
+            assert unit_id is not None
+            binding = proxy.resolve_key(mem_key)
+            assert binding is not None
+            first_ov_key = binding.ov_api_key
+            assert first_ov_key and first_ov_key != root_secret
+
+            assert keys_path.is_file()
+            assert stat.S_IMODE(keys_path.stat().st_mode) == 0o600
+            assert json.loads(keys_path.read_text(encoding="utf-8")) == {"heron": first_ov_key}
+
+            db_row = proxy._db.execute(
+                "SELECT ov_user_key FROM unit_bindings WHERE unit_scope = 'heron'"
+            ).fetchone()
+            assert db_row is not None and db_row["ov_user_key"] == ""
+            for suffix in ("", "-wal", "-shm"):
+                p = db_path.with_name(db_path.name + suffix)
+                if p.is_file():
+                    raw = p.read_bytes()
+                    assert first_ov_key.encode("utf-8") not in raw
+                    assert root_secret.encode("utf-8") not in raw
+        finally:
+            proxy.close()
+
+        archive = short_dir / "backup.tar"
+        botctl.backup(instance, archive)
+        with tarfile.open(archive, "r") as bundle:
+            names = bundle.getnames()
+        assert "state/ov_memory.db" in names
+        assert "state/ov_memory.keys.json" not in names
+        assert not any(name == "state/owners" or name.startswith("state/owners/") for name in names)
+        archive_bytes = archive.read_bytes()
+        assert first_ov_key.encode("utf-8") not in archive_bytes
+        assert b"owner-secret-token-xyz" not in archive_bytes
+
+        # Simulate restore from a credential-free backup: delete `ov_memory.keys.json`.
+        keys_path.unlink()
+        restored = MemoryProxy(
+            ov_server.url,
+            db_path,
+            ov_api_key=root_secret,
+            default_owner_user_id="alice",
+            default_tenant_id="acme",
+        )
+        try:
+            new_mem_key = restored.admit("heron")
+            assert restored.unit_identity("heron") == unit_id
+            new_binding = restored.resolve_key(new_mem_key)
+            assert new_binding is not None
+            reissued_ov_key = new_binding.ov_api_key
+            assert reissued_ov_key != first_ov_key
+            assert keys_path.is_file() and stat.S_IMODE(keys_path.stat().st_mode) == 0o600
+            assert json.loads(keys_path.read_text(encoding="utf-8")) == {"heron": reissued_ov_key}
+
+            # Old key is revoked on OpenViking; new key works; DB still holds zero key bytes.
+            assert httpx.post(
+                f"{ov_server.url}/api/v1/search/search",
+                headers={"X-API-Key": first_ov_key},
+                json={"query": "x", "mode": "context", "max_tokens": 512, "limit": 5},
+                trust_env=False,
+            ).status_code == 401
+            assert httpx.post(
+                f"{ov_server.url}/api/v1/search/search",
+                headers={"X-API-Key": reissued_ov_key},
+                json={"query": "x", "mode": "context", "max_tokens": 512, "limit": 5},
+                trust_env=False,
+            ).status_code == 200
+            for suffix in ("", "-wal", "-shm"):
+                p = db_path.with_name(db_path.name + suffix)
+                if p.is_file():
+                    raw = p.read_bytes()
+                    assert reissued_ov_key.encode("utf-8") not in raw
+                    assert first_ov_key.encode("utf-8") not in raw
+
+            receipt = restored.erase_unit("heron")
+            assert receipt["vector_log_note"] == ov_memory_proxy.VECTOR_LOG_NOTE
+            assert "heron" not in json.loads(keys_path.read_text(encoding="utf-8"))
+            # Verify `vector_log_note` did not alter the `proof_sha256` formula.
+            remote_json = json.dumps(receipt["remote_tombstones"], sort_keys=True, separators=(",", ":"))
+            expected_proof = hashlib.sha256(
+                "\x00".join([
+                    "heron",
+                    "alice",
+                    "acme",
+                    "1",
+                    "0",
+                    "0",
+                    remote_json,
+                    f"{receipt['erased_at']:.6f}",
+                ]).encode("utf-8")
+            ).hexdigest()
+            assert receipt["proof_sha256"] == expected_proof
+        finally:
+            restored.close()
+    finally:
+        shutil.rmtree(short_dir, ignore_errors=True)
+
+
+def test_legacy_ov_user_key_migrated_from_db_to_keys_file(
+    tmp_path: Path, ov_server: MockOpenVikingServer
+) -> None:
+    """Opening a legacy `ov_memory.db` with populated `unit_bindings.ov_user_key` migrates and wipes it."""
+    import stat
+
+    db_path = tmp_path / "ov_memory.db"
+    keys_path = tmp_path / "ov_memory.keys.json"
+    legacy_key = "ov-secret-alice-9911"
+
+    conn = sqlite3.connect(db_path)
+    conn.executescript(ov_memory_proxy.LEDGER_SCHEMA)
+    conn.execute(
+        """
+        INSERT INTO unit_bindings (
+            unit_scope, owner_user_id, tenant_id, default_peer_id,
+            ov_account_id, ov_user_id, ov_user_key, provisioned_by_proxy, updated_at
+        ) VALUES ('heron', 'alice', 'acme', 'deerflow', 'acme', 'alice', ?, 1, ?)
+        """,
+        (legacy_key, time.time()),
+    )
+    conn.commit()
+    conn.close()
+
+    proxy = MemoryProxy(
+        ov_server.url,
+        db_path,
+        ov_api_key="ov-secret-host-7788",
+        default_owner_user_id="alice",
+        default_tenant_id="acme",
+    )
+    try:
+        assert keys_path.is_file() and stat.S_IMODE(keys_path.stat().st_mode) == 0o600
+        assert json.loads(keys_path.read_text(encoding="utf-8")) == {"heron": legacy_key}
+        row = proxy._db.execute("SELECT ov_user_key FROM unit_bindings WHERE unit_scope = 'heron'").fetchone()
+        assert row is not None and row["ov_user_key"] == ""
+        for suffix in ("", "-wal", "-shm"):
+            p = db_path.with_name(db_path.name + suffix)
+            if p.is_file():
+                assert legacy_key.encode("utf-8") not in p.read_bytes()
+
+        creates_before = ov_server.user_create_calls
+        mem_key = proxy.admit("heron")
+        assert ov_server.user_create_calls == creates_before
+        binding = proxy.resolve_key(mem_key)
+        assert binding is not None and binding.ov_api_key == legacy_key
+    finally:
+        proxy.close()
+
+
+def test_new_bot_degraded_start_when_openviking_unavailable_then_provisions_on_recovery(
+    tmp_path: Path, monkeypatch, ov_server: MockOpenVikingServer
+) -> None:
+    """When OpenViking is down, a brand-new Bot starts without memory and provisions on a later boot."""
+    host_secret = "ov-secret-host-7788"
+    monkeypatch.setenv("BOT_OV_API_KEY", host_secret)
+    monkeypatch.setenv("BOT_OV_BASE_URL", ov_server.url)
+    monkeypatch.setenv("BOT_OV_TENANT_ID", "acme")
+    _OutboxSimUnit.seen_envs = {}
+    _OutboxSimUnit.key_alive_during_drain = {}
+
+    service = Host(tmp_path / "degraded_state", backend=_OutboxSimUnit, idle=0.15, pump=_SimPump)
+    try:
+        assert service.memory_proxy is not None
+        ov_server.available = False
+
+        service.execute("register", "newbot", "route-newbot")
+        service.execute("send", "route-newbot", "d1", "hello while ov down")
+        until(lambda: service.store.receipt("newbot", 1)["reply"] is not None, timeout=15)
+        until(lambda: service.pumps["newbot"].phase == "stopped", timeout=15)
+        assert service.pumps["newbot"].error is None
+
+        degraded_env = _OutboxSimUnit.seen_envs["newbot"]
+        assert "MEMORY_KEY" not in degraded_env
+        assert "MEMORY_URL" not in degraded_env
+        assert "BOT_UNIT_SCOPE" not in degraded_env
+        assert "BOT_OV_OWNER_ID" not in degraded_env
+        assert "BOT_OV_TENANT_ID" not in degraded_env
+        tracked_id = service.memory_proxy.unit_identity("newbot")
+        assert tracked_id is not None
+
+        # OpenViking recovers -> next boot provisions the same tracked `ov_user_id` and uses memory.
+        ov_server.available = True
+        service.execute("send", "route-newbot", "d2", "hello after ov recovery")
+        until(lambda: service.store.receipt("newbot", 2)["reply"] is not None, timeout=15)
+        until(lambda: service.pumps["newbot"].phase == "stopped", timeout=15)
+        assert service.pumps["newbot"].error is None
+
+        recovered_env = _OutboxSimUnit.seen_envs["newbot"]
+        assert "MEMORY_KEY" in recovered_env
+        assert "MEMORY_URL" in recovered_env
+        assert recovered_env["BOT_UNIT_SCOPE"] == "newbot"
+        assert recovered_env["BOT_OV_OWNER_ID"] == "default"
+        assert recovered_env["BOT_OV_TENANT_ID"] == "acme"
+        assert service.memory_proxy.unit_identity("newbot") == tracked_id
+
+        sid = session_id("default", "deerflow", "bot-newbot", tenant_id="acme")
+        assert len(ov_server.session_messages(*tracked_id, sid)) == 1
+    finally:
+        ov_server.available = True
+        service.close()
 
 

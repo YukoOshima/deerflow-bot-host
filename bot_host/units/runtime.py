@@ -185,13 +185,18 @@ class ProcessRuntime:
             env.update(WRITE_KEY=self.sentinel.admit(self.root), WRITE_URL=f'http://{self.host_address}:{self.sentinel.port}/v1/writes')
         if mem_proxy := (self.memory_proxy or ov_memory_proxy.shared()):
             owner_id = self.owner_account or mem_proxy.default_owner_user_id
-            env.update(
-                MEMORY_KEY=mem_proxy.admit(self.root, owner_user_id=owner_id),
-                MEMORY_URL=f'http://{self.host_address}:{mem_proxy.port}/v1/memory',
-                BOT_UNIT_SCOPE=self.root.name,
-                BOT_OV_OWNER_ID=owner_id,
-                **({'BOT_OV_TENANT_ID': mem_proxy.default_tenant_id} if mem_proxy.default_tenant_id is not None else {}),
-            )
+            try:
+                memory_key = mem_proxy.admit(self.root, owner_user_id=owner_id)
+            except ov_memory_proxy.OpenVikingUnavailableError:
+                print(f'ov memory proxy unavailable for {self.root.name}; starting without memory', flush=True)
+            else:
+                env.update(
+                    MEMORY_KEY=memory_key,
+                    MEMORY_URL=f'http://{self.host_address}:{mem_proxy.port}/v1/memory',
+                    BOT_UNIT_SCOPE=self.root.name,
+                    BOT_OV_OWNER_ID=owner_id,
+                    **({'BOT_OV_TENANT_ID': mem_proxy.default_tenant_id} if mem_proxy.default_tenant_id is not None else {}),
+                )
         if model.startswith('deerflow:'):
             return NATIVE_MODEL_CONFIG
         if not proxy:

@@ -57,6 +57,12 @@ MIN_RECALL_MAX_TOKENS = 64
 MAX_RECALL_MAX_TOKENS = 32000
 _UNSET = object()
 _ROLE_MAP = {"human": "user", "ai": "assistant"}
+_TRANSIENT_OV_STATUSES = frozenset({502, 503, 504})
+VECTOR_LOG_NOTE = "OpenViking manages compaction of vectordb/context/store/*.log"
+
+
+class OpenVikingUnavailableError(RuntimeError):
+    """Raised when OpenViking cannot be reached or returns a transient 502/503/504 error."""
 
 
 def _to_ov_batch_message(message: dict[str, Any], peer_id: str) -> dict[str, Any]:
@@ -324,9 +330,12 @@ class MemoryProxy:
 
         self.ledger_db_path = Path(ledger_db_path).resolve()
         self.ledger_db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.keys_path = self.ledger_db_path.with_name(f"{self.ledger_db_path.stem}.keys.json")
         lock_path = self.ledger_db_path.with_name(f".{self.ledger_db_path.stem}.lock")
         self._owner_lock = _exclusive_lock(lock_path)
         try:
+            self._lock = threading.Lock()
+            self._write_cond = threading.Condition(self._lock)
             self._db = sqlite3.connect(self.ledger_db_path, isolation_level=None, check_same_thread=False)
             try:
                 os.chmod(self.ledger_db_path, 0o600)
@@ -348,8 +357,6 @@ class MemoryProxy:
                 follow_redirects=False,
                 limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
             )
-            self._lock = threading.Lock()
-            self._write_cond = threading.Condition(self._lock)
             self._units: dict[str, _MemoryUnit] = {}
             self._unit_keys: dict[str, str] = {}
             self._draining: set[str] = set()
@@ -371,6 +378,41 @@ class MemoryProxy:
             self._owner_lock.close()
             raise
 
+    def _load_keys_file(self) -> dict[str, str]:
+        """Read per-Bot OpenViking keys from the sibling `0600` JSON credential store (caller holds `_lock`)."""
+        try:
+            fd = os.open(self.keys_path, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return {}
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            str(k): str(v)
+            for k, v in raw.items()
+            if isinstance(k, str) and isinstance(v, str) and v
+        }
+
+    def _write_keys_file(self, mapping: dict[str, str]) -> None:
+        """Atomically persist per-Bot OpenViking keys with mode `0600` (caller holds `_lock`)."""
+        tmp_path = self.keys_path.with_name(f".{self.keys_path.name}.{secrets.token_hex(6)}.tmp")
+        payload = json.dumps(mapping, sort_keys=True, indent=2).encode("utf-8") + b"\n"
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, self.keys_path)
+        except BaseException:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
     def _migrate_unit_bindings(self) -> None:
         cols = {str(r["name"]) for r in self._db.execute("PRAGMA table_info(unit_bindings)").fetchall()}
         migrations = (
@@ -382,6 +424,24 @@ class MemoryProxy:
         for name, sql in migrations:
             if name not in cols:
                 self._db.execute(sql)
+        # Move any legacy per-Bot keys out of `ov_memory.db` into the backup-excluded keys file.
+        with self._lock:
+            legacy_rows = self._db.execute(
+                "SELECT unit_scope, ov_user_key FROM unit_bindings WHERE ov_user_key != ''"
+            ).fetchall()
+            if legacy_rows:
+                keys = self._load_keys_file()
+                changed = False
+                for row in legacy_rows:
+                    scope = str(row["unit_scope"])
+                    legacy_key = str(row["ov_user_key"])
+                    if scope not in keys and legacy_key:
+                        keys[scope] = legacy_key
+                        changed = True
+                if changed:
+                    self._write_keys_file(keys)
+                self._db.execute("UPDATE unit_bindings SET ov_user_key = '' WHERE ov_user_key != ''")
+                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE);")
 
     def _provision_ov_user(self, account_id: str, user_id: str) -> str:
         """Provision a dedicated OpenViking USER identity and return its API key."""
@@ -398,6 +458,10 @@ class MemoryProxy:
             )
 
         status, data = _create_user()
+        if status in _TRANSIENT_OV_STATUSES:
+            raise OpenVikingUnavailableError(
+                f"OpenViking unavailable while provisioning {account_id}/{user_id}: HTTP {status}"
+            )
         if status == 404:
             acc_status, _ = self._ov_request(
                 "POST",
@@ -405,9 +469,17 @@ class MemoryProxy:
                 admin_key,
                 {"account_id": account_id, "admin_user_id": "bot-host-admin"},
             )
+            if acc_status in _TRANSIENT_OV_STATUSES:
+                raise OpenVikingUnavailableError(
+                    f"OpenViking unavailable while creating account {account_id}: HTTP {acc_status}"
+                )
             if acc_status not in (200, 201, 409):
                 raise RuntimeError(f"OpenViking account creation failed for {account_id}: HTTP {acc_status}")
             status, data = _create_user()
+            if status in _TRANSIENT_OV_STATUSES:
+                raise OpenVikingUnavailableError(
+                    f"OpenViking unavailable while provisioning {account_id}/{user_id}: HTTP {status}"
+                )
         if status == 409:
             status, data = self._ov_request(
                 "POST",
@@ -415,6 +487,10 @@ class MemoryProxy:
                 admin_key,
                 {},
             )
+            if status in _TRANSIENT_OV_STATUSES:
+                raise OpenVikingUnavailableError(
+                    f"OpenViking unavailable while rotating key for {account_id}/{user_id}: HTTP {status}"
+                )
         if status not in (200, 201) or not isinstance(data, dict):
             raise RuntimeError(f"OpenViking user provisioning failed for {account_id}/{user_id}: HTTP {status}")
         result = data.get("result")
@@ -447,11 +523,12 @@ class MemoryProxy:
                 raise RuntimeError(f"cannot admit {unit_scope}: erasure in progress")
             existing_row = self._db.execute(
                 """
-                SELECT ov_account_id, ov_user_id, ov_user_key, provisioned_by_proxy
+                SELECT ov_account_id, ov_user_id, provisioned_by_proxy
                 FROM unit_bindings WHERE unit_scope = ?
                 """,
                 (unit_scope,),
             ).fetchone()
+            stored_ov_key = self._load_keys_file().get(unit_scope, "")
 
         if ov_api_key is not None:
             resolved_key = ov_api_key.strip()
@@ -467,11 +544,11 @@ class MemoryProxy:
                 existing_row is not None
                 and int(existing_row["provisioned_by_proxy"]) == 1
                 and str(existing_row["ov_user_id"])
-                and str(existing_row["ov_user_key"])
+                and stored_ov_key
             ):
                 resolved_account = str(existing_row["ov_account_id"]) or resolved_account
                 ov_user_id = str(existing_row["ov_user_id"])
-                resolved_key = str(existing_row["ov_user_key"])
+                resolved_key = stored_ov_key
             else:
                 if (
                     existing_row is not None
@@ -564,11 +641,16 @@ class MemoryProxy:
                     resolved_peer,
                     resolved_account,
                     ov_user_id,
-                    resolved_key if provisioned_by_proxy else "",
+                    "",
                     int(provisioned_by_proxy),
                     now,
                 ),
             )
+            if provisioned_by_proxy:
+                keys = self._load_keys_file()
+                if keys.get(unit_scope) != resolved_key:
+                    keys[unit_scope] = resolved_key
+                    self._write_keys_file(keys)
             self._units[key] = mem_unit
             self._unit_keys[unit_scope] = key
             self._draining.discard(unit_scope)
@@ -967,8 +1049,13 @@ class MemoryProxy:
            + poll `GET /api/v1/tasks/{task_id}` to `completed`), wiping BOTH session transcripts
            AND extracted long-term memories. (Legacy pre-provisioned user-key mode falls back to
            per-session `DELETE /api/v1/sessions/{sid}`.) Fail-closed on any error/timeout.
-        4. Purge Host `proxy_receipts`, `unit_sessions`, and `unit_bindings` in one transaction.
+        4. Purge Host `proxy_receipts`, `unit_sessions`, and `unit_bindings` in one transaction,
+           and remove the per-Bot key from `ov_memory.keys.json`.
         5. Purge Unit SQLite `memory_outbox` rows and persist the SHA-256 tombstone receipt.
+
+        Note: OpenViking manages compaction of its vector store write-ahead logs
+        (`vectordb/context/store/*.log`) asynchronously on its side. The receipt confirms
+        user/session deletion through the OpenViking API, not immediate WAL compaction.
         """
         unit_scope, resolved_root = _scope_and_root(unit, unit_root)
         wait_limit = self.drain_timeout if drain_timeout is None else float(drain_timeout)
@@ -1093,6 +1180,10 @@ class MemoryProxy:
                     self._db.execute("ROLLBACK;")
                     raise
                 self._db.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                keys = self._load_keys_file()
+                if unit_scope in keys:
+                    keys.pop(unit_scope, None)
+                    self._write_keys_file(keys)
 
             # Step 5: Purge Unit SQLite `memory_outbox` rows.
             if outbox is not None:
@@ -1152,6 +1243,7 @@ class MemoryProxy:
                 **({"ov_account_id": ov_account, "ov_user_id": ov_user_id} if is_proxy_user else {}),
                 "erased_at": erased_at,
                 "proof_sha256": proof_sha256,
+                "vector_log_note": VECTOR_LOG_NOTE,
             }
         finally:
             with self._lock:
