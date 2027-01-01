@@ -115,6 +115,8 @@ class VeFaaSSyncIncompleteError(_VeFaaSShutdownIncompleteError):
 
 _SYNC_LIST_BEGIN_MARKER = 'DEERFLOW_VEFAAS_SYNC_LIST_BEGIN'
 _SYNC_LIST_OK_MARKER = 'DEERFLOW_VEFAAS_SYNC_LIST_OK'
+_SYNC_EXEC_BEGIN_MARKER = 'DEERFLOW_VEFAAS_SYNC_EXEC_BEGIN'
+_SYNC_EXEC_OK_MARKER = 'DEERFLOW_VEFAAS_SYNC_EXEC_OK'
 _RESCUE_BEGIN_MARKER = 'DEERFLOW_VEFAAS_RESCUE_BEGIN'
 _RESCUE_OK_MARKER = 'DEERFLOW_VEFAAS_RESCUE_OK'
 _DEFAULT_MAX_RESCUE_BYTES = 256 * 1024 * 1024
@@ -576,6 +578,7 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
         self._quarantine_file_lock = threading.Lock()
         self._quarantined_scopes: set[str] = set()
         self._scope_bindings: dict[str, _ScopeBinding] = {}
+        self._workspace_restore_complete: dict[str, bool] = {}
         self._extra_secrets_fn: Callable[[], tuple[str, ...]] | None = None
         with _APP_CONFIG_INIT_LOCK, hold_sandbox_shutdown_ownership():
             previous = provider_mod.get_app_config
@@ -808,6 +811,11 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
 
     def _destroy_tracked(self, *args: Any, **kwargs: Any) -> bool:
         result = super()._destroy_tracked(*args, **kwargs)
+        tracked = args[0] if args else kwargs.get('tracked')
+        sandbox_id = getattr(tracked, 'sandbox_id', None)
+        if result and sandbox_id:
+            with self._lock:
+                self._workspace_restore_complete.pop(sandbox_id, None)
         self._persist_quarantine_state()
         return result
 
@@ -1154,7 +1162,11 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
             (paths.sandbox_work_dir(binding.owner_thread_id, user_id=binding.owner_user_id), 'workspace'),
             (paths.sandbox_outputs_dir(binding.owner_thread_id, user_id=binding.owner_user_id), 'outputs'),
         ]
-        self._upload_trees(sandbox, sources, dest_root=USER_DATA_ROOT)
+        with self._lock:
+            self._workspace_restore_complete[sandbox.id] = False
+        complete = bool(self._upload_trees(sandbox, sources, dest_root=USER_DATA_ROOT))
+        with self._lock:
+            self._workspace_restore_complete[sandbox.id] = complete
 
     def _restore_thread_uploads(self, sandbox: Any, *, thread_id: str, user_id: str) -> None:
         binding = self._require_binding(sandbox.id, user_id=user_id, thread_id=thread_id)
@@ -1234,49 +1246,85 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
         *,
         remote_root: str,
         max_listing_bytes: int,
-    ) -> tuple[bool, list[str], str]:
-        """List regular files under ``remote_root`` with completion and truncation verification."""
+        require_dir: bool = False,
+    ) -> tuple[bool, list[str], set[str], str]:
+        """List regular files and executable bits under ``remote_root`` with completion and truncation verification."""
         quoted_root = shlex.quote(remote_root)
+        require_dir_check = f'if [ ! -d {quoted_root} ]; then exit 4; fi; ' if require_dir else ''
         script = (
             'set +e; ( '
             f'if [ -L {quoted_root} ]; then exit 2; fi; '
+            f'{require_dir_check}'
             "printf 'DEERFLOW_VEFAAS_%s\\n' 'SYNC_LIST_BEGIN'; "
             f'if [ -d {quoted_root} ]; then '
             f'{{ rc=$( {{ {{ find {quoted_root} -type f 2>/dev/null; printf "%s" "$?" >&3; }} '
             f'| {{ head -c {max_listing_bytes + 2} >&4; cat >/dev/null; }}; }} 3>&1 ); }} 4>&1; '
             '[ "$rc" = "0" ] || exit 3; '
             'fi; '
-            "printf '\\nDEERFLOW_VEFAAS_%s\\n' 'SYNC_LIST_OK' )"
+            "printf '\\nDEERFLOW_VEFAAS_%s\\n' 'SYNC_LIST_OK'; "
+            "printf 'DEERFLOW_VEFAAS_%s\\n' 'SYNC_EXEC_BEGIN'; "
+            f'if [ -d {quoted_root} ]; then '
+            f'{{ rc=$( {{ {{ find {quoted_root} -type f -perm -0100 2>/dev/null; printf "%s" "$?" >&3; }} '
+            f'| {{ head -c {max_listing_bytes + 2} >&4; cat >/dev/null; }}; }} 3>&1 ); }} 4>&1; '
+            '[ "$rc" = "0" ] || exit 3; '
+            'fi; '
+            "printf '\\nDEERFLOW_VEFAAS_%s\\n' 'SYNC_EXEC_OK' )"
         )
         raw_output = sandbox.execute_command(script)
         if not isinstance(raw_output, str) or not raw_output:
-            return False, [], 'empty listing output'
-        lines = raw_output.splitlines()
+            return False, [], set(), 'empty listing output'
+        lines = [line.rstrip('\r') for line in raw_output.split('\n')]
         try:
-            begin_idx = next(i for i, line in enumerate(lines) if line.strip() == _SYNC_LIST_BEGIN_MARKER)
+            begin_idx = next(i for i, line in enumerate(lines) if line == _SYNC_LIST_BEGIN_MARKER)
         except StopIteration:
-            return False, [], 'missing listing begin marker'
+            return False, [], set(), 'missing listing begin marker'
         end_idx: int | None = None
-        for i in range(len(lines) - 1, begin_idx, -1):
-            if lines[i].strip() == _SYNC_LIST_OK_MARKER:
+        for i in range(begin_idx + 1, len(lines)):
+            if lines[i] == _SYNC_LIST_OK_MARKER:
                 end_idx = i
                 break
         if end_idx is None:
-            return False, [], 'missing listing end marker'
+            return False, [], set(), 'missing listing end marker'
         body_lines = lines[begin_idx + 1 : end_idx]
         body_bytes = '\n'.join(body_lines).encode('utf-8', errors='ignore')
         if len(body_bytes) > max_listing_bytes:
-            return False, [], f'listing exceeded {max_listing_bytes} bytes'
+            return False, [], set(), f'listing exceeded {max_listing_bytes} bytes'
         prefix = f'{remote_root}/'
         remote_paths: list[str] = []
         for raw_line in body_lines:
-            stripped = raw_line.strip()
-            if not stripped:
+            if raw_line == '':
                 continue
-            if not stripped.startswith(prefix):
-                return False, [], f'unexpected listing line outside {remote_root}'
-            remote_paths.append(stripped)
-        return True, remote_paths, ''
+            if not raw_line.startswith(prefix):
+                return False, [], set(), f'unexpected listing line outside {remote_root}'
+            remote_paths.append(raw_line)
+
+        exec_begin_idx: int | None = None
+        for i in range(end_idx + 1, len(lines)):
+            if lines[i] == _SYNC_EXEC_BEGIN_MARKER:
+                exec_begin_idx = i
+                break
+        if exec_begin_idx is None:
+            return False, [], set(), 'missing executable listing begin marker'
+        exec_end_idx: int | None = None
+        for i in range(exec_begin_idx + 1, len(lines)):
+            if lines[i] == _SYNC_EXEC_OK_MARKER:
+                exec_end_idx = i
+                break
+        if exec_end_idx is None:
+            return False, [], set(), 'missing executable listing end marker'
+        exec_body_lines = lines[exec_begin_idx + 1 : exec_end_idx]
+        exec_body_bytes = '\n'.join(exec_body_lines).encode('utf-8', errors='ignore')
+        if len(exec_body_bytes) > max_listing_bytes:
+            return False, [], set(), f'executable listing exceeded {max_listing_bytes} bytes'
+        exec_paths: set[str] = set()
+        for raw_line in exec_body_lines:
+            if raw_line == '':
+                continue
+            if not raw_line.startswith(prefix):
+                return False, [], set(), f'unexpected executable listing line outside {remote_root}'
+            exec_paths.add(raw_line)
+
+        return True, remote_paths, exec_paths, ''
 
     def _sync_directory_to_host(
         self,
@@ -1286,6 +1334,7 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
         host_root: Path,
         label: str,
         prune_deleted: bool = False,
+        require_dir: bool = False,
     ) -> None:
         """Fail-closed sync of ``remote_root`` to ``host_root``.
 
@@ -1302,10 +1351,11 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
         deadline = time.monotonic() + float(self._config.get('sync_deadline_seconds', _SYNC_DEADLINE_SECONDS))
 
         try:
-            listing_ok, remote_paths, reason = self._list_remote_files(
+            listing_ok, remote_paths, exec_paths, reason = self._list_remote_files(
                 sandbox,
                 remote_root=remote_root,
                 max_listing_bytes=max_listing_bytes,
+                require_dir=require_dir,
             )
         except Exception as exc:
             raise VeFaaSSyncIncompleteError(
@@ -1384,6 +1434,7 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
                     with tempfile.NamedTemporaryFile(prefix='.vefaas-sync-', dir=target.parent, delete=False) as tmp:
                         staged = Path(tmp.name)
                         tmp.write(data)
+                    os.chmod(staged, 0o755 if remote_path in exec_paths else 0o644)
                     self._host_tree_destination(host_root, remote_path, remote_root=remote_root)
                     staged.replace(target)
                 except VeFaaSSyncIncompleteError:
@@ -1455,6 +1506,7 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
                     stage_target = stage_root.joinpath(*PurePosixPath(*parts).parts)
                     stage_target.parent.mkdir(parents=True, exist_ok=True)
                     stage_target.write_bytes(data)
+                    os.chmod(stage_target, 0o755 if remote_path in exec_paths else 0o644)
                     staged_files[parts] = stage_target
                 except VeFaaSSyncIncompleteError:
                     raise
@@ -1550,12 +1602,15 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
     def _sync_workspace_to_host(self, sandbox: Any, *, thread_id: str, user_id: str) -> None:
         binding = self._require_binding(sandbox.id, user_id=user_id, thread_id=thread_id)
         host_root = binding.paths.sandbox_work_dir(binding.owner_thread_id, user_id=binding.owner_user_id)
+        with self._lock:
+            prune_deleted = bool(self._workspace_restore_complete.get(sandbox.id, False))
         self._sync_directory_to_host(
             sandbox,
             remote_root=WORKSPACE_ROOT,
             host_root=host_root,
             label='workspace',
-            prune_deleted=True,
+            prune_deleted=prune_deleted,
+            require_dir=True,
         )
 
     def release(self, sandbox_id: str) -> None:
@@ -1762,6 +1817,7 @@ class _HostScopedVeFaaSProvider(VeFaaSSandboxProvider):
                 with self._lock:
                     self._sandboxes.pop(target, None)
                     self._warm_pool.pop(target, None)
+                    self._workspace_restore_complete.pop(target, None)
                     for key in [k for k, v in self._thread_sandboxes.items() if v == target]:
                         self._thread_sandboxes.pop(key, None)
                     if scope_fenced and discovered_non_terminal:
@@ -3279,6 +3335,9 @@ class Broker:
             self.provider.shutdown()
         except _VeFaaSShutdownIncompleteError:
             pass
+        else:
+            with self.provider._lock:
+                self.provider._workspace_restore_complete.clear()
 
 
 _shared: Broker | None = None

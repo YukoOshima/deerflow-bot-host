@@ -592,6 +592,12 @@ class VeFaaSCellRuntime(ProcessRuntime):
         self.pause()
         return receipt
 
+    def discard_unsynced_and_pause(self, *, confirm_discard: bool = False):
+        """Discard stuck remote sandboxes without syncing and pause cleanly."""
+        receipt = self.broker.discard_unsynced_unit(self.broker_scope(), confirm_discard=confirm_discard)
+        self.pause()
+        return receipt
+
     def broker_scope(self):
         from bot_host.units import vefaas_cells
 

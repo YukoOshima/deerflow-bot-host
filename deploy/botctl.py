@@ -513,6 +513,11 @@ def command_line():
     calling = commands.add_parser('call', help='run an operator command of host.py, im_bridge.py, webhook.py or cloud_recovery.py')
     calling.add_argument('tool', choices=TOOLS)
     calling.add_argument('arguments', nargs=argparse.REMAINDER)
+    rescuing = commands.add_parser('rescue-sync', help='archive stuck veFaaS sandbox files and stop a blocked Bot')
+    rescuing.add_argument('bot')
+    discarding = commands.add_parser('discard-sync', help='discard unsynced veFaaS sandbox files and stop a blocked Bot')
+    discarding.add_argument('bot')
+    discarding.add_argument('--confirm', action='store_true', required=True, help='confirm irreversible discard of unsynced files')
     saving = commands.add_parser('backup', help='archive the state of a stopped instance')
     saving.add_argument('target', type=Path)
     defining = commands.add_parser('service', help='print a service definition')
@@ -539,6 +544,13 @@ def main():
                 serve(instance, arguments.component)
             case 'call':
                 call(instance, arguments.tool, arguments.arguments)
+            case 'rescue-sync' | 'discard-sync':
+                command = (['rescue-sync', arguments.bot] if arguments.command == 'rescue-sync'
+                           else ['discard-sync', arguments.bot, '--confirm'])
+                answer = request(instance, command, timeout=120)
+                print(json.dumps(answer, indent=1))
+                if isinstance(answer, dict) and 'error' in answer:
+                    sys.exit(1)
             case 'backup':
                 with holding(instance.root / 'run/operation.lock'):
                     backup(instance, arguments.target)

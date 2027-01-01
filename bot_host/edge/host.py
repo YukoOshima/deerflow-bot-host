@@ -556,6 +556,15 @@ class Host:
         if self.owners and (refusal := self.owners.check(self.store.account(bot))):
             raise PermissionError(f'owner not verified: {refusal}')
 
+    def _restart_after_sync_recovery(self, bot, worker):
+        replacement = self.worker(bot, worker.runtime)
+        if worker.shutdown_run:
+            replacement.shutdown_run = worker.shutdown_run
+            replacement.record_shutdown_run()
+        replacement.phase = 'stopped'
+        self.pumps[bot] = replacement
+        replacement.start()
+
     def execute(self, command, *args):
         match command, args:
             case 'options', ():
@@ -611,6 +620,34 @@ class Host:
                 self.pumps[bot] = replacement
                 replacement.start()
                 return {'retrying': bot}
+            case 'rescue-sync', (str() as bot,):
+                worker = self.pumps.get(bot)
+                if not worker or self.store.deleting(bot):
+                    raise ValueError('unknown bot')
+                if not isinstance(worker.runtime, VeFaaSCellRuntime):
+                    raise TypeError('rescue-sync is only supported for vefaas_cells bots')
+                if worker.phase == 'blocked' and worker.is_alive():
+                    worker.join(1)
+                if worker.is_alive():
+                    raise ValueError('bot must be blocked before rescue-sync')
+                receipt = worker.runtime.rescue_and_pause()
+                self._restart_after_sync_recovery(bot, worker)
+                return {**receipt, 'rescued_files_location': 'archive_only'}
+            case 'discard-sync', (str() as bot, *rest):
+                if len(rest) != 1 or rest[0] not in ('--confirm', True):
+                    raise ValueError('discard-sync requires --confirm')
+                worker = self.pumps.get(bot)
+                if not worker or self.store.deleting(bot):
+                    raise ValueError('unknown bot')
+                if not isinstance(worker.runtime, VeFaaSCellRuntime):
+                    raise TypeError('discard-sync is only supported for vefaas_cells bots')
+                if worker.phase == 'blocked' and worker.is_alive():
+                    worker.join(1)
+                if worker.is_alive():
+                    raise ValueError('bot must be blocked before discard-sync')
+                receipt = worker.runtime.discard_unsynced_and_pause(confirm_discard=True)
+                self._restart_after_sync_recovery(bot, worker)
+                return receipt
             case 'send', (route, event_id, text):
                 return self.store.accept(route, event_id, text)
             case 'handoff', (route, event_id, text, bot, display_name):
@@ -696,7 +733,7 @@ class Host:
                                 if self.cloud and not row['deleting'] and pump.provision_token and not pump.is_alive() else {}))
                         for row in rows if (pump := self.pumps.get(row['bot']))]
             case _:
-                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, personas, send, web, external, externals, alarm, cron, crons, cancel-cron, wait, waits, cancel-wait, items, item, history, '
+                raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, rescue-sync, discard-sync, personas, send, web, external, externals, alarm, cron, crons, cancel-cron, wait, waits, cancel-wait, items, item, history, '
                                  'receipt, im-binding, im-registrations, im-send, im-receipt, grant, intents, intent, retired-snapshots, forget-snapshots, status or delete; see REFERENCE, OWNER and SNAPSHOTS')
 
 
@@ -708,8 +745,10 @@ def main():
     parser.add_argument('--idle', type=float, default=10)
     parser.add_argument('--owner-gateway', help='classic Gateway origin; serve verifies the owner of every Bot there')
     parser.add_argument('--self-enroll', action='store_true', help='serve lets every account of that Gateway enroll itself on the Bots page')
-    parser.add_argument('command', nargs='+')
+    parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if not args.command:
+        parser.error('the following arguments are required: command')
     path = str(args.root / 'control.sock')
     if args.command == ['serve']:
         host = Host(args.root, args.backend, args.idle, owner_gateway=args.owner_gateway, self_enroll=args.self_enroll)

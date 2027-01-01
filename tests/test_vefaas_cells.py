@@ -55,6 +55,10 @@ class FakeAioSandbox:
         self.uploaded_files: dict[str, bytes] = {}
         self.remote_workspace: dict[str, bytes] = {}
         self.remote_outputs: dict[str, bytes] = {}
+        self.remote_modes: dict[str, int] = {}
+        self.workspace_dir_exists: bool = True
+        self.outputs_dir_exists: bool = True
+        self.unpack_uploads: bool = False
         self.downloads: list[str] = []
         self.rescue_archives: dict[str, bytes] = {}
         self.listing_override: str | None = None
@@ -70,17 +74,42 @@ class FakeAioSandbox:
                 return f"INIT_MARKER:{marker.decode('utf-8').strip()}\n"
             return 'INIT_MARKER:MISSING\n'
         if 'UPLOAD_OK' in command:
+            if self.unpack_uploads:
+                for path, content in list(self.uploaded_files.items()):
+                    if path.endswith('.tar.gz'):
+                        with tarfile.open(fileobj=io.BytesIO(content), mode='r:gz') as archive:
+                            for member in archive.getmembers():
+                                if not member.isfile():
+                                    continue
+                                data = archive.extractfile(member)
+                                if data is None:
+                                    continue
+                                if member.name.startswith('workspace/'):
+                                    self.remote_workspace[f'/mnt/user-data/{member.name}'] = data.read()
+                                    self.remote_modes[f'/mnt/user-data/{member.name}'] = member.mode
+                                elif member.name.startswith('outputs/'):
+                                    self.remote_outputs[f'/mnt/user-data/{member.name}'] = data.read()
+                                    self.remote_modes[f'/mnt/user-data/{member.name}'] = member.mode
             return 'UPLOAD_OK\n'
         if 'SYNC_LIST_BEGIN' in command:
             if self.listing_override is not None:
                 return self.listing_override
             if '/mnt/user-data/workspace' in command:
-                body = '\n'.join(self.remote_workspace)
+                if 'if [ ! -d' in command and not self.workspace_dir_exists:
+                    return ''
+                items = self.remote_workspace if self.workspace_dir_exists else {}
             elif '/mnt/user-data/outputs' in command:
-                body = '\n'.join(self.remote_outputs)
+                if 'if [ ! -d' in command and not self.outputs_dir_exists:
+                    return ''
+                items = self.remote_outputs if self.outputs_dir_exists else {}
             else:
-                body = ''
-            return f'DEERFLOW_VEFAAS_SYNC_LIST_BEGIN\n{body}\nDEERFLOW_VEFAAS_SYNC_LIST_OK\n'
+                items = {}
+            body = '\n'.join(items)
+            exec_body = '\n'.join(p for p in items if self.remote_modes.get(p, 0o644) & 0o100)
+            return (
+                f'DEERFLOW_VEFAAS_SYNC_LIST_BEGIN\n{body}\nDEERFLOW_VEFAAS_SYNC_LIST_OK\n'
+                f'DEERFLOW_VEFAAS_SYNC_EXEC_BEGIN\n{exec_body}\nDEERFLOW_VEFAAS_SYNC_EXEC_OK\n'
+            )
         if 'RESCUE_BEGIN' in command:
             import re
 
@@ -1806,3 +1835,232 @@ def test_sync_posix_colon_filename_and_over_limit_escape_hatches(
         assert broker.sync_blocks(u_scope) == {}
     finally:
         broker.close()
+
+
+def test_sync_incomplete_upload_does_not_prune_host_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    broker, server, created_aio = make_offline_broker(monkeypatch, tmp_path / 'state')
+    try:
+        unit_root = (tmp_path / 'units/heron').resolve()
+        user_data = prepare_unit_thread(unit_root, 'owner', 'one')
+        key = broker.admit(unit_root, owner_id='owner')
+        api = httpx.Client(base_url=broker.url, headers={'X-API-Key': key}, trust_env=False)
+
+        # Configure provider to unpack uploaded tarballs into the fake sandbox just like a real cell.
+        orig_build = broker.provider._build_aio_sandbox
+
+        def unpacking_build(*args: Any, **kwargs: Any) -> Any:
+            aio = orig_build(*args, **kwargs)
+            aio.unpack_uploads = True
+            return aio
+
+        monkeypatch.setattr(broker.provider, '_build_aio_sandbox', unpacking_build)
+
+        # Case 1: A 66 MB file in uploads/ exceeds the 64 MB upload budget before workspace/ is reached.
+        # On stop, the empty remote workspace must NOT prune Host workspace/ files.
+        (user_data / 'uploads/big.bin').write_bytes(b'u' * (66 * 1024 * 1024))
+        (user_data / 'workspace/precious.txt').write_bytes(b'keep-me')
+        resp1 = api.post('/api/sandboxes', json={'sandbox_id': 'inc1', 'user_id': 'owner', 'thread_id': 'one'})
+        assert resp1.status_code == 200
+        aio1 = created_aio[-1]
+        assert aio1.remote_workspace == {}
+        assert api.delete('/api/sandboxes/inc1').status_code == 200
+        assert (user_data / 'workspace/precious.txt').read_bytes() == b'keep-me'
+        assert server.sandboxes == {}
+
+        # Case 2: Three 30 MB files in workspace/ exceed 64 MB; the skipped file must NOT be pruned.
+        (user_data / 'uploads/big.bin').unlink()
+        (user_data / 'workspace/precious.txt').unlink()
+        payload = b'w' * (30 * 1024 * 1024)
+        for name in ('a.bin', 'b.bin', 'c.bin'):
+            (user_data / 'workspace' / name).write_bytes(payload)
+        resp2 = api.post('/api/sandboxes', json={'sandbox_id': 'inc2', 'user_id': 'owner', 'thread_id': 'one'})
+        assert resp2.status_code == 200
+        aio2 = created_aio[-1]
+        assert len(aio2.remote_workspace) < 3
+        assert api.delete('/api/sandboxes/inc2').status_code == 200
+        for name in ('a.bin', 'b.bin', 'c.bin'):
+            assert (user_data / 'workspace' / name).stat().st_size == len(payload)
+        assert server.sandboxes == {}
+    finally:
+        broker.close()
+
+
+def test_sync_missing_remote_workspace_dir_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    broker, server, created_aio = make_offline_broker(monkeypatch, tmp_path / 'state')
+    try:
+        unit_root = (tmp_path / 'units/heron').resolve()
+        user_data = prepare_unit_thread(unit_root, 'owner', 'one')
+        (user_data / 'workspace/keep.txt').write_bytes(b'safe-on-host')
+        key = broker.admit(unit_root, owner_id='owner')
+        api = httpx.Client(base_url=broker.url, headers={'X-API-Key': key}, trust_env=False)
+
+        resp = api.post('/api/sandboxes', json={'sandbox_id': 'nodir1', 'user_id': 'owner', 'thread_id': 'one'})
+        assert resp.status_code == 200
+        remote_id = resp.json()['container_id']
+        aio = created_aio[-1]
+        aio.workspace_dir_exists = False
+
+        blocked = api.delete('/api/sandboxes/nodir1')
+        assert blocked.status_code == 503
+        assert blocked.json()['reason_code'] == 'listing_incomplete'
+        assert remote_id in server.sandboxes
+        assert (user_data / 'workspace/keep.txt').read_bytes() == b'safe-on-host'
+
+        # Restoring workspace dir allows clean sync and stop.
+        aio.workspace_dir_exists = True
+        aio.remote_workspace['/mnt/user-data/workspace/keep.txt'] = b'safe-on-host'
+        assert api.delete('/api/sandboxes/nodir1').status_code == 200
+        assert server.sandboxes == {}
+        assert (user_data / 'workspace/keep.txt').read_bytes() == b'safe-on-host'
+    finally:
+        broker.close()
+
+
+def test_sync_preserves_trailing_space_and_executable_bit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    broker, server, created_aio = make_offline_broker(monkeypatch, tmp_path / 'state')
+    try:
+        unit_root = (tmp_path / 'units/heron').resolve()
+        user_data = prepare_unit_thread(unit_root, 'owner', 'one')
+        key = broker.admit(unit_root, owner_id='owner')
+        api = httpx.Client(base_url=broker.url, headers={'X-API-Key': key}, trust_env=False)
+
+        resp = api.post('/api/sandboxes', json={'sandbox_id': 'sp1', 'user_id': 'owner', 'thread_id': 'one'})
+        assert resp.status_code == 200
+        aio = created_aio[-1]
+        aio.remote_workspace = {
+            '/mnt/user-data/workspace/x': b'no-space',
+            '/mnt/user-data/workspace/x ': b'trailing-space',
+            '/mnt/user-data/workspace/ x': b'leading-space',
+            '/mnt/user-data/workspace/run.sh': b'#!/bin/sh\necho ok\n',
+        }
+        aio.remote_modes['/mnt/user-data/workspace/run.sh'] = 0o755
+        aio.remote_outputs = {
+            '/mnt/user-data/outputs/tool.sh': b'#!/bin/sh\necho out\n',
+            '/mnt/user-data/outputs/plain.txt': b'plain',
+        }
+        aio.remote_modes['/mnt/user-data/outputs/tool.sh'] = 0o755
+
+        assert api.delete('/api/sandboxes/sp1').status_code == 200
+        assert server.sandboxes == {}
+        assert (user_data / 'workspace/x').read_bytes() == b'no-space'
+        assert (user_data / 'workspace/x ').read_bytes() == b'trailing-space'
+        assert (user_data / 'workspace/ x').read_bytes() == b'leading-space'
+        assert (user_data / 'workspace/run.sh').stat().st_mode & 0o777 == 0o755
+        assert (user_data / 'workspace/x').stat().st_mode & 0o777 == 0o644
+        assert (user_data / 'outputs/tool.sh').stat().st_mode & 0o777 == 0o755
+        assert (user_data / 'outputs/plain.txt').stat().st_mode & 0o777 == 0o644
+    finally:
+        broker.close()
+
+
+def test_host_and_botctl_rescue_and_discard_sync_unblock_vefaas_bot(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import importlib.util
+
+    botctl_path = Path(__file__).resolve().parents[1] / 'deploy/botctl.py'
+    spec = importlib.util.spec_from_file_location('botctl_test_mod', botctl_path)
+    assert spec is not None and spec.loader is not None
+    botctl_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(botctl_mod)
+
+    server = FakeVeFaaSServer()
+    broker, _, created_aio = make_offline_broker(monkeypatch, tmp_path / 'broker-state', server=server)
+    vefaas_cells.use_shared(broker)
+    host = host_mod.Host(tmp_path / 'host-root', backend='vefaas_cells', idle=10)
+    try:
+        # botctl CLI subcommands parse cleanly.
+        parsed_rescue = botctl_mod.command_line().parse_args(['--instance', str(tmp_path), 'rescue-sync', 'heron'])
+        assert parsed_rescue.command == 'rescue-sync' and parsed_rescue.bot == 'heron'
+        parsed_discard = botctl_mod.command_line().parse_args(
+            ['--instance', str(tmp_path), 'discard-sync', 'heron', '--confirm']
+        )
+        assert parsed_discard.command == 'discard-sync' and parsed_discard.bot == 'heron' and parsed_discard.confirm is True
+        with pytest.raises(SystemExit):
+            botctl_mod.command_line().parse_args(['--instance', str(tmp_path), 'discard-sync', 'heron'])
+
+        # Register heron and simulate a blocked idle stop caused by case collision.
+        host.execute('register', 'heron', 'chat-1')
+        heron_worker = host.pumps['heron']
+        heron_worker.shutdown.set()
+        heron_worker.join(timeout=5)
+        heron_unit = heron_worker.runtime
+        user_data = prepare_unit_thread(heron_unit.root, 'owner', 'bot-heron')
+        heron_unit.attach_volume()
+        cell_key = broker.admit(heron_unit.root, owner_id='owner')
+        unit_api = httpx.Client(base_url=broker.url, headers={'X-API-Key': cell_key}, trust_env=False)
+        sb1 = unit_api.post(
+            '/api/sandboxes',
+            json={'sandbox_id': 'stuck1', 'user_id': 'owner', 'thread_id': 'bot-heron'},
+        ).json()
+        aio1 = created_aio[-1]
+        aio1.remote_workspace = {
+            '/mnt/user-data/workspace/README.md': b'UPPER',
+            '/mnt/user-data/workspace/readme.md': b'lower',
+        }
+
+        blocked_pump = pump_mod.Pump(host.store, 'heron', heron_unit, idle=10)
+        host.pumps['heron'] = blocked_pump
+        assert blocked_pump.stop_unit() is False
+        assert blocked_pump.phase == 'blocked'
+        assert heron_unit.lease is not None
+
+        # Operator invokes rescue-sync via Host (no broker port or admin key needed).
+        rescue_receipt = host.execute('rescue-sync', 'heron')
+        assert rescue_receipt['rescued'] is True
+        assert rescue_receipt['rescued_files_location'] == 'archive_only'
+        assert rescue_receipt['killed_remote_ids'] == [sb1['container_id']]
+        assert sb1['container_id'] not in server.sandboxes
+        assert heron_unit.lease is None
+        assert host.pumps['heron'].phase == 'stopped'
+        assert host.pumps['heron'].error is None
+        archive_path = Path(rescue_receipt['archives'][0]['archive_path'])
+        assert archive_path.is_file()
+        assert archive_path.is_relative_to(user_data / 'sync-rescues')
+        assert not (user_data / 'workspace/README.md').exists()
+        assert not (user_data / 'workspace/readme.md').exists()
+
+        # Now simulate an unreachable data plane and unblock via discard-sync --confirm.
+        old_worker = host.pumps['heron']
+        old_worker.shutdown.set()
+        old_worker.join(timeout=5)
+        heron_unit.attach_volume()
+        cell_key2 = broker.admit(heron_unit.root, owner_id='owner')
+        unit_api2 = httpx.Client(base_url=broker.url, headers={'X-API-Key': cell_key2}, trust_env=False)
+        sb2 = unit_api2.post(
+            '/api/sandboxes',
+            json={'sandbox_id': 'stuck2', 'user_id': 'owner', 'thread_id': 'bot-heron'},
+        ).json()
+        aio2 = created_aio[-1]
+        aio2.listing_override = 'connection refused'
+
+        blocked_pump2 = pump_mod.Pump(host.store, 'heron', heron_unit, idle=10)
+        host.pumps['heron'] = blocked_pump2
+        assert blocked_pump2.stop_unit() is False
+        assert blocked_pump2.phase == 'blocked'
+        assert heron_unit.lease is not None
+
+        with pytest.raises(ValueError, match='--confirm'):
+            host.execute('discard-sync', 'heron')
+        assert sb2['container_id'] in server.sandboxes
+
+        discard_receipt = host.execute('discard-sync', 'heron', '--confirm')
+        assert discard_receipt['discarded_unsynced'] is True
+        assert discard_receipt['killed_remote_ids'] == [sb2['container_id']]
+        assert sb2['container_id'] not in server.sandboxes
+        assert heron_unit.lease is None
+        assert host.pumps['heron'].phase == 'stopped'
+        assert host.pumps['heron'].error is None
+    finally:
+        host.close()
+        vefaas_cells.reset_shared()
