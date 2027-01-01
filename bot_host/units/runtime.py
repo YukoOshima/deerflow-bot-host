@@ -42,7 +42,7 @@ SOURCE = ROOT / os.environ.get('DEERFLOW_RUNTIME', '.runtime') / 'backend'
 HOST_FILES = ('.login', '.log', '.lock')
 LEVEL = re.compile('[a-z0-9/-]{1,32}', re.ASCII)
 MAX_ITEMS_ANSWER = 256 * 1024
-PI_DURABLE_TABLES = frozenset({'bot_unit_auth', 'bot_unit_runs', 'bot_unit_threads', 'memory_outbox'})
+PI_DURABLE_TABLES = frozenset({'bot_unit_auth', 'bot_unit_runs', 'bot_unit_threads'})
 
 
 class BotSandboxRuntime(Protocol):

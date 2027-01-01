@@ -34,7 +34,7 @@ from bot_host.edge.host import UNIT_RUNTIMES, Host
 from bot_host.edge.pump import Pump
 from bot_host.ledger.control import EXTERNAL_FAILURE, Control
 from bot_host.snapshots import unit_archive
-from bot_host.units import cells, containers, model_proxy, runtime
+from bot_host.units import cells, containers, model_proxy, ov_memory_proxy, runtime
 from bot_host.units.root_files import exclusive
 from bot_host.units.runtime import (
     CELL_CONFIG,
@@ -57,12 +57,18 @@ RUNS_PATH = '/api/threads/bot-heron/runs'
 @pytest.fixture(autouse=True)
 def clean_brokers(monkeypatch):
     for name in ('BOT_UNIT_RUNTIME', 'BOT_MODEL_API_KEY', 'BOT_MODEL_BASE_URL', 'BOT_MODEL',
-                 'BOT_DEERFLOW_ROOT', 'BOT_SNAPSHOT_ON_IDLE', 'BOT_PI_ALLOW_OFFLINE_FIXTURE'):
+                 'BOT_DEERFLOW_ROOT', 'BOT_SNAPSHOT_ON_IDLE', 'BOT_PI_ALLOW_OFFLINE_FIXTURE',
+                 'BOT_OV_API_KEY', 'BOT_OV_BASE_URL', 'BOT_OV_TENANT_ID',
+                 'BOT_OV_OWNER_USER_ID', 'BOT_OV_DEFAULT_PEER_ID'):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(model_proxy, '_shared', None)
+    monkeypatch.setattr(ov_memory_proxy, '_shared', None)
     old_cells = cells._shared
     monkeypatch.setattr(cells, '_shared', None)
     yield
+    if ov_memory_proxy._shared:
+        ov_memory_proxy._shared.close()
+        monkeypatch.setattr(ov_memory_proxy, '_shared', None)
     if model_proxy._shared:
         model_proxy._shared.close()
         monkeypatch.setattr(model_proxy, '_shared', None)
@@ -1417,3 +1423,70 @@ def test_snapshot_round_trip_infers_runtime_without_marker(tmp_path, monkeypatch
         assert (unit_dir / '.unit-runtime').read_text() == unit_runtime
     finally:
         reopened.close()
+
+
+def test_python_unit_with_ov_memory_outbox_is_not_mistaken_for_pi_durable(tmp_path, monkeypatch):
+    from test_ov_memory_proxy import MockOpenVikingServer
+
+    ov_server = MockOpenVikingServer({'ov-test-key-0001': ('acme', 'default')})
+    try:
+        monkeypatch.setenv('BOT_OV_API_KEY', 'ov-test-key-0001')
+        monkeypatch.setenv('BOT_OV_BASE_URL', ov_server.url)
+        monkeypatch.setenv('BOT_OV_TENANT_ID', 'acme')
+
+        host_root = tmp_path / 'py-ov-outbox'
+        service = Host(host_root, idle=60, unit_runtime='python')
+        try:
+            service.execute('register', 'heron', 'chat')
+            service.execute('send', 'chat', '1', 'remember blue')
+            r1 = wait_receipt(service, 1)
+            assert '"status": "added"' in r1['reply'] and 'write_file: OK' in r1['reply']
+            unit_dir = service.pumps['heron'].runtime.root
+            generation_id = service.store.generation('heron')['unit']
+            epoch = service.store.generation('heron')['confirmed']
+            assert (unit_dir / '.unit-runtime').read_text() == 'python'
+        finally:
+            service.close()
+
+        # Verify OpenViking's Python unit actually created the shared `memory_outbox` table.
+        with closing(sqlite3.connect(f'{(unit_dir / "db/deerflow.db").as_uri()}?mode=ro', uri=True)) as conn:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert 'memory_outbox' in tables
+
+        generation_bytes = (unit_dir / '.generation').read_bytes()
+        pack_work = tmp_path / 'pack-py-ov'
+        pack_work.mkdir()
+        root_fd = os.open(unit_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            archive = unit_archive.build(root_fd, generation_id, epoch, pack_work)
+        finally:
+            os.close(root_fd)
+        staging = tmp_path / 'unpack-py-ov'
+        unit_archive.unpack(archive, staging, generation_id, epoch)
+        restored = staging / 'unit'
+        assert not (restored / '.unit-runtime').exists()
+        assert not (restored / '.generation').exists()
+
+        shutil.rmtree(unit_dir)
+        shutil.move(str(restored), str(unit_dir))
+        (unit_dir / '.generation').write_bytes(generation_bytes)
+
+        # `memory_outbox` alone must NOT classify a markerless Python unit as `pi_durable`.
+        wrong = PiDurableRuntime(unit_dir)
+        with pytest.raises(RuntimeError, match='belongs to python runtime'):
+            wrong.attach_volume()
+        assert wrong.lease is None
+
+        # `ov_memory_proxy.shared()` strips `BOT_OV_API_KEY` from `os.environ` on start.
+        monkeypatch.setenv('BOT_OV_API_KEY', 'ov-test-key-0001')
+        reopened = Host(host_root, idle=60, unit_runtime='python')
+        try:
+            reopened.execute('send', 'chat', '2', 'recall')
+            r2 = wait_receipt(reopened, 2)
+            assert 'Notebook preference: blue' in r2['reply']
+            assert 'File entry: blue' in r2['reply']
+            assert (unit_dir / '.unit-runtime').read_text() == 'python'
+        finally:
+            reopened.close()
+    finally:
+        ov_server.close()
