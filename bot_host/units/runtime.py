@@ -7,12 +7,13 @@ import re
 import secrets
 import signal
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Protocol
 
@@ -41,6 +42,7 @@ SOURCE = ROOT / os.environ.get('DEERFLOW_RUNTIME', '.runtime') / 'backend'
 HOST_FILES = ('.login', '.log', '.lock')
 LEVEL = re.compile('[a-z0-9/-]{1,32}', re.ASCII)
 MAX_ITEMS_ANSWER = 256 * 1024
+PI_DURABLE_TABLES = frozenset({'bot_unit_auth', 'bot_unit_runs', 'bot_unit_threads', 'memory_outbox'})
 
 
 class BotSandboxRuntime(Protocol):
@@ -176,9 +178,20 @@ class ProcessRuntime:
     def _infer_unit_runtime(self):
         if (self.root / 'db/pi_durable.db').exists():
             return 'pi_durable'
-        if ((self.root / 'db/deerflow.db').exists()
-                or (self.root / 'db/checkpoints.db').exists()
-                or (self.root / 'home').exists()):
+        db_path = self.root / 'db/deerflow.db'
+        if db_path.is_file():
+            try:
+                with closing(sqlite3.connect(f'{db_path.as_uri()}?mode=ro', uri=True)) as conn:
+                    tables = {
+                        row[0]
+                        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                    }
+            except sqlite3.Error:
+                return 'python'
+            if any(name.startswith('pi_') for name in tables) or tables & PI_DURABLE_TABLES:
+                return 'pi_durable'
+            return 'python'
+        if (self.root / 'db/checkpoints.db').exists() or (self.root / 'home').exists():
             return 'python'
         return None
 

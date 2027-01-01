@@ -13,11 +13,14 @@ and S5 `cells` broker across:
 """
 import json
 import os
+import shutil
 import signal
+import sqlite3
 import subprocess
 import threading
 import time
 import uuid
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -30,6 +33,7 @@ from bot_host.edge import host, pump
 from bot_host.edge.host import UNIT_RUNTIMES, Host
 from bot_host.edge.pump import Pump
 from bot_host.ledger.control import EXTERNAL_FAILURE, Control
+from bot_host.snapshots import unit_archive
 from bot_host.units import cells, containers, model_proxy, runtime
 from bot_host.units.root_files import exclusive
 from bot_host.units.runtime import (
@@ -763,6 +767,19 @@ def test_sigkill_k0_to_k3_recovery_ordering_and_sentinel_dedup(tmp_path, monkeyp
             until(lambda: store.pending('heron')['run_id'], timeout=60)
         if completed:
             until(lambda: checked(unit.client.get(RUNS_PATH))[0]['status'] == 'success', timeout=60)
+            if unit_runtime == 'python':
+                boot1_run_id = checked(unit.client.get(RUNS_PATH))[0]['run_id']
+                db_path = unit.root / 'db/deerflow.db'
+
+                def run_stored_success():
+                    try:
+                        with closing(sqlite3.connect(f'{db_path.as_uri()}?mode=ro', uri=True)) as conn:
+                            row = conn.execute('SELECT status FROM runs WHERE run_id = ?', (boot1_run_id,)).fetchone()
+                            return row is not None and row[0] == 'success'
+                    except sqlite3.Error:
+                        return False
+
+                until(run_stored_success, timeout=60)
 
         boot1_run, = checked(unit.client.get(RUNS_PATH))
         original_run_id = boot1_run['run_id']
@@ -1328,7 +1345,7 @@ def test_cross_runtime_switching_refused_in_both_directions(tmp_path, monkeypatc
         wrong_py.attach_volume()
     assert wrong_py.lease is None
 
-    # 3. Inference when `.unit-runtime` is absent.
+    # 3. Inference when `.unit-runtime` is absent (legacy stub files).
     legacy_pi = tmp_path / 'legacy-pi'
     (legacy_pi / 'db').mkdir(parents=True)
     (legacy_pi / 'db/pi_durable.db').write_bytes(b'x')
@@ -1340,3 +1357,63 @@ def test_cross_runtime_switching_refused_in_both_directions(tmp_path, monkeypatc
     (legacy_py / 'db/deerflow.db').write_bytes(b'x')
     with pytest.raises(RuntimeError, match='belongs to python runtime'):
         PiDurableRuntime(legacy_py).attach_volume()
+
+
+@pytest.mark.parametrize('unit_runtime,wrong_cls', [
+    ('pi_durable', ProcessRuntime),
+    ('python', PiDurableRuntime),
+])
+def test_snapshot_round_trip_infers_runtime_without_marker(tmp_path, monkeypatch, unit_runtime, wrong_cls):
+    if unit_runtime == 'pi_durable':
+        monkeypatch.setenv('BOT_PI_ALLOW_OFFLINE_FIXTURE', '1')
+    host_root = tmp_path / f'snap-{unit_runtime}'
+    service = Host(host_root, idle=60, unit_runtime=unit_runtime)
+    try:
+        service.execute('register', 'heron', 'chat')
+        service.execute('send', 'chat', '1', 'remember blue')
+        r1 = wait_receipt(service, 1)
+        assert '"status": "added"' in r1['reply'] and 'write_file: OK' in r1['reply']
+        unit_dir = service.pumps['heron'].runtime.root
+        generation_id = service.store.generation('heron')['unit']
+        epoch = service.store.generation('heron')['confirmed']
+        assert (unit_dir / '.unit-runtime').read_text() == unit_runtime
+    finally:
+        service.close()
+
+    # Keep the host-side `.generation` marker aside (snapshots omit it and `.unit-runtime`).
+    generation_bytes = (unit_dir / '.generation').read_bytes()
+
+    pack_work = tmp_path / f'pack-{unit_runtime}'
+    pack_work.mkdir()
+    root_fd = os.open(unit_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        archive = unit_archive.build(root_fd, generation_id, epoch, pack_work)
+    finally:
+        os.close(root_fd)
+    staging = tmp_path / f'unpack-{unit_runtime}'
+    unit_archive.unpack(archive, staging, generation_id, epoch)
+    restored = staging / 'unit'
+    assert not (restored / '.unit-runtime').exists()
+    assert not (restored / '.generation').exists()
+
+    # Replace the unit directory with the unpacked snapshot (no `.unit-runtime` marker).
+    shutil.rmtree(unit_dir)
+    shutil.move(str(restored), str(unit_dir))
+    (unit_dir / '.generation').write_bytes(generation_bytes)
+
+    # Wrong runtime must refuse the snapshot-restored unit based on `db/deerflow.db` schema.
+    wrong = wrong_cls(unit_dir)
+    with pytest.raises(RuntimeError, match=f'belongs to {unit_runtime} runtime'):
+        wrong.attach_volume()
+    assert wrong.lease is None
+
+    # Right runtime must start cleanly, recall persisted memory & files, and rewrite `.unit-runtime`.
+    reopened = Host(host_root, idle=60, unit_runtime=unit_runtime)
+    try:
+        reopened.execute('send', 'chat', '2', 'recall')
+        r2 = wait_receipt(reopened, 2)
+        assert 'Notebook preference: blue' in r2['reply']
+        assert 'File entry: blue' in r2['reply']
+        assert (unit_dir / '.unit-runtime').read_text() == unit_runtime
+    finally:
+        reopened.close()
