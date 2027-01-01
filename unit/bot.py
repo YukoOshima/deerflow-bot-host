@@ -78,6 +78,10 @@ EXTERNAL_CONFIG = {'name': EXTERNAL_AGENT, 'memory_enabled': False, 'tool_groups
 EXTERNAL_PERSONA = (f'You are {DISPLAY_NAME}. The people in this chat are not your owner. You have no tools and no memory here, '
                     'and you cannot act for your owner. Reply only to the originating chat.')
 EXTERNAL_FAILURE = 'Sorry, I could not answer this message.'  # what the Host sends then: the same text as in control.py
+READ_ONLY_MARKER = '[HOST_MODE:READ_ONLY_PROACTIVE]'
+READ_ONLY_NOTE = ('Read-only proactive sweep: gather information, summarize, and draft proposals only. '
+                  'Any external_write proposed during this turn is held out-of-band awaiting owner approval '
+                  '(status pending_approval) and is not sent automatically.')
 SENT = 'bot_unit_sent'
 NOTE = '/mnt/user-data/workspace/note.txt'
 GATE = Path('crash-gate').read_text() if Path('crash-gate').exists() else None
@@ -390,6 +394,7 @@ def external_write_tool(resource: str, content: str) -> str:
     """Send text to an external resource that the owner granted, named `<grant>/<key>`, for example `tracker/issue-7`.
 
     The host performs the write and returns its status. `accepted`: written. `rejected`: nothing was written.
+    `pending_approval`: held out-of-band awaiting owner or operator approval; tell the owner and do not repeat it.
     `unknown` or `fenced`: the outcome of a write to this resource is not known; tell the owner and do not repeat it.
     """
     url = os.environ.get('WRITE_URL')
@@ -439,6 +444,9 @@ class Persona(AgentMiddleware):
             system = SystemMessage(content=f'{EXTERNAL_PERSONA} Today is {date.today():%A, %Y-%m-%d}.')
             return request.override(system_message=system, messages=messages, tools=[])
         blocks = [*request.system_message.content_blocks, {'type': 'text', 'text': PERSONA}]
+        humans = [msg for msg in request.messages if isinstance(msg, HumanMessage)]
+        if humans and READ_ONLY_MARKER in (getattr(humans[-1], 'text', None) or str(humans[-1].content or '')):
+            blocks.append({'type': 'text', 'text': READ_ONLY_NOTE})
         if recalled_context:
             blocks.append({'type': 'text', 'text': f'<openviking_memory>\n{recalled_context}\n</openviking_memory>'})
         tools = request.tools if ALLOWED is None else [item for item in request.tools if getattr(item, 'name', None) in ALLOWED]
@@ -626,6 +634,8 @@ async def start_run(request, event, agent):
         thread = await runs.create_thread(assistant_id=agent, thread_id=event['thread'])
         prefix = 'Web: ' if event.get('source') == 'web' else 'IM: '
         text = prefix + event['text']
+        if event.get('mode') == 'read_only':
+            text = f'{READ_ONLY_MARKER}\n{text}'
         key = f"{event['bot']}/{event['seq']}"
         if event.get('attempt'):
             key += f"/{event['attempt']}"

@@ -1254,7 +1254,7 @@ def test_a_versioned_edit_computes_the_version_of_its_own_bot_only(store, monkey
 def test_status_tells_a_snapshot_target_without_an_epoch_from_no_target(store):
     store.register('crane', 'other')
     store.db.execute("INSERT INTO snapshots(bot,unit,bucket) VALUES('heron','unit','bucket')")
-    store.db.executemany("INSERT INTO intents VALUES('heron',?,?,?,'text',?,NULL)", [
+    store.db.executemany("INSERT INTO intents(bot,intent,seq,resource,content,state,detail) VALUES('heron',?,?,?,'text',?,NULL)", [
         ('later', 2, 'tracker/2', 'unknown'), ('first', 1, 'tracker/1', 'unknown'), ('done', 1, 'tracker/3', 'accepted')])
     rows, epochs = store.status()
     assert epochs == {'heron': None}

@@ -110,7 +110,7 @@ The host removes the key from its own environment at the first start of a unit. 
 
 ### Recurring messages
 
-`bot cron <bot> <name> '<expression>' <text>` queues the text at every match of the expression, with source `cron`, and wakes a stopped unit like an alarm. Only the operator CLI can add, list or cancel a rule; the desk and the IM bridge cannot. A rule grants nothing: its message waits for the same owner check, order and grants as any other. The reply stays in the host.
+`bot cron <bot> <name> '<expression>' <text> [--read-only]` queues the text at every match of the expression, with source `cron`, and wakes a stopped unit like an alarm. Only the operator CLI can add, list or cancel a rule; the desk and the IM bridge cannot. A rule grants nothing: its message waits for the same owner check, order and grants as any other. The reply stays in the host. With `--read-only` (also supported on `bot alarm <bot> <event_id> <seconds> <text> --read-only`), the host forces `mode='read_only'` for that proactive turn: any external write proposed during the turn is held out-of-band as `pending_approval` with zero outbound HTTP, even if its grant uses policy `auto`.
 
 An expression has five fields, always in UTC:
 
@@ -377,11 +377,19 @@ A unit holds no credential of an external system. It proposes a write with the `
 
 ```sh
 bot grant heron tracker https://tracker.example/hook /path/to/token-file   # the token file is optional
+bot grant heron tracker https://tracker.example/hook --policy ask          # auto (default), ask, or deny
+bot grants heron                                                           # lists grants without token file paths
 bot send chat-1 msg-9 'post tracker/issue-7 shipped'   # post is a command of the fixture model only
-bot intents heron        # every write with its state
+bot intents heron                                                          # every write with its state
+bot approvals heron                                                        # pending_approval writes with content
+bot approve-intent heron <intent>                                          # approve & dispatch off the command lock
+bot reject-intent heron <intent> --reason 'not needed'                     # reject without sending
+bot audit-intents heron                                                    # full audit trail with actor & timestamps
 ```
 
-A grant pre-authorizes one Bot for one target. The resource of a write is `<grant>/<key>`, and the key separates what can conflict, for example one issue. The target gets a POST with `intent`, `resource` and `content` as JSON, `Authorization: Bearer <token>` and the intent as `Idempotency-Key`. The URL must use https, except on loopback.
+A grant pre-authorizes one Bot for one target with a policy of `auto` (default, existing behavior), `ask` (every write is held out-of-band in `pending_approval` until approved by the operator or verified owner), or `deny` (immediately recorded as `rejected` with zero outbound HTTP). The resource of a write is `<grant>/<key>`, and the key separates what can conflict, for example one issue. The target gets a POST with `intent`, `resource` and `content` as JSON, `Authorization: Bearer <token>` and the intent as `Idempotency-Key`. The URL must use https, except on loopback.
+
+On a turn marked `--read-only` (from `cron --read-only` or `alarm --read-only`), the host overrides even `auto` grants and holds every proposed write as `pending_approval` (`decided_by='policy:read_only'`). The Sentinel unit listener exposes only `POST /v1/writes`; approvals and rejections are accepted only out-of-band through the operator CLI (`host.py` / `botctl approvals|approve|reject`) or the authenticated Desk routes (`/approvals`, `/approve`, `/reject`, `/audit`). An approved intent is claimed atomically (`pending_approval -> sending`) inside the command lock, then dispatched asynchronously in a Sentinel daemon thread so a slow target cannot stall other host commands.
 
 Before a request leaves, one `control.db` transaction checks that the request comes from the unit that is admitted now, that the Bot is not being deleted and is in a turn of its [owner](#owner-and-external-conversations), that a grant covers the resource, and that no earlier write to the resource is unsettled. The same transaction marks the write `sending`.
 
@@ -396,6 +404,7 @@ The host admits a unit at every start and stores a random boot ID for the Bot in
 | The target answered 2xx | `accepted` | The unit gets the `id` of the response, nothing else from its body. |
 | No connection, or the target answered 4xx | `rejected` | Nothing was written. The Bot may propose it again. |
 | Timeout, broken connection, 3xx, 5xx, or the host stopped during the request | `unknown` | The resource is fenced: every write to it is refused. Other resources, other Bots and chat go on. |
+| Grant policy is `ask`, or proactive turn is `read_only` | `pending_approval` | Nothing was sent. Held out-of-band until approved (`approve-intent` / `/approve`) or rejected (`reject-intent` / `/reject`). |
 
 A turn that is replayed after a crash proposes the same write again. It gets the recorded state and no second request. An `unknown` write stays so across restarts until the operator has looked at the target:
 
@@ -405,7 +414,7 @@ bot intent heron <intent> accepted      # it arrived
 bot intent heron <intent> rejected      # it did not arrive; the Bot may propose it again
 ```
 
-Limits: a grant covers every write to its target, so there is no per-write approval and no rate limit. The host does not block the network of a unit; the boundary is that the unit has no credential. The same text for the same resource twice in one turn is one write. A target that sends its response very slowly holds that resource for as long. `delete` removes the grants and the stored writes of a Bot; it does not undo what a target already received. A write belongs to the turn that is open when the host handles it, because the request names no Run. On the first attempt of a turn, a Run that proposes a write before the host has recorded its import gets `no turn in progress`. On a replayed turn the turn is already open, so such a write is sent before the import of the new Run is recorded. A Run that a client started on a native route of the Gateway writes under the open turn. There is no single-use ticket per write.
+Limits: `auto` grants cover every write to their target without per-write approval or rate limit (use `--policy ask` or `--read-only` proactive turns for per-write approval). The host does not block the network of a unit; the boundary is that the unit has no credential. The same text for the same resource twice in one turn is one write. A target that sends its response very slowly holds that resource for as long. `delete` removes the grants and the stored writes of a Bot; it does not undo what a target already received. A write belongs to the turn that is open when the host handles it, because the request names no Run. On the first attempt of a turn, a Run that proposes a write before the host has recorded its import gets `no turn in progress`. On a replayed turn the turn is already open, so such a write is sent before the import of the new Run is recorded. A Run that a client started on a native route of the Gateway writes under the open turn. There is no single-use ticket per write.
 
 ## Ownership and recovery
 

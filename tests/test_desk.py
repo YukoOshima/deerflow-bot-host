@@ -603,7 +603,9 @@ def test_the_number_of_status_queries_does_not_depend_on_the_number_of_bots(tmp_
     counts = {}
     for size in (1, 120):
         with fleet(tmp_path / str(size), monkeypatch, [account], size) as service:
-            service.store.db.execute("INSERT INTO intents SELECT bot,'write',1,'tracker/' || bot,'text','unknown',NULL FROM bots")
+            service.store.db.execute(
+                "INSERT INTO intents(bot,intent,seq,resource,content,state,detail) SELECT bot,'write',1,'tracker/' || bot,'text','unknown',NULL FROM bots"
+            )
             desk_rows, desk_queries = traced(service, lambda service=service: service.as_desk(account, ['status']))
             rows, queries = traced(service, lambda service=service: service.execute('status'))
             assert len(desk_rows) == len(rows) == size
