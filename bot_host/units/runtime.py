@@ -7,6 +7,7 @@ import re
 import secrets
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -77,6 +78,7 @@ def free_port():
 
 
 class ProcessRuntime:
+    runtime_kind = 'python'
     host_address = '127.0.0.1'
     sentinel = None  # set by the host: the broker for external writes
     memory_proxy = None  # set by the host: the broker for OpenViking long-term memory
@@ -158,12 +160,45 @@ class ProcessRuntime:
         if not self._booted_before():
             (self.root / 'db').mkdir(parents=True, exist_ok=True)
 
+    def _read_unit_runtime(self):
+        marker = self.root / '.unit-runtime'
+        try:
+            fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise RuntimeError(f'{marker} is not a regular file')
+            return os.read(fd, 64).decode('ascii').strip() or None
+        finally:
+            os.close(fd)
+
+    def _infer_unit_runtime(self):
+        if (self.root / 'db/pi_durable.db').exists():
+            return 'pi_durable'
+        if ((self.root / 'db/deerflow.db').exists()
+                or (self.root / 'db/checkpoints.db').exists()
+                or (self.root / 'home').exists()):
+            return 'python'
+        return None
+
+    def _check_runtime(self, write=False):
+        existing = self._read_unit_runtime() or self._infer_unit_runtime()
+        if existing is not None and existing != self.runtime_kind:
+            raise RuntimeError(
+                f'unit {self.root.name} belongs to {existing} runtime; '
+                f'refusing to start with {self.runtime_kind}'
+            )
+        if write and self._read_unit_runtime() is None:
+            place(self.root / '.unit-runtime', self.runtime_kind)
+
     def attach_volume(self):
         self._hold()
         try:
             with exclusive(self.root / '.writer'):
                 pass
-        except OSError:
+            self._check_runtime(write=False)
+        except Exception:
             self.lease.close()
             self.lease = None
             raise
@@ -210,6 +245,7 @@ class ProcessRuntime:
     def resume(self):
         if self.child or not self.lease:
             raise RuntimeError('resume requires an attached stopped unit')
+        self._check_runtime(write=True)
         self.sqlite = self.ended = None  # what an earlier boot reported says nothing about this one
         port = free_port()
         env = {'PATH': os.environ['PATH'], 'BOOT_PERMIT': secrets.token_hex(), 'BOT_SESSION': secrets.token_hex(),
@@ -718,13 +754,38 @@ class VeFaaSCellRuntime(ProcessRuntime):
 
 class PiDurableRuntime(ProcessRuntime):
     """A single-PID Node/TypeScript pi-durable Bot Unit sidecar speaking the exact Bot Unit wire contract."""
+    runtime_kind = 'pi_durable'
     needs_drain = True
 
+    def _check_policy(self):
+        model = self.policy['model'] if self.policy is not None else 'default'
+        if model.startswith('deerflow:'):
+            raise RuntimeError('pi_durable runtime does not support deerflow: model policies')
+        if self.policy is not None and self.policy.get('mcp'):
+            raise RuntimeError('pi_durable runtime does not support MCP tool policies')
+
     def _brokered(self, env):
+        self._check_policy()
         super()._brokered(env)
+        if 'MODEL_URL' not in env:
+            if os.environ.get('BOT_PI_ALLOW_OFFLINE_FIXTURE') != '1':
+                raise RuntimeError(
+                    'pi_durable runtime requires a configured host model proxy '
+                    '(set BOT_PI_ALLOW_OFFLINE_FIXTURE=1 for tests)'
+                )
+            env['BOT_PI_ALLOW_OFFLINE_FIXTURE'] = '1'
         return ()
 
+    def resume(self):
+        self._check_policy()
+        super().resume()
+
     def _launch(self, env, port, log):
+        if not (PI_SIDECAR / 'node_modules').is_dir():
+            raise RuntimeError(
+                'pi_sidecar/node_modules is missing; reinstall with deploy/release.py install --pi-durable '
+                'or run npm --prefix pi_sidecar ci --ignore-scripts'
+            )
         if node := os.environ.get('BOT_NODE_EXECUTABLE'):
             env['BOT_NODE_EXECUTABLE'] = node
         return subprocess.Popen([sys.executable, PI_SIDECAR / 'launch.py', '127.0.0.1', str(port)],

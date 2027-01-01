@@ -43,7 +43,7 @@ jobs:
       - name: Install
         run: |
           sh setup.sh docker
-          npm --prefix pi_sidecar ci
+          npm --prefix pi_sidecar ci --ignore-scripts
           uv pip install --python .venv/bin/python -r requirements-test.txt
           .venv/bin/python -c 'import boto3, kubernetes, moto'  # a missing one would only skip tests
       - run: .venv/bin/ruff check --isolated .

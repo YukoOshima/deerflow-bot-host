@@ -13,14 +13,18 @@
 
 import { randomBytes, randomUUID } from "node:crypto";
 import {
-	appendFileSync,
+	closeSync,
+	constants,
 	existsSync,
+	fstatSync,
+	ftruncateSync,
 	lstatSync,
 	mkdirSync,
+	openSync,
 	readFileSync,
-	writeFileSync,
+	writeSync,
 } from "node:fs";
-import { dirname, join, posix, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -221,16 +225,23 @@ export function openUnitDurableSession(bundle: UnitSqliteBundle): Session {
 // ── Safe Unit Thread Directory & Virtual Path Resolution ──
 
 function assertRealDirectoryNoSymlink(dirPath: string): void {
-	if (existsSync(dirPath)) {
-		const st = lstatSync(dirPath);
+	let st: ReturnType<typeof lstatSync> | null = null;
+	try {
+		st = lstatSync(dirPath);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+			throw err;
+		}
+	}
+	if (st !== null) {
 		if (st.isSymbolicLink() || !st.isDirectory()) {
 			throw new Error(`Refusing symlink or non-directory in unit tree: ${dirPath}`);
 		}
 		return;
 	}
 	mkdirSync(dirPath, { mode: 0o700 });
-	const st = lstatSync(dirPath);
-	if (st.isSymbolicLink() || !st.isDirectory()) {
+	const createdStat = lstatSync(dirPath);
+	if (createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
 		throw new Error(`Refusing symlink or non-directory in unit tree: ${dirPath}`);
 	}
 }
@@ -306,13 +317,24 @@ export function resolveThreadWorkspaceFile(
 			throw new Error("Permission denied: invalid segment");
 		}
 		cursor = join(cursor, seg);
-		if (existsSync(cursor)) {
-			const st = lstatSync(cursor);
+		let st: ReturnType<typeof lstatSync> | null = null;
+		try {
+			st = lstatSync(cursor);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+				throw err;
+			}
+		}
+		if (st !== null) {
 			if (st.isSymbolicLink() || !st.isDirectory()) {
 				throw new Error(`Permission denied: symlink or non-directory at ${requestedPath}`);
 			}
 		} else if (options.createParents) {
 			mkdirSync(cursor, { mode: 0o700 });
+			const createdStat = lstatSync(cursor);
+			if (createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
+				throw new Error(`Permission denied: symlink or non-directory at ${requestedPath}`);
+			}
 		} else {
 			const notFound = new Error(`File not found: ${requestedPath}`) as NodeJS.ErrnoException;
 			notFound.code = "ENOENT";
@@ -325,12 +347,19 @@ export function resolveThreadWorkspaceFile(
 	if (!target.startsWith(join(userDataRoot, topFolder) + "/")) {
 		throw new Error(`Permission denied: path escapes user-data: ${requestedPath}`);
 	}
-	if (existsSync(target)) {
-		const st = lstatSync(target);
-		if (st.isSymbolicLink()) {
+	let targetStat: ReturnType<typeof lstatSync> | null = null;
+	try {
+		targetStat = lstatSync(target);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+			throw err;
+		}
+	}
+	if (targetStat !== null) {
+		if (targetStat.isSymbolicLink()) {
 			throw new Error(`Permission denied: refusing symlink target ${requestedPath}`);
 		}
-		if (st.isDirectory()) {
+		if (targetStat.isDirectory()) {
 			throw new Error(`Path is a directory, not a file: ${requestedPath}`);
 		}
 	}
@@ -511,11 +540,35 @@ export function createOwnerTools(toolCtx: ToolRuntimeContext) {
 				const realPath = resolveThreadWorkspaceFile(toolCtx.unitRoot, threadId, rawArgs.path, {
 					createParents: true,
 				});
-				mkdirSync(dirname(realPath), { recursive: true, mode: 0o700 });
-				if (rawArgs.append) {
-					appendFileSync(realPath, String(rawArgs.content), { encoding: "utf8", mode: 0o600 });
-				} else {
-					writeFileSync(realPath, String(rawArgs.content), { encoding: "utf8", mode: 0o600 });
+				const noFollow = constants.O_NOFOLLOW ?? 0;
+				const nonBlock = constants.O_NONBLOCK ?? 0;
+				const flags = rawArgs.append
+					? constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | noFollow | nonBlock
+					: constants.O_WRONLY | constants.O_CREAT | noFollow | nonBlock;
+				let fd: number;
+				try {
+					fd = openSync(realPath, flags, 0o600);
+				} catch (openErr) {
+					if ((openErr as NodeJS.ErrnoException)?.code === "ELOOP") {
+						throw new Error(`Permission denied: refusing symlink target ${rawArgs.path}`);
+					}
+					throw openErr;
+				}
+				try {
+					const st = fstatSync(fd);
+					if (!st.isFile()) {
+						throw new Error(`Permission denied: refusing non-regular target ${rawArgs.path}`);
+					}
+					if (!rawArgs.append) {
+						ftruncateSync(fd, 0);
+					}
+					const buf = Buffer.from(String(rawArgs.content), "utf8");
+					let offset = 0;
+					while (offset < buf.length) {
+						offset += writeSync(fd, buf, offset, buf.length - offset);
+					}
+				} finally {
+					closeSync(fd);
 				}
 				await api.commit(async (tx) => {
 					const meta = await tx.doc(ThreadWorkspaceMetaDoc, threadId, {
@@ -558,13 +611,34 @@ export function createOwnerTools(toolCtx: ToolRuntimeContext) {
 				const realPath = resolveThreadWorkspaceFile(toolCtx.unitRoot, threadId, rawArgs.path, {
 					createParents: false,
 				});
-				if (!existsSync(realPath)) {
-					return {
-						output: [{ type: "text", text: `Error: File not found: ${rawArgs.path}` }],
-						isError: true,
-					};
+				const noFollow = constants.O_NOFOLLOW ?? 0;
+				const nonBlock = constants.O_NONBLOCK ?? 0;
+				let fd: number;
+				try {
+					fd = openSync(realPath, constants.O_RDONLY | noFollow | nonBlock);
+				} catch (openErr) {
+					const code = (openErr as NodeJS.ErrnoException)?.code;
+					if (code === "ELOOP") {
+						throw new Error(`Permission denied: refusing symlink target ${rawArgs.path}`);
+					}
+					if (code === "ENOENT") {
+						return {
+							output: [{ type: "text", text: `Error: File not found: ${rawArgs.path}` }],
+							isError: true,
+						};
+					}
+					throw openErr;
 				}
-				let text = readFileSync(realPath, "utf8");
+				let text: string;
+				try {
+					const st = fstatSync(fd);
+					if (!st.isFile()) {
+						throw new Error(`Permission denied: refusing non-regular target ${rawArgs.path}`);
+					}
+					text = readFileSync(fd, "utf8");
+				} finally {
+					closeSync(fd);
+				}
 				if (rawArgs.start_line !== undefined || rawArgs.end_line !== undefined) {
 					const lines = text.split("\n");
 					const start = Math.max(1, Math.floor(rawArgs.start_line ?? 1));
@@ -1209,6 +1283,11 @@ export interface PiBotUnitHarnessOptions {
 	 * Defaults to `false`.
 	 */
 	readonly abortOrphansOnStartup?: boolean;
+	/**
+	 * Explicitly opt into the deterministic offline fixture model when no Host model proxy is configured.
+	 * Defaults to `false` (fail closed outside tests).
+	 */
+	readonly allowOfflineFixture?: boolean;
 	readonly onToolHook?: (toolName: string, args: Record<string, unknown>) => Promise<void> | void;
 	readonly log?: (line: string) => void;
 }
@@ -1308,6 +1387,12 @@ export class PiBotUnitHarness {
 		const externalPersona = buildExternalPersona(options.persona.displayName);
 
 		const policy = options.persona.policy;
+		if (policy?.model?.startsWith("deerflow:")) {
+			throw new Error("pi_durable runtime does not support deerflow: model policies");
+		}
+		if (policy?.mcp && policy.mcp.length > 0) {
+			throw new Error("pi_durable runtime does not support MCP tool policies");
+		}
 		const allowedNames: ReadonlySet<string> | null =
 			policy !== null ? new Set([...(policy.tools ?? []), ...(policy.mcp ?? [])]) : null;
 
@@ -1378,7 +1463,7 @@ export class PiBotUnitHarness {
 			});
 			models.setProvider(proxyProv.provider);
 			modelRef = proxyProv.modelRef;
-		} else {
+		} else if (options.allowOfflineFixture) {
 			const offlineProv = createOfflinePiProvider({
 				unitRoot: options.unitRoot,
 				personaConfig: options.persona,
@@ -1388,6 +1473,10 @@ export class PiBotUnitHarness {
 			});
 			models.setProvider(offlineProv.provider);
 			modelRef = offlineProv.modelRef;
+		} else {
+			throw new Error(
+				"pi_durable runtime requires a configured host model proxy (set BOT_PI_ALLOW_OFFLINE_FIXTURE=1 for tests)",
+			);
 		}
 
 		const harness = await Harness.open(

@@ -300,6 +300,12 @@ def test_install_upgrade_and_rollback(repository, upstream, tmp_path):
     with pytest.raises(release.ReleaseError, match='--cloud'):
         release.install(Path(first['archive']), prefix, str(upstream), cloud=True)
 
+    assert json.loads((installed / 'INSTALLED.json').read_text()) == {
+        'release': first['release'], 'cloud': False, 'pi_durable': False,
+    }
+    with pytest.raises(release.ReleaseError, match='--pi-durable'):
+        release.install(Path(first['archive']), prefix, str(upstream), pi_durable=True)
+
     (repository / 'bot_host/desk/desk.html').write_text('next')
     commit(repository)
     second = release.build(repository, tmp_path / 'out')
@@ -314,6 +320,34 @@ def test_install_upgrade_and_rollback(repository, upstream, tmp_path):
     for name in ('..', '../releases', second['release'] + '/..'):
         with pytest.raises(release.ReleaseError, match='not completely installed'):
             release.activate(prefix, name)
+
+
+def test_install_pi_durable_runs_npm_ci_ignore_scripts(repository, upstream, tmp_path, monkeypatch):
+    npm_log = tmp_path / 'npm.log'
+    tools = tmp_path / 'npm-tools'
+    tools.mkdir()
+    (tools / 'npm').write_text('#!/bin/sh\necho "$@" >> "$NPM_LOG"\n')
+    (tools / 'npm').chmod(0o755)
+    monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
+    monkeypatch.setenv('NPM_LOG', str(npm_log))
+
+    prefix = tmp_path / 'prefix'
+    built = release.build(repository, tmp_path / 'out')
+    installed = Path(release.install(Path(built['archive']), prefix, str(upstream), pi_durable=True)['path'])
+    assert json.loads((installed / 'INSTALLED.json').read_text()) == {
+        'release': built['release'], 'cloud': False, 'pi_durable': True,
+    }
+    assert npm_log.read_text().strip() == f'--prefix {installed / "pi_sidecar"} ci --ignore-scripts'
+    with pytest.raises(release.ReleaseError, match='--pi-durable'):
+        release.install(Path(built['archive']), prefix, str(upstream), pi_durable=False)
+
+    # Legacy INSTALLED.json without `pi_durable` behaves as `pi_durable=False`.
+    legacy = json.loads((installed / 'INSTALLED.json').read_text())
+    legacy.pop('pi_durable')
+    (installed / 'INSTALLED.json').write_text(json.dumps(legacy) + '\n')
+    assert release.install(Path(built['archive']), prefix, str(upstream), pi_durable=False)['installed'] == 'earlier'
+    with pytest.raises(release.ReleaseError, match='--pi-durable'):
+        release.install(Path(built['archive']), prefix, str(upstream), pi_durable=True)
 
 
 def test_install_needs_the_sdk_version_of_the_frozen_runtime(repository, upstream, tmp_path):

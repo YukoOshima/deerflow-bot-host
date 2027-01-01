@@ -393,6 +393,7 @@ export interface StartSidecarOptions {
 	readonly persona: BotPersonaConfig;
 	readonly brokers: BrokeredEndpoints;
 	readonly sqliteSynchronous?: SynchronousMode;
+	readonly allowOfflineFixture?: boolean;
 	readonly writerLock?: WriterLockHandle | null;
 }
 
@@ -422,6 +423,7 @@ export async function startSidecarServer(options: StartSidecarOptions): Promise<
 			bundle,
 			persona: options.persona,
 			brokers: options.brokers,
+			allowOfflineFixture: options.allowOfflineFixture,
 		});
 	} catch (err) {
 		await bundle.close().catch(() => {});
@@ -990,6 +992,8 @@ async function main(): Promise<void> {
 			ovTenantId: popEnv("BOT_OV_TENANT_ID")?.trim() || null,
 		};
 
+		const allowOfflineFixture = popEnv("BOT_PI_ALLOW_OFFLINE_FIXTURE") === "1";
+
 		const rawSyncOverride = popEnv("BOT_PI_SQLITE_SYNCHRONOUS")?.trim().toUpperCase();
 		const sqliteSynchronous: SynchronousMode =
 			rawSyncOverride === "NORMAL" || rawSyncOverride === "OFF" || rawSyncOverride === "EXTRA"
@@ -1020,6 +1024,7 @@ async function main(): Promise<void> {
 			},
 			brokers,
 			sqliteSynchronous,
+			allowOfflineFixture,
 			writerLock,
 		});
 

@@ -234,7 +234,7 @@ def check_pins(release):
             raise ReleaseError(f'requirements-im.txt pins {name} {version}, but the DeerFlow uv.lock has {found}')
 
 
-def environment(release, python, cloud):
+def environment(release, python, cloud, pi_durable=False):
     venv = release / '.venv'
     inherited = {name: value for name, value in os.environ.items() if name not in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV')}
     run('uv', 'sync', '--project', release / '.runtime/backend', '--python', python, '--frozen', '--no-dev',
@@ -242,6 +242,8 @@ def environment(release, python, cloud):
     if cloud:
         run('uv', 'pip', 'install', '--python', venv / 'bin/python', '--no-deps', '--require-hashes',
             '-r', release / 'deploy/requirements-cloud.lock', env=inherited)
+    if pi_durable:
+        run('npm', '--prefix', release / 'pi_sidecar', 'ci', '--ignore-scripts', env=inherited)
 
 
 @contextlib.contextmanager
@@ -255,7 +257,7 @@ def installing(prefix):
         yield
 
 
-def install(archive, prefix, source=None, expected=None, cloud=False):
+def install(archive, prefix, source=None, expected=None, cloud=False, pi_durable=False):
     manifest, contents = unpack(archive, expected)
     release_id, prefix = identity(manifest), prefix.resolve()
     release = prefix / 'releases' / release_id
@@ -263,8 +265,11 @@ def install(archive, prefix, source=None, expected=None, cloud=False):
     with installing(prefix):
         if (release / INSTALLED).is_file():
             verify(release)
-            if json.loads((release / INSTALLED).read_text())['cloud'] != cloud:
+            installed = json.loads((release / INSTALLED).read_text())
+            if installed['cloud'] != cloud:
                 raise ReleaseError(f'{release_id} is installed with another --cloud choice; remove {release} first')
+            if installed.get('pi_durable', False) != pi_durable:
+                raise ReleaseError(f'{release_id} is installed with another --pi-durable choice; remove {release} first')
             return {'release': release_id, 'path': str(release), 'installed': 'earlier'}
         if release.exists():
             shutil.rmtree(release)
@@ -275,8 +280,10 @@ def install(archive, prefix, source=None, expected=None, cloud=False):
             raise ReleaseError('the manifest and release.toml name different DeerFlow commits')
         snapshot(release, source or configured['deerflow']['source'], manifest['deerflow'])
         check_pins(release)
-        environment(release, configured['python'], cloud)
-        (release / INSTALLED).write_text(json.dumps({'release': release_id, 'cloud': cloud}) + '\n')
+        environment(release, configured['python'], cloud, pi_durable)
+        (release / INSTALLED).write_text(
+            json.dumps({'release': release_id, 'cloud': cloud, 'pi_durable': pi_durable}) + '\n'
+        )
     return {'release': release_id, 'path': str(release), 'installed': 'now'}
 
 
@@ -319,6 +326,7 @@ def command_line():
     placing.add_argument('--sha256')
     placing.add_argument('--deerflow-source', help='a Git URL or a local checkout that has the pinned commit')
     placing.add_argument('--cloud', action='store_true', help='add the Kubernetes and S3 clients')
+    placing.add_argument('--pi-durable', action='store_true', help='install npm packages for the pi_durable sidecar')
     switching = commands.add_parser('activate', help='point <prefix>/current at an installed release')
     switching.add_argument('release')
     switching.add_argument('--prefix', type=Path, required=True)
@@ -334,7 +342,8 @@ def main():
             case 'build':
                 result = build(HERE, arguments.output, arguments.allow_dirty)
             case 'install':
-                result = install(arguments.archive, arguments.prefix, arguments.deerflow_source, arguments.sha256, arguments.cloud)
+                result = install(arguments.archive, arguments.prefix, arguments.deerflow_source, arguments.sha256,
+                                 arguments.cloud, arguments.pi_durable)
             case 'activate':
                 result = activate(arguments.prefix, arguments.release)
             case 'image':

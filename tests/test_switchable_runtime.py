@@ -53,7 +53,7 @@ RUNS_PATH = '/api/threads/bot-heron/runs'
 @pytest.fixture(autouse=True)
 def clean_brokers(monkeypatch):
     for name in ('BOT_UNIT_RUNTIME', 'BOT_MODEL_API_KEY', 'BOT_MODEL_BASE_URL', 'BOT_MODEL',
-                 'BOT_DEERFLOW_ROOT', 'BOT_SNAPSHOT_ON_IDLE'):
+                 'BOT_DEERFLOW_ROOT', 'BOT_SNAPSHOT_ON_IDLE', 'BOT_PI_ALLOW_OFFLINE_FIXTURE'):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(model_proxy, '_shared', None)
     old_cells = cells._shared
@@ -585,7 +585,9 @@ def test_host_config_switch_and_env_override(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('unit_runtime', RUNTIMES)
-def test_single_pid_writer_lock_and_wal_full_durability(tmp_path, unit_runtime):
+def test_single_pid_writer_lock_and_wal_full_durability(tmp_path, monkeypatch, unit_runtime):
+    if unit_runtime == 'pi_durable':
+        monkeypatch.setenv('BOT_PI_ALLOW_OFFLINE_FIXTURE', '1')
     service = Host(tmp_path / unit_runtime, idle=60, unit_runtime=unit_runtime)
     try:
         service.execute('register', 'heron', 'chat')
@@ -618,7 +620,9 @@ def test_single_pid_writer_lock_and_wal_full_durability(tmp_path, unit_runtime):
 
 
 @pytest.mark.parametrize('unit_runtime', RUNTIMES)
-def test_stop_wake_lifecycle_preserves_memory_files_and_items(tmp_path, unit_runtime):
+def test_stop_wake_lifecycle_preserves_memory_files_and_items(tmp_path, monkeypatch, unit_runtime):
+    if unit_runtime == 'pi_durable':
+        monkeypatch.setenv('BOT_PI_ALLOW_OFFLINE_FIXTURE', '1')
     service = Host(tmp_path / unit_runtime, idle=0.2, unit_runtime=unit_runtime)
     try:
         service.execute('register', 'heron', 'chat')
@@ -658,7 +662,9 @@ def test_stop_wake_lifecycle_preserves_memory_files_and_items(tmp_path, unit_run
 
 
 @pytest.mark.parametrize('unit_runtime', RUNTIMES)
-def test_message_delivered_while_draining_queues_and_runs_once_after_wake(tmp_path, unit_runtime):
+def test_message_delivered_while_draining_queues_and_runs_once_after_wake(tmp_path, monkeypatch, unit_runtime):
+    if unit_runtime == 'pi_durable':
+        monkeypatch.setenv('BOT_PI_ALLOW_OFFLINE_FIXTURE', '1')
     service = Host(tmp_path / unit_runtime, idle=0.15, pump=DrillPump, unit_runtime=unit_runtime)
     worker = None
     try:
@@ -707,7 +713,9 @@ def test_message_delivered_while_draining_queues_and_runs_once_after_wake(tmp_pa
 
 @pytest.mark.parametrize('unit_runtime', RUNTIMES)
 @pytest.mark.parametrize('boundary', ('K0', 'K1', 'K2', 'K3'))
-def test_sigkill_k0_to_k3_recovery_ordering_and_sentinel_dedup(tmp_path, unit_runtime, boundary):
+def test_sigkill_k0_to_k3_recovery_ordering_and_sentinel_dedup(tmp_path, monkeypatch, unit_runtime, boundary):
+    if unit_runtime == 'pi_durable':
+        monkeypatch.setenv('BOT_PI_ALLOW_OFFLINE_FIXTURE', '1')
     sink = ExternalWriteSink()
     root = tmp_path / f'{unit_runtime}-{boundary}'
     completed = boundary == 'K3'
@@ -1032,7 +1040,9 @@ def test_pi_durable_k2_mid_unsafe_tool_never_double_executes_bash_or_external_wr
 
 
 @pytest.mark.parametrize('unit_runtime', RUNTIMES)
-def test_writer_split_brain_refusal_ext_isolation_and_clean_delete(tmp_path, unit_runtime):
+def test_writer_split_brain_refusal_ext_isolation_and_clean_delete(tmp_path, monkeypatch, unit_runtime):
+    if unit_runtime == 'pi_durable':
+        monkeypatch.setenv('BOT_PI_ALLOW_OFFLINE_FIXTURE', '1')
     # (a) Split-brain `.writer` flock refusal before boot.
     runtime_cls = UNIT_RUNTIMES[unit_runtime]['process']
     direct_unit = runtime_cls(tmp_path / f'split-{unit_runtime}' / 'heron')
@@ -1193,7 +1203,8 @@ def test_owner_revoke_cuts_write_key_and_cell_key_mid_turn_and_recovers_on_reena
 # --- 7. Python `AgentMiddleware` Plugin Boundary vs TypeScript Extension ------
 
 
-def test_python_agent_middleware_boundary_and_contract_parity(tmp_path):
+def test_python_agent_middleware_boundary_and_contract_parity(tmp_path, monkeypatch):
+    monkeypatch.setenv('BOT_PI_ALLOW_OFFLINE_FIXTURE', '1')
     from langchain.agents.middleware import AgentMiddleware
 
     # `unit/bot.py` uses Python-specific LangChain `AgentMiddleware` hooks (`AudienceGuard`, `Persona`),
@@ -1222,3 +1233,110 @@ def test_python_agent_middleware_boundary_and_contract_parity(tmp_path):
     # Both enforce the exact same policy filter (`memory_add` disabled, `write_file` allowed) and display name!
     assert replies['python'] == 'PlannerBot: write_file: OK | Tool disabled: memory_add'
     assert replies['pi_durable'] == replies['python']
+
+
+# --- 8. Review Blocker Regressions (Symlink, Policy, Cross-Runtime, Sidecar Deps)
+
+
+def test_pi_durable_refuses_dangling_symlink_write_end_to_end(tmp_path, monkeypatch):
+    monkeypatch.setenv('BOT_PI_ALLOW_OFFLINE_FIXTURE', '1')
+    outside = tmp_path / 'escaped-note.txt'
+    service = Host(tmp_path / 'sym-e2e', idle=60, unit_runtime='pi_durable')
+    try:
+        service.execute('register', 'heron', 'chat')
+        service.execute('send', 'chat', '1', 'remember one')
+        assert 'write_file: OK' in wait_receipt(service, 1)['reply']
+
+        unit = service.pumps['heron'].runtime
+        note = unit.root / 'home/users/owner/threads/bot-heron/user-data/workspace/note.txt'
+        assert note.is_file()
+        note.unlink()
+        note.symlink_to(outside)
+
+        service.execute('send', 'chat', '2', 'remember two')
+        r2 = wait_receipt(service, 2)
+        assert 'Permission denied' in r2['reply']
+        assert not outside.exists()
+    finally:
+        service.close()
+
+
+def test_pi_durable_refuses_unsupported_policies_and_unopted_fixture(tmp_path, monkeypatch):
+    for cls in (PiDurableRuntime, PiDurableCellRuntime):
+        unit = cls(tmp_path / cls.__name__ / 'heron')
+        unit.policy = {'model': 'deerflow:gpt-4', 'tools': [], 'skills': []}
+        with pytest.raises(RuntimeError, match='deerflow:'):
+            unit._brokered({})
+
+        unit.policy = {'model': 'fixture', 'tools': [], 'skills': [], 'mcp': ['docs']}
+        with pytest.raises(RuntimeError, match='MCP'):
+            unit._brokered({})
+
+        unit.policy = {'model': 'default', 'tools': [], 'skills': []}
+        monkeypatch.delenv('BOT_PI_ALLOW_OFFLINE_FIXTURE', raising=False)
+        with pytest.raises(RuntimeError, match='BOT_PI_ALLOW_OFFLINE_FIXTURE=1'):
+            unit._brokered({})
+
+        monkeypatch.setenv('BOT_PI_ALLOW_OFFLINE_FIXTURE', '1')
+        env = {}
+        if cls is PiDurableRuntime:
+            unit._brokered(env)
+            assert env['BOT_PI_ALLOW_OFFLINE_FIXTURE'] == '1'
+
+    missing_sidecar = tmp_path / 'no-sidecar'
+    missing_sidecar.mkdir()
+    monkeypatch.setattr(runtime, 'PI_SIDECAR', missing_sidecar)
+    unit = PiDurableRuntime(tmp_path / 'missing-deps' / 'heron')
+    unit.provision()
+    with pytest.raises(RuntimeError, match='node_modules is missing'):
+        unit._launch({}, 20001, (tmp_path / 'launch.log').open('w'))
+
+
+def test_cross_runtime_switching_refused_in_both_directions(tmp_path, monkeypatch):
+    # 1. Recorded `.unit-runtime`: python -> pi_durable refused.
+    py_root = tmp_path / 'py-to-pi'
+    py_host = Host(py_root, idle=60, unit_runtime='python')
+    try:
+        py_host.execute('register', 'heron', 'chat')
+        py_host.execute('send', 'chat', '1', 'remember blue')
+        assert 'write_file: OK' in wait_receipt(py_host, 1)['reply']
+        unit_dir = py_host.pumps['heron'].runtime.root
+        assert (unit_dir / '.unit-runtime').read_text() == 'python'
+    finally:
+        py_host.close()
+
+    wrong_pi = PiDurableRuntime(unit_dir)
+    with pytest.raises(RuntimeError, match='belongs to python runtime'):
+        wrong_pi.attach_volume()
+    assert wrong_pi.lease is None
+
+    # 2. Recorded `.unit-runtime`: pi_durable -> python refused.
+    monkeypatch.setenv('BOT_PI_ALLOW_OFFLINE_FIXTURE', '1')
+    pi_root = tmp_path / 'pi-to-py'
+    pi_host = Host(pi_root, idle=60, unit_runtime='pi_durable')
+    try:
+        pi_host.execute('register', 'heron', 'chat')
+        pi_host.execute('send', 'chat', '1', 'remember green')
+        assert 'write_file: OK' in wait_receipt(pi_host, 1)['reply']
+        pi_unit_dir = pi_host.pumps['heron'].runtime.root
+        assert (pi_unit_dir / '.unit-runtime').read_text() == 'pi_durable'
+    finally:
+        pi_host.close()
+
+    wrong_py = ProcessRuntime(pi_unit_dir)
+    with pytest.raises(RuntimeError, match='belongs to pi_durable runtime'):
+        wrong_py.attach_volume()
+    assert wrong_py.lease is None
+
+    # 3. Inference when `.unit-runtime` is absent.
+    legacy_pi = tmp_path / 'legacy-pi'
+    (legacy_pi / 'db').mkdir(parents=True)
+    (legacy_pi / 'db/pi_durable.db').write_bytes(b'x')
+    with pytest.raises(RuntimeError, match='belongs to pi_durable runtime'):
+        ProcessRuntime(legacy_pi).attach_volume()
+
+    legacy_py = tmp_path / 'legacy-py'
+    (legacy_py / 'db').mkdir(parents=True)
+    (legacy_py / 'db/deerflow.db').write_bytes(b'x')
+    with pytest.raises(RuntimeError, match='belongs to python runtime'):
+        PiDurableRuntime(legacy_py).attach_volume()

@@ -92,6 +92,7 @@ describe("PiBotUnitHarness durable documents, tools, isolation, recovery, and la
 					ovOwnerId: "alice",
 					ovTenantId: "acme",
 				},
+				allowOfflineFixture: true,
 				log: () => {},
 			});
 
@@ -181,6 +182,7 @@ describe("PiBotUnitHarness durable documents, tools, isolation, recovery, and la
 					ovOwnerId: "alice",
 					ovTenantId: "acme",
 				},
+				allowOfflineFixture: true,
 				log: () => {},
 			});
 
@@ -232,6 +234,7 @@ describe("PiBotUnitHarness durable documents, tools, isolation, recovery, and la
 					onToolHook: (toolName) => {
 						toolExecCounts[toolName] = (toolExecCounts[toolName] ?? 0) + 1;
 					},
+					allowOfflineFixture: true,
 					log: () => {},
 				});
 
@@ -278,6 +281,7 @@ describe("PiBotUnitHarness durable documents, tools, isolation, recovery, and la
 					onToolHook: (toolName) => {
 						toolExecCounts[toolName] = (toolExecCounts[toolName] ?? 0) + 1;
 					},
+					allowOfflineFixture: true,
 					log: () => {},
 				});
 
@@ -326,6 +330,7 @@ describe("PiBotUnitHarness durable documents, tools, isolation, recovery, and la
 				BOT_SESSION: "boot-single-pid",
 				DEER_FLOW_INTERNAL_AUTH_TOKEN: "internal-tok-single-pid",
 				BOT_NODE_EXECUTABLE: process.execPath,
+				BOT_PI_ALLOW_OFFLINE_FIXTURE: "1",
 			},
 			stdio: ["ignore", "pipe", "pipe"],
 		});
@@ -463,6 +468,42 @@ print("ACQUIRED")`,
 				/Permission denied/,
 			);
 
+			// Dangling leaf symlink pointing to a nonexistent external file MUST be refused.
+			const outsideNonexistent = join(dir, "should-never-exist.txt");
+			const noteLink = join(
+				dir,
+				"home/users/owner/threads/bot-heron/user-data/workspace/note.txt",
+			);
+			symlinkSync(outsideNonexistent, noteLink);
+			assert.throws(
+				() =>
+					resolveThreadWorkspaceFile(
+						dir,
+						"bot-heron",
+						"/mnt/user-data/workspace/note.txt",
+						{ createParents: true },
+					),
+				/Permission denied/,
+			);
+
+			// Dangling intermediate directory symlink MUST also be refused.
+			const outsideDir = join(dir, "missing-dir");
+			const subLink = join(
+				dir,
+				"home/users/owner/threads/bot-heron/user-data/workspace/sub-link",
+			);
+			symlinkSync(outsideDir, subLink);
+			assert.throws(
+				() =>
+					resolveThreadWorkspaceFile(
+						dir,
+						"bot-heron",
+						"/mnt/user-data/workspace/sub-link/child.txt",
+						{ createParents: true },
+					),
+				/Permission denied/,
+			);
+
 			const bundle = await openUnitSqliteBundle({
 				path: join(dir, "db", "deerflow.db"),
 				prefix: "pi_",
@@ -486,10 +527,22 @@ print("ACQUIRED")`,
 					ovOwnerId: "default",
 					ovTenantId: null,
 				},
+				allowOfflineFixture: true,
 				log: () => {},
 			});
+			// Writing through the real write_file tool refuses the dangling symlink and leaves outside untouched.
+			const danglingRun = await unit.admit(
+				{ bot: "heron", thread: "bot-heron", seq: 1, text: "remember two" },
+				"owner",
+			);
+			const danglingDone = await waitForRunDone(unit, "bot-heron", danglingRun.run_id);
+			assert.equal(danglingDone.status, "success");
+			assert.ok(danglingDone.reply_text?.includes("Permission denied"), danglingDone.reply_text ?? "");
+			assert.equal(existsSync(outsideNonexistent), false);
+
+			unlinkSync(noteLink);
 			const run = await unit.admit(
-				{ bot: "heron", thread: "bot-heron", seq: 1, text: "remember birch" },
+				{ bot: "heron", thread: "bot-heron", seq: 2, text: "remember birch" },
 				"owner",
 			);
 			const done = await waitForRunDone(unit, "bot-heron", run.run_id);
@@ -497,6 +550,73 @@ print("ACQUIRED")`,
 			assert.equal(done.reply_text, "Heron: write_file: OK | Tool disabled: memory_add");
 			assert.equal((await unit.listNotebookFacts()).length, 0);
 			await unit.close();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("refuses deerflow: model policies, MCP policies, and unopted offline fixture", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-harness-refuse-policy-"));
+		const dbPath = join(dir, "db", "deerflow.db");
+		try {
+			const bundle = await openUnitSqliteBundle({ path: dbPath, prefix: "pi_" });
+			await assert.rejects(
+				() =>
+					PiBotUnitHarness.open({
+						unitRoot: dir,
+						bootSession: "boot-deerflow",
+						bundle,
+						persona: {
+							displayName: "Heron",
+							instructions: "",
+							policy: { model: "deerflow:gpt-4", tools: [], skills: [] },
+							skillText: {},
+						},
+						brokers: { unitScope: "heron", ovOwnerId: "default", ovTenantId: null },
+						allowOfflineFixture: true,
+						log: () => {},
+					}),
+				/does not support deerflow: model policies/,
+			);
+
+			await assert.rejects(
+				() =>
+					PiBotUnitHarness.open({
+						unitRoot: dir,
+						bootSession: "boot-mcp",
+						bundle,
+						persona: {
+							displayName: "Heron",
+							instructions: "",
+							policy: { model: "fixture", tools: [], skills: [], mcp: ["docs"] },
+							skillText: {},
+						},
+						brokers: { unitScope: "heron", ovOwnerId: "default", ovTenantId: null },
+						allowOfflineFixture: true,
+						log: () => {},
+					}),
+				/does not support MCP tool policies/,
+			);
+
+			await assert.rejects(
+				() =>
+					PiBotUnitHarness.open({
+						unitRoot: dir,
+						bootSession: "boot-no-fixture",
+						bundle,
+						persona: {
+							displayName: "Heron",
+							instructions: "",
+							policy: { model: "default", tools: [], skills: [] },
+							skillText: {},
+						},
+						brokers: { unitScope: "heron", ovOwnerId: "default", ovTenantId: null },
+						log: () => {},
+					}),
+				/BOT_PI_ALLOW_OFFLINE_FIXTURE=1/,
+			);
+
+			await bundle.close();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
