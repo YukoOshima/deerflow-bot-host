@@ -2009,7 +2009,7 @@ def test_host_and_botctl_rescue_and_discard_sync_unblock_vefaas_bot(
             '/mnt/user-data/workspace/readme.md': b'lower',
         }
 
-        blocked_pump = pump_mod.Pump(host.store, 'heron', heron_unit, idle=10)
+        blocked_pump = host.worker('heron', heron_unit)
         host.pumps['heron'] = blocked_pump
         assert blocked_pump.stop_unit() is False
         assert blocked_pump.phase == 'blocked'
@@ -2017,16 +2017,17 @@ def test_host_and_botctl_rescue_and_discard_sync_unblock_vefaas_bot(
 
         # Operator invokes rescue-sync via Host (no broker port or admin key needed).
         rescue_receipt = host.execute('rescue-sync', 'heron')
-        assert rescue_receipt['rescued'] is True
-        assert rescue_receipt['rescued_files_location'] == 'archive_only'
-        assert rescue_receipt['killed_remote_ids'] == [sb1['container_id']]
-        assert sb1['container_id'] not in server.sandboxes
-        assert heron_unit.lease is None
+        assert rescue_receipt == {'rescuing_sync': 'heron', 'rescued_files_location': 'archive_only'}
+        deadline = time.monotonic() + 5.0
+        while host.pumps['heron'].phase != 'stopped' and time.monotonic() < deadline:
+            time.sleep(0.02)
         assert host.pumps['heron'].phase == 'stopped'
         assert host.pumps['heron'].error is None
-        archive_path = Path(rescue_receipt['archives'][0]['archive_path'])
-        assert archive_path.is_file()
-        assert archive_path.is_relative_to(user_data / 'sync-rescues')
+        assert sb1['container_id'] not in server.sandboxes
+        assert heron_unit.lease is None
+        archives = list((user_data / 'sync-rescues').glob('*.tar.gz'))
+        assert len(archives) == 1
+        assert archives[0].with_suffix('.tar.gz.sha256').is_file()
         assert not (user_data / 'workspace/README.md').exists()
         assert not (user_data / 'workspace/readme.md').exists()
 
@@ -2044,7 +2045,7 @@ def test_host_and_botctl_rescue_and_discard_sync_unblock_vefaas_bot(
         aio2 = created_aio[-1]
         aio2.listing_override = 'connection refused'
 
-        blocked_pump2 = pump_mod.Pump(host.store, 'heron', heron_unit, idle=10)
+        blocked_pump2 = host.worker('heron', heron_unit)
         host.pumps['heron'] = blocked_pump2
         assert blocked_pump2.stop_unit() is False
         assert blocked_pump2.phase == 'blocked'
@@ -2055,12 +2056,158 @@ def test_host_and_botctl_rescue_and_discard_sync_unblock_vefaas_bot(
         assert sb2['container_id'] in server.sandboxes
 
         discard_receipt = host.execute('discard-sync', 'heron', '--confirm')
-        assert discard_receipt['discarded_unsynced'] is True
-        assert discard_receipt['killed_remote_ids'] == [sb2['container_id']]
-        assert sb2['container_id'] not in server.sandboxes
-        assert heron_unit.lease is None
+        assert discard_receipt == {'discarding_sync': 'heron'}
+        deadline = time.monotonic() + 5.0
+        while host.pumps['heron'].phase != 'stopped' and time.monotonic() < deadline:
+            time.sleep(0.02)
         assert host.pumps['heron'].phase == 'stopped'
         assert host.pumps['heron'].error is None
+        assert sb2['container_id'] not in server.sandboxes
+        assert heron_unit.lease is None
     finally:
         host.close()
         vefaas_cells.reset_shared()
+
+
+def test_rescue_sync_does_not_block_host_command_lock(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import tempfile
+
+    from bot_host.edge.server import Handler, Server, request_host
+
+    server = FakeVeFaaSServer()
+    broker, _, created_aio = make_offline_broker(monkeypatch, tmp_path / 'broker-state', server=server)
+    vefaas_cells.use_shared(broker)
+    host = host_mod.Host(tmp_path / 'host-root', backend='vefaas_cells', idle=10)
+    with tempfile.TemporaryDirectory(prefix='bh-s5-') as sock_dir:
+        sock_path = str(Path(sock_dir) / 'control.sock')
+        ctl_server = Server(sock_path, Handler)
+        ctl_server.host = host
+        ctl_thread = threading.Thread(target=ctl_server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
+        ctl_thread.start()
+        try:
+            host.execute('register', 'heron', 'chat-1')
+            heron_worker = host.pumps['heron']
+            heron_worker.shutdown.set()
+            heron_worker.join(timeout=5)
+            heron_unit = heron_worker.runtime
+            user_data = prepare_unit_thread(heron_unit.root, 'owner', 'bot-heron')
+            heron_unit.attach_volume()
+            cell_key = broker.admit(heron_unit.root, owner_id='owner')
+            unit_api = httpx.Client(base_url=broker.url, headers={'X-API-Key': cell_key}, trust_env=False)
+            sb = unit_api.post(
+                '/api/sandboxes',
+                json={'sandbox_id': 'stuck-lock', 'user_id': 'owner', 'thread_id': 'bot-heron'},
+            ).json()
+            aio = created_aio[-1]
+            aio.remote_workspace = {
+                '/mnt/user-data/workspace/README.md': b'UPPER',
+                '/mnt/user-data/workspace/readme.md': b'lower',
+            }
+
+            blocked_pump = host.worker('heron', heron_unit)
+            host.pumps['heron'] = blocked_pump
+            assert blocked_pump.stop_unit() is False
+            assert blocked_pump.phase == 'blocked'
+
+            entered = threading.Event()
+            release = threading.Event()
+            orig_rescue = broker.rescue_unit_sandboxes
+
+            def held_rescue(unit_scope: str) -> dict[str, Any]:
+                entered.set()
+                assert release.wait(timeout=10)
+                return orig_rescue(unit_scope)
+
+            monkeypatch.setattr(broker, 'rescue_unit_sandboxes', held_rescue)
+            try:
+                start_rescue = time.monotonic()
+                resp = request_host(sock_path, ['rescue-sync', 'heron'])
+                assert resp == {'rescuing_sync': 'heron', 'rescued_files_location': 'archive_only'}
+                assert time.monotonic() - start_rescue < 1.0
+                assert entered.wait(timeout=5)
+
+                # While rescue is still blocked on the Event, status over the real socket answers immediately.
+                start_status = time.monotonic()
+                status_rows = request_host(sock_path, ['status'])
+                elapsed_status = time.monotonic() - start_status
+                assert elapsed_status < 1.0
+                assert isinstance(status_rows, list) and len(status_rows) == 1
+                assert status_rows[0]['bot'] == 'heron'
+                assert status_rows[0]['phase'] == 'draining'
+            finally:
+                release.set()
+
+            # Releasing the Event lets the worker finish archiving, stop cleanly, and clear the lease.
+            deadline = time.monotonic() + 5.0
+            while host.pumps['heron'].phase != 'stopped' and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert host.pumps['heron'].phase == 'stopped'
+            assert host.pumps['heron'].error is None
+            assert sb['container_id'] not in server.sandboxes
+            assert heron_unit.lease is None
+            archives = list((user_data / 'sync-rescues').glob('*.tar.gz'))
+            assert len(archives) == 1
+            assert archives[0].with_suffix('.tar.gz.sha256').is_file()
+        finally:
+            ctl_server.shutdown()
+            ctl_server.server_close()
+            ctl_thread.join(timeout=5)
+            host.close()
+            vefaas_cells.reset_shared()
+
+
+def test_rescue_sync_failure_preserves_sandbox_without_confirm_stop(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    server = FakeVeFaaSServer()
+    broker, _, _ = make_offline_broker(monkeypatch, tmp_path / 'broker-state', server=server)
+    vefaas_cells.use_shared(broker)
+    host = host_mod.Host(tmp_path / 'host-root', backend='vefaas_cells', idle=10)
+    try:
+        host.execute('register', 'heron', 'chat-1')
+        heron_worker = host.pumps['heron']
+        heron_worker.shutdown.set()
+        heron_worker.join(timeout=5)
+        heron_unit = heron_worker.runtime
+        pause_calls = 0
+
+        def fail_rescue() -> dict[str, Any]:
+            raise RuntimeError('transient archive error')
+
+        def count_pause() -> None:
+            nonlocal pause_calls
+            pause_calls += 1
+
+        monkeypatch.setattr(heron_unit, 'rescue_and_pause', fail_rescue)
+        monkeypatch.setattr(heron_unit, 'pause', count_pause)
+
+        blocked_pump = host.worker('heron', heron_unit)
+        blocked_pump.phase = 'blocked'
+        host.pumps['heron'] = blocked_pump
+
+        assert host.execute('rescue-sync', 'heron') == {'rescuing_sync': 'heron', 'rescued_files_location': 'archive_only'}
+        worker = host.pumps['heron']
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert worker.phase == 'blocked'
+        assert worker.error == 'rescue-sync failed: transient archive error'
+        assert pause_calls == 0
+    finally:
+        host.close()
+        vefaas_cells.reset_shared()
+
+
+def test_host_cli_parser_preserves_options_after_command_and_confirm_flag(tmp_path: Path) -> None:
+    serve_args = host_mod.parse_args(['serve', '--root', str(tmp_path), '--backend', 'docker'])
+    assert serve_args.command == ['serve']
+    assert serve_args.root == tmp_path
+    assert serve_args.backend == 'docker'
+    assert serve_args.confirm is False
+
+    discard_args = host_mod.parse_args(['discard-sync', 'heron', '--confirm'])
+    assert discard_args.command == ['discard-sync', 'heron']
+    assert discard_args.confirm is True

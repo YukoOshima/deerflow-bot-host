@@ -556,15 +556,6 @@ class Host:
         if self.owners and (refusal := self.owners.check(self.store.account(bot))):
             raise PermissionError(f'owner not verified: {refusal}')
 
-    def _restart_after_sync_recovery(self, bot, worker):
-        replacement = self.worker(bot, worker.runtime)
-        if worker.shutdown_run:
-            replacement.shutdown_run = worker.shutdown_run
-            replacement.record_shutdown_run()
-        replacement.phase = 'stopped'
-        self.pumps[bot] = replacement
-        replacement.start()
-
     def execute(self, command, *args):
         match command, args:
             case 'options', ():
@@ -627,12 +618,16 @@ class Host:
                 if not isinstance(worker.runtime, VeFaaSCellRuntime):
                     raise TypeError('rescue-sync is only supported for vefaas_cells bots')
                 if worker.phase == 'blocked' and worker.is_alive():
-                    worker.join(1)
+                    worker.join(0.1)
                 if worker.is_alive():
                     raise ValueError('bot must be blocked before rescue-sync')
-                receipt = worker.runtime.rescue_and_pause()
-                self._restart_after_sync_recovery(bot, worker)
-                return {**receipt, 'rescued_files_location': 'archive_only'}
+                replacement = self.worker(bot, worker.runtime)
+                replacement.phase = 'draining'
+                replacement.sync_recovery = 'rescue'
+                replacement.shutdown_run = worker.shutdown_run
+                self.pumps[bot] = replacement
+                replacement.start()
+                return {'rescuing_sync': bot, 'rescued_files_location': 'archive_only'}
             case 'discard-sync', (str() as bot, *rest):
                 if len(rest) != 1 or rest[0] not in ('--confirm', True):
                     raise ValueError('discard-sync requires --confirm')
@@ -642,12 +637,16 @@ class Host:
                 if not isinstance(worker.runtime, VeFaaSCellRuntime):
                     raise TypeError('discard-sync is only supported for vefaas_cells bots')
                 if worker.phase == 'blocked' and worker.is_alive():
-                    worker.join(1)
+                    worker.join(0.1)
                 if worker.is_alive():
                     raise ValueError('bot must be blocked before discard-sync')
-                receipt = worker.runtime.discard_unsynced_and_pause(confirm_discard=True)
-                self._restart_after_sync_recovery(bot, worker)
-                return receipt
+                replacement = self.worker(bot, worker.runtime)
+                replacement.phase = 'draining'
+                replacement.sync_recovery = 'discard'
+                replacement.shutdown_run = worker.shutdown_run
+                self.pumps[bot] = replacement
+                replacement.start()
+                return {'discarding_sync': bot}
             case 'send', (route, event_id, text):
                 return self.store.accept(route, event_id, text)
             case 'handoff', (route, event_id, text, bot, display_name):
@@ -737,18 +736,21 @@ class Host:
                                  'receipt, im-binding, im-registrations, im-send, im-receipt, grant, intents, intent, retired-snapshots, forget-snapshots, status or delete; see REFERENCE, OWNER and SNAPSHOTS')
 
 
-def main():
-    os.umask(0o077)
+def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', type=Path, default=Path('.state'))
     parser.add_argument('--backend', choices=[*BACKENDS, 'kubernetes'], default='process')
     parser.add_argument('--idle', type=float, default=10)
     parser.add_argument('--owner-gateway', help='classic Gateway origin; serve verifies the owner of every Bot there')
     parser.add_argument('--self-enroll', action='store_true', help='serve lets every account of that Gateway enroll itself on the Bots page')
-    parser.add_argument('command', nargs=argparse.REMAINDER)
-    args = parser.parse_args()
-    if not args.command:
-        parser.error('the following arguments are required: command')
+    parser.add_argument('--confirm', action='store_true', help='confirm discarding unsynced remote files for discard-sync')
+    parser.add_argument('command', nargs='+')
+    return parser.parse_args(argv)
+
+
+def main():
+    os.umask(0o077)
+    args = parse_args()
     path = str(args.root / 'control.sock')
     if args.command == ['serve']:
         host = Host(args.root, args.backend, args.idle, owner_gateway=args.owner_gateway, self_enroll=args.self_enroll)
@@ -764,7 +766,8 @@ def main():
             Path(path).unlink(missing_ok=True)
             host.close()
     else:
-        response = request_host(path, args.command)
+        command = [*args.command, '--confirm'] if args.confirm else args.command
+        response = request_host(path, command)
         print(json.dumps(response, ensure_ascii=False))
         if isinstance(response, dict) and 'error' in response:
             sys.exit(1)

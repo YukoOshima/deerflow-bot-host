@@ -43,6 +43,7 @@ class Pump(threading.Thread):
         self.deadline = None
         self.interrupted = threading.Event()
         self.shutdown_run = None
+        self.sync_recovery = None
         self.reconnected = False
         self.consumer = None
         self.refusal = None
@@ -401,7 +402,23 @@ class Pump(threading.Thread):
             if not self.store.deleting(self.bot):
                 if clear := getattr(self.runtime, 'clear_scratch', None):
                     clear()
-                if self.phase == 'draining':
+                if self.sync_recovery is not None:
+                    action, self.sync_recovery = self.sync_recovery, None
+                    try:
+                        if action == 'rescue':
+                            self.runtime.rescue_and_pause()
+                        elif action == 'discard':
+                            self.runtime.discard_unsynced_and_pause(confirm_discard=True)
+                        else:
+                            raise ValueError(f'unknown sync recovery action: {action}')
+                    except (OSError, ValueError, RuntimeError, KeyError, sqlite3.Error, httpx.HTTPError, subprocess.SubprocessError) as error:
+                        self.error = f'{action}-sync failed: {error}'
+                        self.phase = 'blocked'
+                        traceback.print_exc()
+                        return
+                    self.phase = 'stopped'
+                    self.record_shutdown_run()
+                elif self.phase == 'draining':
                     if not self.finish_idle_stop():
                         return
                     self.record_shutdown_run()
