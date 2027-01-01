@@ -1,0 +1,1599 @@
+{
+  "schema_version": "1.0",
+  "generated_at_utc": "2026-12-31T10:01:15.982441+00:00",
+  "deerflow_revision": "86e0427604daef8e6b55294729a285aa522bf201",
+  "environment": {
+    "platform": "macOS-15.6.1-arm64-arm-64bit",
+    "machine": "arm64",
+    "python_version": "3.12.13"
+  },
+  "cycles": 3,
+  "profiles": {
+    "full_python_gateway": {
+      "entrypoint": "gateway",
+      "cycles": 3,
+      "cold_boot_phases": {
+        "total_provision_attach_resume_ms": {
+          "count": 3,
+          "samples": [
+            4611.62,
+            4436.07,
+            4893.15
+          ],
+          "min": 4436.07,
+          "median": 4611.62,
+          "p95": 4893.15,
+          "max": 4893.15,
+          "mean": 4646.95
+        },
+        "P1_spawn_and_launcher": {
+          "wall_ms": {
+            "count": 3,
+            "samples": [
+              199.39,
+              171.87,
+              229.97
+            ],
+            "min": 171.87,
+            "median": 199.39,
+            "p95": 229.97,
+            "max": 229.97,
+            "mean": 200.41
+          },
+          "spawn_to_uvicorn_entry_ms": {
+            "count": 3,
+            "samples": [
+              82.86,
+              67.78,
+              79.3
+            ],
+            "min": 67.78,
+            "median": 79.3,
+            "p95": 82.86,
+            "max": 82.86,
+            "mean": 76.65
+          },
+          "uvicorn_cli_to_import_start_ms": {
+            "count": 3,
+            "samples": [
+              116.53,
+              104.09,
+              150.67
+            ],
+            "min": 104.09,
+            "median": 116.53,
+            "p95": 150.67,
+            "max": 150.67,
+            "mean": 123.76
+          },
+          "uvicorn_entry_cpu_ms": {
+            "count": 3,
+            "samples": [
+              53.55,
+              47.56,
+              45.34
+            ],
+            "min": 45.34,
+            "median": 47.56,
+            "p95": 53.55,
+            "max": 53.55,
+            "mean": 48.82
+          },
+          "sys_modules_before_app_import": 361,
+          "rss_before_app_import_mib": 35.83
+        },
+        "P2_module_imports": {
+          "wall_ms": {
+            "count": 3,
+            "samples": [
+              3322.95,
+              3184.93,
+              3487.33
+            ],
+            "min": 3184.93,
+            "median": 3322.95,
+            "p95": 3487.33,
+            "max": 3487.33,
+            "mean": 3331.74
+          },
+          "cpu_ms": {
+            "count": 3,
+            "samples": [
+              2179.88,
+              2097.35,
+              2089.16
+            ],
+            "min": 2089.16,
+            "median": 2097.35,
+            "p95": 2179.88,
+            "max": 2179.88,
+            "mean": 2122.13
+          },
+          "sys_modules_after": 3950,
+          "added_modules": 3589,
+          "rss_after_mib": {
+            "count": 3,
+            "samples": [
+              218.86,
+              218.2,
+              216.69
+            ],
+            "min": 216.69,
+            "median": 218.2,
+            "max": 218.86,
+            "mean": 217.92
+          },
+          "rss_delta_mib": {
+            "count": 3,
+            "samples": [
+              181.11,
+              180.9,
+              180.86
+            ],
+            "min": 180.86,
+            "median": 180.9,
+            "max": 181.11,
+            "mean": 180.96
+          },
+          "module_groups_total": {
+            "stdlib_and_other": 1886,
+            "deerflow_agents_memory_tiktoken": 640,
+            "deerflow_core_and_unit": 507,
+            "langchain_ecosystem": 187,
+            "fastapi_starlette_pydantic": 168,
+            "sqlalchemy_aiosqlite": 167,
+            "langgraph": 140,
+            "mcp_and_sandbox": 140,
+            "unused_gateway_services_channels_oauth": 72,
+            "unused_gateway_routers": 43
+          },
+          "added_modules_by_group": {
+            "stdlib_and_other": 1525,
+            "deerflow_agents_memory_tiktoken": 640,
+            "deerflow_core_and_unit": 507,
+            "langchain_ecosystem": 187,
+            "fastapi_starlette_pydantic": 168,
+            "sqlalchemy_aiosqlite": 167,
+            "langgraph": 140,
+            "mcp_and_sandbox": 140,
+            "unused_gateway_services_channels_oauth": 72,
+            "unused_gateway_routers": 43
+          },
+          "import_self_wall_ms_by_group": {
+            "deerflow_core_and_unit": 894.53,
+            "stdlib_and_other": 890.42,
+            "deerflow_agents_memory_tiktoken": 514.64,
+            "mcp_and_sandbox": 302.51,
+            "langchain_ecosystem": 214.99,
+            "sqlalchemy_aiosqlite": 205.17,
+            "fastapi_starlette_pydantic": 187.78,
+            "langgraph": 115.84,
+            "unused_gateway_services_channels_oauth": 65.83,
+            "unused_gateway_routers": 1.27
+          }
+        },
+        "P3_lifespan_and_sqlite_init": {
+          "wall_ms": {
+            "count": 3,
+            "samples": [
+              698.61,
+              654.75,
+              761.48
+            ],
+            "min": 654.75,
+            "median": 698.61,
+            "p95": 761.48,
+            "max": 761.48,
+            "mean": 704.95
+          },
+          "cpu_ms": {
+            "count": 3,
+            "samples": [
+              504.11,
+              477.86,
+              504.68
+            ],
+            "min": 477.86,
+            "median": 504.11,
+            "p95": 504.68,
+            "max": 504.68,
+            "mean": 495.55
+          },
+          "sys_modules_after": 4228,
+          "rss_after_mib": {
+            "count": 3,
+            "samples": [
+              313.56,
+              302.83,
+              302.08
+            ],
+            "min": 302.08,
+            "median": 302.83,
+            "max": 313.56,
+            "mean": 306.16
+          },
+          "rss_delta_mib": {
+            "count": 3,
+            "samples": [
+              94.7,
+              84.63,
+              85.39
+            ],
+            "min": 84.63,
+            "median": 85.39,
+            "max": 94.7,
+            "mean": 88.24
+          },
+          "sqlite_writer_count_at_ready": 4,
+          "sqlite_inventory_at_ready": [
+            {
+              "role": "application",
+              "driver": "sqlalchemy+aiosqlite",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            },
+            {
+              "role": "checkpointer",
+              "driver": "AsyncSqliteSaver",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            },
+            {
+              "role": "store",
+              "driver": "AsyncSqliteStore",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            },
+            {
+              "role": "sync-0",
+              "driver": "sqlalchemy+pysqlite",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            }
+          ],
+          "open_sqlite_fds_at_ready": [
+            {
+              "fd": "txt",
+              "path": "home/.retrieval/memory-fts5.sqlite3-shm"
+            },
+            {
+              "fd": "txt",
+              "path": "db/deerflow.db-shm"
+            },
+            {
+              "fd": "11u",
+              "path": "home/.retrieval/memory-fts5.sqlite3"
+            },
+            {
+              "fd": "12u",
+              "path": "home/.retrieval/memory-fts5.sqlite3-wal"
+            },
+            {
+              "fd": "13u",
+              "path": "home/.retrieval/memory-fts5.sqlite3-shm"
+            },
+            {
+              "fd": "14u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "15u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "16u",
+              "path": "db/deerflow.db-shm"
+            },
+            {
+              "fd": "17u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "18u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "19u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "20u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "21u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "22u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "23u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "24u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "25u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "26u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "30u",
+              "path": "db/deerflow.db"
+            }
+          ]
+        },
+        "P4_host_resume_handshake": {
+          "total_post_lifespan_handshake_ms": {
+            "count": 3,
+            "samples": [
+              273.7,
+              296.98,
+              300.77
+            ],
+            "min": 273.7,
+            "median": 296.98,
+            "p95": 300.77,
+            "max": 300.77,
+            "mean": 290.48
+          },
+          "wait_health_ready_from_spawn_ms": {
+            "count": 3,
+            "samples": [
+              4178.23,
+              4073.12,
+              4546.26
+            ],
+            "min": 4073.12,
+            "median": 4178.23,
+            "p95": 4546.26,
+            "max": 4546.26,
+            "mean": 4265.87
+          },
+          "wait_health_ready_post_lifespan_ms": {
+            "count": 3,
+            "samples": [
+              26.44,
+              49.33,
+              63.39
+            ],
+            "min": 26.44,
+            "median": 49.33,
+            "p95": 63.39,
+            "max": 63.39,
+            "mean": 46.39
+          },
+          "auth_mode": "cold_initialize",
+          "auth_init_or_login_ms": {
+            "count": 3,
+            "samples": [
+              224.65,
+              229.71,
+              224.12
+            ],
+            "min": 224.12,
+            "median": 224.65,
+            "p95": 229.71,
+            "max": 229.71,
+            "mean": 226.16
+          },
+          "auth_login_probe_ms": {
+            "count": 3,
+            "samples": [
+              9.06,
+              8.79,
+              9.85
+            ],
+            "min": 8.79,
+            "median": 9.06,
+            "p95": 9.85,
+            "max": 9.85,
+            "mean": 9.23
+          },
+          "auth_initialize_bcrypt_ms": {
+            "count": 3,
+            "samples": [
+              215.57,
+              220.9,
+              214.26
+            ],
+            "min": 214.26,
+            "median": 215.57,
+            "p95": 220.9,
+            "max": 220.9,
+            "mean": 216.91
+          },
+          "boot_verification_ms": {
+            "count": 3,
+            "samples": [
+              19.79,
+              15.82,
+              10.84
+            ],
+            "min": 10.84,
+            "median": 15.82,
+            "p95": 19.79,
+            "max": 19.79,
+            "mean": 15.48
+          },
+          "verify_generation_ms": {
+            "count": 3,
+            "samples": [
+              4.32,
+              4.21,
+              4.91
+            ],
+            "min": 4.21,
+            "median": 4.32,
+            "p95": 4.91,
+            "max": 4.91,
+            "mean": 4.48
+          },
+          "verify_policy_ms": {
+            "count": 3,
+            "samples": [
+              2.44,
+              4.55,
+              2.38
+            ],
+            "min": 2.38,
+            "median": 2.44,
+            "p95": 4.55,
+            "max": 4.55,
+            "mean": 3.12
+          },
+          "verify_sqlite_ms": {
+            "count": 3,
+            "samples": [
+              12.75,
+              6.86,
+              3.37
+            ],
+            "min": 3.37,
+            "median": 6.86,
+            "p95": 12.75,
+            "max": 12.75,
+            "mean": 7.66
+          }
+        },
+        "P5_first_agent_build_and_turn": {
+          "first_turn_end_to_end_ms": {
+            "count": 3,
+            "samples": [
+              866.37,
+              929.41,
+              925.88
+            ],
+            "min": 866.37,
+            "median": 925.88,
+            "p95": 929.41,
+            "max": 929.41,
+            "mean": 907.22
+          },
+          "child_admit_cpu_ms": {
+            "count": 3,
+            "samples": [
+              267.03,
+              270.56,
+              241.58
+            ],
+            "min": 241.58,
+            "median": 267.03,
+            "p95": 270.56,
+            "max": 270.56,
+            "mean": 259.72
+          },
+          "sys_modules_after_first_turn": 4275,
+          "sqlite_writer_count_after_first_turn": 4,
+          "sqlite_inventory_after_first_turn": [
+            {
+              "role": "application",
+              "driver": "sqlalchemy+aiosqlite",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            },
+            {
+              "role": "checkpointer",
+              "driver": "AsyncSqliteSaver",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            },
+            {
+              "role": "store",
+              "driver": "AsyncSqliteStore",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            },
+            {
+              "role": "sync-0",
+              "driver": "sqlalchemy+pysqlite",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            }
+          ],
+          "open_sqlite_fds_after_first_turn": [
+            {
+              "fd": "txt",
+              "path": "home/.retrieval/memory-fts5.sqlite3-shm"
+            },
+            {
+              "fd": "txt",
+              "path": "db/deerflow.db-shm"
+            },
+            {
+              "fd": "11u",
+              "path": "home/.retrieval/memory-fts5.sqlite3"
+            },
+            {
+              "fd": "12u",
+              "path": "home/.retrieval/memory-fts5.sqlite3-wal"
+            },
+            {
+              "fd": "13u",
+              "path": "home/.retrieval/memory-fts5.sqlite3-shm"
+            },
+            {
+              "fd": "14u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "15u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "16u",
+              "path": "db/deerflow.db-shm"
+            },
+            {
+              "fd": "17u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "18u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "19u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "20u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "21u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "22u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "23u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "24u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "25u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "26u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "30u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "32r",
+              "path": "db/deerflow.db"
+            }
+          ]
+        }
+      },
+      "warm_wake_phases": {
+        "total_provision_attach_resume_ms": {
+          "count": 3,
+          "samples": [
+            4539.92,
+            4782.15,
+            4949.77
+          ],
+          "min": 4539.92,
+          "median": 4782.15,
+          "p95": 4949.77,
+          "max": 4949.77,
+          "mean": 4757.28
+        },
+        "P1_spawn_and_launcher_wall_ms": {
+          "count": 3,
+          "samples": [
+            236.58,
+            217.33,
+            267.12
+          ],
+          "min": 217.33,
+          "median": 236.58,
+          "p95": 267.12,
+          "max": 267.12,
+          "mean": 240.34
+        },
+        "P2_module_imports_wall_ms": {
+          "count": 3,
+          "samples": [
+            3380.01,
+            3510.94,
+            3704.67
+          ],
+          "min": 3380.01,
+          "median": 3510.94,
+          "p95": 3704.67,
+          "max": 3704.67,
+          "mean": 3531.87
+        },
+        "P3_lifespan_and_sqlite_init_wall_ms": {
+          "count": 3,
+          "samples": [
+            546.64,
+            642.35,
+            598.83
+          ],
+          "min": 546.64,
+          "median": 598.83,
+          "p95": 642.35,
+          "max": 642.35,
+          "mean": 595.94
+        },
+        "P4_post_lifespan_handshake_ms": {
+          "count": 3,
+          "samples": [
+            244.74,
+            288.96,
+            262.44
+          ],
+          "min": 244.74,
+          "median": 262.44,
+          "p95": 288.96,
+          "max": 288.96,
+          "mean": 265.38
+        },
+        "P4_auth_login_bcrypt_ms": {
+          "count": 3,
+          "samples": [
+            206.34,
+            213.52,
+            208.32
+          ],
+          "min": 206.34,
+          "median": 208.32,
+          "p95": 213.52,
+          "max": 213.52,
+          "mean": 209.39
+        },
+        "P4_boot_verification_ms": {
+          "count": 3,
+          "samples": [
+            10.03,
+            10.66,
+            10.43
+          ],
+          "min": 10.03,
+          "median": 10.43,
+          "p95": 10.66,
+          "max": 10.66,
+          "mean": 10.37
+        },
+        "P5_wake_recall_turn_ms": {
+          "count": 3,
+          "samples": [
+            922.94,
+            831.61,
+            809.51
+          ],
+          "min": 809.51,
+          "median": 831.61,
+          "p95": 922.94,
+          "max": 922.94,
+          "mean": 854.69
+        },
+        "pause_to_wake_plus_recall_end_to_end_ms": {
+          "count": 3,
+          "samples": [
+            5462.86,
+            5613.76,
+            5759.28
+          ],
+          "min": 5462.86,
+          "median": 5613.76,
+          "p95": 5759.28,
+          "max": 5759.28,
+          "mean": 5611.97
+        },
+        "warm_sys_modules_at_ready": 4228
+      },
+      "steady_state_and_lifecycle": {
+        "warm_turn_roundtrip_ms": {
+          "count": 9,
+          "samples": [
+            480.4,
+            418.98,
+            408.22,
+            494.1,
+            465.68,
+            530.77,
+            625.04,
+            410.84,
+            540.19
+          ],
+          "min": 408.22,
+          "median": 480.4,
+          "p95": 625.04,
+          "max": 625.04,
+          "mean": 486.02
+        },
+        "s3_drain_and_pause_ms": {
+          "count": 3,
+          "samples": [
+            191.87,
+            252.81,
+            192.53
+          ],
+          "min": 191.87,
+          "median": 192.53,
+          "p95": 252.81,
+          "max": 252.81,
+          "mean": 212.4
+        },
+        "pgid_rss_mib": {
+          "idle_ready": {
+            "count": 3,
+            "samples": [
+              328.78,
+              317.31,
+              317.03
+            ],
+            "min": 317.03,
+            "median": 317.31,
+            "max": 328.78,
+            "mean": 321.04
+          },
+          "post_1st_turn": {
+            "count": 3,
+            "samples": [
+              341.08,
+              331.67,
+              323.95
+            ],
+            "min": 323.95,
+            "median": 331.67,
+            "max": 341.08,
+            "mean": 332.23
+          },
+          "post_8_turn": {
+            "count": 3,
+            "samples": [
+              292.53,
+              285.95,
+              284.06
+            ],
+            "min": 284.06,
+            "median": 285.95,
+            "max": 292.53,
+            "mean": 287.51
+          },
+          "paused": {
+            "count": 3,
+            "samples": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "min": 0.0,
+            "median": 0.0,
+            "max": 0.0,
+            "mean": 0.0
+          }
+        }
+      }
+    },
+    "thin_python_unit": {
+      "entrypoint": "thin",
+      "cycles": 3,
+      "cold_boot_phases": {
+        "total_provision_attach_resume_ms": {
+          "count": 3,
+          "samples": [
+            2122.31,
+            2454.51,
+            2378.78
+          ],
+          "min": 2122.31,
+          "median": 2378.78,
+          "p95": 2454.51,
+          "max": 2454.51,
+          "mean": 2318.53
+        },
+        "P1_spawn_and_launcher": {
+          "wall_ms": {
+            "count": 3,
+            "samples": [
+              159.27,
+              196.11,
+              206.68
+            ],
+            "min": 159.27,
+            "median": 196.11,
+            "p95": 206.68,
+            "max": 206.68,
+            "mean": 187.35
+          },
+          "spawn_to_uvicorn_entry_ms": {
+            "count": 3,
+            "samples": [
+              62.43,
+              79.38,
+              88.84
+            ],
+            "min": 62.43,
+            "median": 79.38,
+            "p95": 88.84,
+            "max": 88.84,
+            "mean": 76.88
+          },
+          "uvicorn_cli_to_import_start_ms": {
+            "count": 3,
+            "samples": [
+              96.84,
+              116.73,
+              117.84
+            ],
+            "min": 96.84,
+            "median": 116.73,
+            "p95": 117.84,
+            "max": 117.84,
+            "mean": 110.47
+          },
+          "uvicorn_entry_cpu_ms": {
+            "count": 3,
+            "samples": [
+              44.78,
+              51.19,
+              51.09
+            ],
+            "min": 44.78,
+            "median": 51.09,
+            "p95": 51.19,
+            "max": 51.19,
+            "mean": 49.02
+          },
+          "sys_modules_before_app_import": 361,
+          "rss_before_app_import_mib": 37.12
+        },
+        "P2_module_imports": {
+          "wall_ms": {
+            "count": 3,
+            "samples": [
+              492.3,
+              670.0,
+              509.2
+            ],
+            "min": 492.3,
+            "median": 509.2,
+            "p95": 670.0,
+            "max": 670.0,
+            "mean": 557.17
+          },
+          "cpu_ms": {
+            "count": 3,
+            "samples": [
+              382.96,
+              388.9,
+              346.71
+            ],
+            "min": 346.71,
+            "median": 382.96,
+            "p95": 388.9,
+            "max": 388.9,
+            "mean": 372.86
+          },
+          "sys_modules_after": 915,
+          "added_modules": 554,
+          "rss_after_mib": {
+            "count": 3,
+            "samples": [
+              89.03,
+              87.84,
+              87.03
+            ],
+            "min": 87.03,
+            "median": 87.84,
+            "max": 89.03,
+            "mean": 87.97
+          },
+          "rss_delta_mib": {
+            "count": 3,
+            "samples": [
+              49.58,
+              49.81,
+              49.91
+            ],
+            "min": 49.58,
+            "median": 49.81,
+            "max": 49.91,
+            "mean": 49.77
+          },
+          "module_groups_total": {
+            "stdlib_and_other": 447,
+            "sqlalchemy_aiosqlite": 167,
+            "fastapi_starlette_pydantic": 131,
+            "deerflow_core_and_unit": 121,
+            "unused_gateway_services_channels_oauth": 49
+          },
+          "added_modules_by_group": {
+            "sqlalchemy_aiosqlite": 167,
+            "fastapi_starlette_pydantic": 131,
+            "deerflow_core_and_unit": 121,
+            "stdlib_and_other": 86,
+            "unused_gateway_services_channels_oauth": 49
+          },
+          "import_self_wall_ms_by_group": {
+            "sqlalchemy_aiosqlite": 146.1,
+            "fastapi_starlette_pydantic": 135.86,
+            "deerflow_core_and_unit": 130.34,
+            "stdlib_and_other": 49.94,
+            "unused_gateway_services_channels_oauth": 26.08
+          }
+        },
+        "P3_lifespan_and_sqlite_init": {
+          "wall_ms": {
+            "count": 3,
+            "samples": [
+              1077.24,
+              1197.53,
+              1277.92
+            ],
+            "min": 1077.24,
+            "median": 1197.53,
+            "p95": 1277.92,
+            "max": 1277.92,
+            "mean": 1184.23
+          },
+          "cpu_ms": {
+            "count": 3,
+            "samples": [
+              744.54,
+              719.02,
+              730.15
+            ],
+            "min": 719.02,
+            "median": 730.15,
+            "p95": 744.54,
+            "max": 744.54,
+            "mean": 731.24
+          },
+          "sys_modules_after": 2451,
+          "rss_after_mib": {
+            "count": 3,
+            "samples": [
+              153.98,
+              150.95,
+              152.33
+            ],
+            "min": 150.95,
+            "median": 152.33,
+            "max": 153.98,
+            "mean": 152.42
+          },
+          "rss_delta_mib": {
+            "count": 3,
+            "samples": [
+              64.95,
+              63.11,
+              65.3
+            ],
+            "min": 63.11,
+            "median": 64.95,
+            "max": 65.3,
+            "mean": 64.45
+          },
+          "sqlite_writer_count_at_ready": 4,
+          "sqlite_inventory_at_ready": [
+            {
+              "role": "application",
+              "driver": "sqlalchemy+aiosqlite",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            },
+            {
+              "role": "checkpointer",
+              "driver": "SimpleNamespace",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            },
+            {
+              "role": "store",
+              "driver": "SimpleNamespace",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            },
+            {
+              "role": "sync-0",
+              "driver": "sqlalchemy+pysqlite",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            }
+          ],
+          "open_sqlite_fds_at_ready": [
+            {
+              "fd": "txt",
+              "path": "db/deerflow.db-shm"
+            },
+            {
+              "fd": "11u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "12u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "13u",
+              "path": "db/deerflow.db-shm"
+            },
+            {
+              "fd": "14u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "15u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "16u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "17u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "18u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "19u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "20u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "21u",
+              "path": "db/deerflow.db-wal"
+            }
+          ]
+        },
+        "P4_host_resume_handshake": {
+          "total_post_lifespan_handshake_ms": {
+            "count": 3,
+            "samples": [
+              281.39,
+              272.58,
+              270.89
+            ],
+            "min": 270.89,
+            "median": 272.58,
+            "p95": 281.39,
+            "max": 281.39,
+            "mean": 274.95
+          },
+          "wait_health_ready_from_spawn_ms": {
+            "count": 3,
+            "samples": [
+              1767.62,
+              2094.52,
+              2022.2
+            ],
+            "min": 1767.62,
+            "median": 2022.2,
+            "p95": 2094.52,
+            "max": 2094.52,
+            "mean": 1961.45
+          },
+          "wait_health_ready_post_lifespan_ms": {
+            "count": 3,
+            "samples": [
+              35.92,
+              27.29,
+              27.38
+            ],
+            "min": 27.29,
+            "median": 27.38,
+            "p95": 35.92,
+            "max": 35.92,
+            "mean": 30.2
+          },
+          "auth_mode": "cold_initialize",
+          "auth_init_or_login_ms": {
+            "count": 3,
+            "samples": [
+              235.83,
+              236.35,
+              232.73
+            ],
+            "min": 232.73,
+            "median": 235.83,
+            "p95": 236.35,
+            "max": 236.35,
+            "mean": 234.97
+          },
+          "auth_login_probe_ms": {
+            "count": 3,
+            "samples": [
+              14.13,
+              13.3,
+              13.78
+            ],
+            "min": 13.3,
+            "median": 13.78,
+            "p95": 14.13,
+            "max": 14.13,
+            "mean": 13.74
+          },
+          "auth_initialize_bcrypt_ms": {
+            "count": 3,
+            "samples": [
+              221.69,
+              223.03,
+              218.93
+            ],
+            "min": 218.93,
+            "median": 221.69,
+            "p95": 223.03,
+            "max": 223.03,
+            "mean": 221.22
+          },
+          "boot_verification_ms": {
+            "count": 3,
+            "samples": [
+              7.42,
+              7.14,
+              8.37
+            ],
+            "min": 7.14,
+            "median": 7.42,
+            "p95": 8.37,
+            "max": 8.37,
+            "mean": 7.64
+          },
+          "verify_generation_ms": {
+            "count": 3,
+            "samples": [
+              2.85,
+              2.56,
+              2.66
+            ],
+            "min": 2.56,
+            "median": 2.66,
+            "p95": 2.85,
+            "max": 2.85,
+            "mean": 2.69
+          },
+          "verify_policy_ms": {
+            "count": 3,
+            "samples": [
+              1.88,
+              1.72,
+              2.18
+            ],
+            "min": 1.72,
+            "median": 1.88,
+            "p95": 2.18,
+            "max": 2.18,
+            "mean": 1.93
+          },
+          "verify_sqlite_ms": {
+            "count": 3,
+            "samples": [
+              2.46,
+              2.7,
+              3.33
+            ],
+            "min": 2.46,
+            "median": 2.7,
+            "p95": 3.33,
+            "max": 3.33,
+            "mean": 2.83
+          }
+        },
+        "P5_first_agent_build_and_turn": {
+          "first_turn_end_to_end_ms": {
+            "count": 3,
+            "samples": [
+              2777.65,
+              2715.14,
+              2765.46
+            ],
+            "min": 2715.14,
+            "median": 2765.46,
+            "p95": 2777.65,
+            "max": 2777.65,
+            "mean": 2752.75
+          },
+          "child_admit_cpu_ms": {
+            "count": 3,
+            "samples": [
+              1630.28,
+              1569.74,
+              1656.23
+            ],
+            "min": 1569.74,
+            "median": 1630.28,
+            "p95": 1656.23,
+            "max": 1656.23,
+            "mean": 1618.75
+          },
+          "sys_modules_after_first_turn": 4140,
+          "sqlite_writer_count_after_first_turn": 4,
+          "sqlite_inventory_after_first_turn": [
+            {
+              "role": "application",
+              "driver": "sqlalchemy+aiosqlite",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            },
+            {
+              "role": "checkpointer",
+              "driver": "AsyncSqliteSaver",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            },
+            {
+              "role": "store",
+              "driver": "AsyncSqliteStore",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            },
+            {
+              "role": "sync-0",
+              "driver": "sqlalchemy+pysqlite",
+              "path": "db/deerflow.db",
+              "journal_mode": "wal",
+              "synchronous": 2,
+              "level": "wal/full"
+            }
+          ],
+          "open_sqlite_fds_after_first_turn": [
+            {
+              "fd": "txt",
+              "path": "db/deerflow.db-shm"
+            },
+            {
+              "fd": "txt",
+              "path": "home/.retrieval/memory-fts5.sqlite3-shm"
+            },
+            {
+              "fd": "11u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "12u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "13u",
+              "path": "db/deerflow.db-shm"
+            },
+            {
+              "fd": "14u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "15u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "16u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "17u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "18u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "19u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "20u",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "21u",
+              "path": "db/deerflow.db-wal"
+            },
+            {
+              "fd": "26r",
+              "path": "db/deerflow.db"
+            },
+            {
+              "fd": "27u",
+              "path": "home/.retrieval/memory-fts5.sqlite3"
+            },
+            {
+              "fd": "28u",
+              "path": "home/.retrieval/memory-fts5.sqlite3-wal"
+            },
+            {
+              "fd": "29u",
+              "path": "home/.retrieval/memory-fts5.sqlite3-shm"
+            }
+          ]
+        }
+      },
+      "warm_wake_phases": {
+        "total_provision_attach_resume_ms": {
+          "count": 3,
+          "samples": [
+            1405.88,
+            1312.75,
+            1165.81
+          ],
+          "min": 1165.81,
+          "median": 1312.75,
+          "p95": 1405.88,
+          "max": 1405.88,
+          "mean": 1294.81
+        },
+        "P1_spawn_and_launcher_wall_ms": {
+          "count": 3,
+          "samples": [
+            271.63,
+            219.59,
+            214.06
+          ],
+          "min": 214.06,
+          "median": 219.59,
+          "p95": 271.63,
+          "max": 271.63,
+          "mean": 235.09
+        },
+        "P2_module_imports_wall_ms": {
+          "count": 3,
+          "samples": [
+            688.16,
+            631.01,
+            523.27
+          ],
+          "min": 523.27,
+          "median": 631.01,
+          "p95": 688.16,
+          "max": 688.16,
+          "mean": 614.15
+        },
+        "P3_lifespan_and_sqlite_init_wall_ms": {
+          "count": 3,
+          "samples": [
+            68.09,
+            95.09,
+            77.54
+          ],
+          "min": 68.09,
+          "median": 77.54,
+          "p95": 95.09,
+          "max": 95.09,
+          "mean": 80.24
+        },
+        "P4_post_lifespan_handshake_ms": {
+          "count": 3,
+          "samples": [
+            259.5,
+            254.35,
+            248.22
+          ],
+          "min": 248.22,
+          "median": 254.35,
+          "p95": 259.5,
+          "max": 259.5,
+          "mean": 254.02
+        },
+        "P4_auth_login_bcrypt_ms": {
+          "count": 3,
+          "samples": [
+            211.16,
+            213.67,
+            206.99
+          ],
+          "min": 206.99,
+          "median": 211.16,
+          "p95": 213.67,
+          "max": 213.67,
+          "mean": 210.61
+        },
+        "P4_boot_verification_ms": {
+          "count": 3,
+          "samples": [
+            7.44,
+            8.83,
+            6.23
+          ],
+          "min": 6.23,
+          "median": 7.44,
+          "p95": 8.83,
+          "max": 8.83,
+          "mean": 7.5
+        },
+        "P5_wake_recall_turn_ms": {
+          "count": 3,
+          "samples": [
+            3792.82,
+            3492.79,
+            3591.41
+          ],
+          "min": 3492.79,
+          "median": 3591.41,
+          "p95": 3792.82,
+          "max": 3792.82,
+          "mean": 3625.67
+        },
+        "pause_to_wake_plus_recall_end_to_end_ms": {
+          "count": 3,
+          "samples": [
+            5198.7,
+            4805.54,
+            4757.22
+          ],
+          "min": 4757.22,
+          "median": 4805.54,
+          "p95": 5198.7,
+          "max": 5198.7,
+          "mean": 4920.49
+        },
+        "warm_sys_modules_at_ready": 923
+      },
+      "steady_state_and_lifecycle": {
+        "warm_turn_roundtrip_ms": {
+          "count": 9,
+          "samples": [
+            446.82,
+            440.96,
+            506.85,
+            416.9,
+            347.46,
+            522.65,
+            399.59,
+            413.0,
+            424.43
+          ],
+          "min": 347.46,
+          "median": 424.43,
+          "p95": 522.65,
+          "max": 522.65,
+          "mean": 435.41
+        },
+        "s3_drain_and_pause_ms": {
+          "count": 3,
+          "samples": [
+            196.92,
+            264.19,
+            145.64
+          ],
+          "min": 145.64,
+          "median": 196.92,
+          "p95": 264.19,
+          "max": 264.19,
+          "mean": 202.25
+        },
+        "pgid_rss_mib": {
+          "idle_ready": {
+            "count": 3,
+            "samples": [
+              176.48,
+              182.59,
+              182.53
+            ],
+            "min": 176.48,
+            "median": 182.53,
+            "max": 182.59,
+            "mean": 180.53
+          },
+          "post_1st_turn": {
+            "count": 3,
+            "samples": [
+              279.81,
+              285.06,
+              277.05
+            ],
+            "min": 277.05,
+            "median": 279.81,
+            "max": 285.06,
+            "mean": 280.64
+          },
+          "post_8_turn": {
+            "count": 3,
+            "samples": [
+              277.23,
+              264.45,
+              263.34
+            ],
+            "min": 263.34,
+            "median": 264.45,
+            "max": 277.23,
+            "mean": 268.34
+          },
+          "paused": {
+            "count": 3,
+            "samples": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "min": 0.0,
+            "median": 0.0,
+            "max": 0.0,
+            "mean": 0.0
+          }
+        }
+      }
+    }
+  },
+  "comparison": {
+    "cold_boot_to_ready_speedup_x": 1.94,
+    "cold_boot_saved_ms": 2232.84,
+    "pause_to_wake_recall_e2e_speedup_x": 1.17,
+    "pause_to_wake_recall_saved_ms": 808.22,
+    "ready_modules_reduction": {
+      "full_gateway": 4228,
+      "thin_unit": 2451,
+      "saved_modules": 1777
+    },
+    "idle_ready_pgid_rss_reduction_x": 1.74,
+    "post_8_turn_pgid_rss_reduction_x": 1.08
+  }
+}
