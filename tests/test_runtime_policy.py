@@ -1,8 +1,11 @@
 import asyncio
 import importlib.util
 import json
+import signal
 import socket
 import sys
+import threading
+import time
 from contextlib import nullcontext
 from datetime import date
 from types import SimpleNamespace
@@ -192,3 +195,45 @@ def test_the_port_of_a_unit_is_free_and_outside_the_ranges_for_outgoing_connecti
         with pytest.raises(RuntimeError, match='no free port'):
             runtime.free_port()
     assert 1024 < free < 32768
+
+
+def test_evict_ignores_process_lookup_error_and_waits_for_unlock(tmp_path, monkeypatch):
+    writer = tmp_path / '.writer'
+    writer.write_text('999999\n')
+    killed = []
+
+    def missing_process(pid, sig):
+        killed.append((pid, sig))
+        raise ProcessLookupError(pid)
+
+    monkeypatch.setattr(runtime.os, 'kill', missing_process)
+    lock = runtime.exclusive(writer)
+    released = threading.Event()
+
+    def release():
+        time.sleep(0.15)
+        lock.close()
+        released.set()
+
+    releaser = threading.Thread(target=release, daemon=True)
+    releaser.start()
+    try:
+        runtime.ProcessRuntime(tmp_path)._evict()
+    finally:
+        if not released.is_set():
+            lock.close()
+        releaser.join(timeout=2)
+    assert released.is_set()
+    assert killed and killed[0] == (999999, signal.SIGKILL)
+
+
+def test_evict_raises_blocking_io_error_after_deadline(tmp_path, monkeypatch):
+    writer = tmp_path / '.writer'
+    writer.write_text('999999\n')
+    kill = Mock(side_effect=ProcessLookupError)
+    monkeypatch.setattr(runtime.os, 'kill', kill)
+    ticks = iter([100.0, 111.0])
+    monkeypatch.setattr(runtime.time, 'monotonic', lambda: next(ticks))
+    with runtime.exclusive(writer), pytest.raises(BlockingIOError):
+        runtime.ProcessRuntime(tmp_path)._evict()
+    kill.assert_not_called()

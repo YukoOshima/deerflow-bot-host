@@ -408,7 +408,10 @@ class ProcessRuntime:
                 pid = writer.read_text().strip()  # written by the process that holds the lock
                 if time.monotonic() > deadline or not pid.isdigit() or int(pid) <= 1:
                     raise
-                os.kill(int(pid), signal.SIGKILL)
+                try:
+                    os.kill(int(pid), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 time.sleep(.1)
 
     def destroy(self):
