@@ -1,4 +1,5 @@
 """Adversarial and end-to-end tests for Sentinel out-of-band approvals and read-only proactive sweeps."""
+import asyncio
 import json
 import sqlite3
 import tempfile
@@ -6,6 +7,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -411,3 +413,22 @@ def test_unit_read_only_marker_and_cli_flags():
     assert cli.parse_args(['--instance', '/tmp/i', 'approve', 'heron', 'abc']).intent == 'abc'
     rej = cli.parse_args(['--instance', '/tmp/i', 'reject', 'heron', 'abc', '--reason', 'skip'])
     assert rej.command == 'reject' and rej.reason == 'skip'
+
+
+def test_persona_handles_request_without_messages():
+    from unit import bot as unit_bot
+
+    middleware = unit_bot.Persona()
+    req = SimpleNamespace(
+        runtime=SimpleNamespace(context={'thread_id': 'bot-heron', 'agent_name': ''}),
+        system_message=SystemMessage(content='base'),
+        tools=[],
+        override=SimpleNamespace,
+    )
+    prepared = middleware._prepare(req)
+    assert unit_bot.READ_ONLY_NOTE not in prepared.system_message.text
+
+    handler = AsyncMock()
+    asyncio.run(middleware.awrap_model_call(req, handler))
+    wrapped, = handler.await_args.args
+    assert unit_bot.READ_ONLY_NOTE not in wrapped.system_message.text

@@ -444,7 +444,7 @@ class Persona(AgentMiddleware):
             system = SystemMessage(content=f'{EXTERNAL_PERSONA} Today is {date.today():%A, %Y-%m-%d}.')
             return request.override(system_message=system, messages=messages, tools=[])
         blocks = [*request.system_message.content_blocks, {'type': 'text', 'text': PERSONA}]
-        humans = [msg for msg in request.messages if isinstance(msg, HumanMessage)]
+        humans = [msg for msg in getattr(request, 'messages', ()) if isinstance(msg, HumanMessage)]
         if humans and READ_ONLY_MARKER in (getattr(humans[-1], 'text', None) or str(humans[-1].content or '')):
             blocks.append({'type': 'text', 'text': READ_ONLY_NOTE})
         if recalled_context:
