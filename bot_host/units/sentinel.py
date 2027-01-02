@@ -8,6 +8,7 @@ import re
 import secrets
 import sqlite3
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -121,6 +122,7 @@ class Handler(BaseHTTPRequestHandler):
 class Sentinel:
     def __init__(self, store):
         self.store, self.units, self.lock = store, {}, threading.Lock()
+        self._dispatches, self._dispatch_lock = set(), threading.Lock()
         self.transport = send_once
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.server.daemon_threads = True
@@ -141,9 +143,46 @@ class Sentinel:
             return {'status': 'unknown', 'detail': 'the host could not record the outcome'}
         return {'status': verdict, **row}
 
+    def dispatch_approved(self, bot, claimed):
+        """Execute an approved outbound write off the Host command lock and settle its outcome."""
+        try:
+            if claimed.get('kind') == 'connector':
+                from bot_host.units.connector_proxy import send_connector_write
+                verdict, detail = send_connector_write(claimed)
+            else:
+                verdict, detail = self.transport(claimed, claimed['resource'], claimed['content'])
+            self.store.settle(bot, claimed['intent'], verdict, detail, held='sending',
+                              decided_by=claimed.get('decided_by'))
+        except Exception as error:  # noqa: BLE001 - a row left in `sending` keeps the resource fenced
+            print(f'sentinel: {bot}: approved write {claimed["intent"]}: {type(error).__name__}: {error}', flush=True)
+        finally:
+            current = threading.current_thread()
+            with self._dispatch_lock:
+                self._dispatches.discard(current)
+
+    def approve(self, bot, intent, *, decided_by='operator'):
+        """Claim a pending_approval intent atomically and dispatch its HTTP call asynchronously."""
+        claimed = self.store.claim_approval(bot, intent, decided_by=decided_by)
+        claimed['decided_by'] = decided_by
+        thread = threading.Thread(
+            target=self.dispatch_approved,
+            args=(bot, claimed),
+            name=f'sentinel-approve-{bot}-{intent}',
+            daemon=True,
+        )
+        with self._dispatch_lock:
+            self._dispatches.add(thread)
+        thread.start()
+        return {'bot': bot, 'intent': intent, 'state': 'sending',
+                'resource': claimed['resource'], 'decided_by': decided_by}
+
     def unit(self, key):
         with self.lock:
             return next((unit for known, unit in self.units.items() if secrets.compare_digest(known.encode(), key.encode())), None)
+
+    def current_boot(self, root):
+        with self.lock:
+            return next((unit.boot for unit in self.units.values() if unit.root == root), None)
 
     def admit(self, root):
         """A key for the unit that starts now. It stands for the boot ID that control.db holds for the Bot."""
@@ -171,4 +210,9 @@ class Sentinel:
 
     def close(self):
         self.server.shutdown()
+        deadline = time.monotonic() + 5.0
+        with self._dispatch_lock:
+            pending = list(self._dispatches)
+        for thread in pending:
+            thread.join(max(0.0, deadline - time.monotonic()))
         self.server.server_close()

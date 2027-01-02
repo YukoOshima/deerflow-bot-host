@@ -104,7 +104,7 @@ def test_model_schemas_skills_and_execution(monkeypatch):
     executor.assert_awaited_once_with(call)
 
 
-@pytest.mark.parametrize('policy', [None, ['read_file', 'write_file', 'memory_add', 'memory_search', 'external_write', 'bash']])
+@pytest.mark.parametrize('policy', [None, ['read_file', 'write_file', 'memory_add', 'memory_search', 'external_write', 'connector_call', 'bash']])
 def test_an_external_run_gets_no_tool_and_no_private_instruction(monkeypatch, policy):
     monkeypatch.setenv('BOT_INSTRUCTIONS', 'Our margin is sycamore')
     bot = load_unit(monkeypatch, policy)

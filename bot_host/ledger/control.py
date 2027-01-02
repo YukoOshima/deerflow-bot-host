@@ -13,6 +13,7 @@ from typing import Literal
 from bot_host.ledger import cron, schema
 from bot_host.ledger.policy import validate_policy
 from bot_host.ledger.schema import OWNER, VOLUME_IDENTITY
+from bot_host.units.connector_proxy import WRITE_METHODS, path_allowed
 from bot_host.units.root_files import exclusive
 
 MAX_ATTEMPTS = 3
@@ -23,6 +24,8 @@ OPEN_WAIT_SECONDS = 7 * 86400
 MAX_WAIT_SECONDS = 366 * 86400
 OUTCOMES = ('completed', 'failed')
 MAX_RECEIPT_TEXT = 4000
+GRANT_POLICIES = ('auto', 'ask', 'deny')
+TURN_MODES = ('normal', 'read_only')
 CLIENT_ID = re.compile('[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 EXTERNAL_THREAD = re.compile('ext-[0-9a-f]{32}')
 EXTERNAL_FAILURE = 'Sorry, I could not answer this message.'
@@ -466,6 +469,7 @@ class Control:
             db.execute('DELETE FROM crons WHERE bot=?', (bot,))
             db.execute('DELETE FROM waits WHERE bot=?', (bot,))
             db.execute('DELETE FROM grants WHERE bot=?', (bot,))
+            db.execute('DELETE FROM connectors WHERE bot=?', (bot,))
             db.execute('DELETE FROM externals WHERE bot=?', (bot,))
             db.execute('DELETE FROM profiles WHERE bot=?', (bot,))
             db.execute('DELETE FROM personas WHERE bot=?', (bot,))
@@ -483,7 +487,7 @@ class Control:
             if not db.execute('SELECT 1 FROM bots WHERE bot=? AND deleting', (bot,)).fetchone():
                 raise ValueError('not deleting')
             self._refuse_restoration(db, bot)
-            for table in ('mail', 'orphans', 'alarms', 'crons', 'waits', 'intents', 'grants', 'generations', 'externals'):
+            for table in ('mail', 'orphans', 'alarms', 'crons', 'waits', 'intents', 'grants', 'connectors', 'generations', 'externals'):
                 db.execute(f'DELETE FROM {table} WHERE bot=?', (bot,))
         with self.lock:
             if not self._truncate_wal():
@@ -587,8 +591,10 @@ class Control:
         return [{key: value for key, value in self._status_row(row).items() if key != 'registration_id'} for row in rows]
 
     @staticmethod
-    def _accept(db, bot, source, event_id, text, audience):
+    def _accept(db, bot, source, event_id, text, audience, *, mode='normal'):
         """Queue one message with its audience, which nothing changes afterwards."""
+        if mode not in TURN_MODES:
+            raise ValueError(f'bad turn mode: {mode}')
         if not event_id or not text.strip():
             raise ValueError('empty event')
         if audience != OWNER:  # two conversations can use the same event ID, and neither may get the message of the other
@@ -600,8 +606,8 @@ class Control:
                 raise EventConflict('event id reused with different content')
             return existing['seq']
         seq = db.execute('UPDATE bots SET tail=tail+1 WHERE bot=? RETURNING tail', (bot,)).fetchone()[0]
-        db.execute('INSERT INTO mail(bot,seq,source,event_id,text,attempt,audience) VALUES(?,?,?,?,?,1,?)',
-                   (bot, seq, source, event_id, text, audience))
+        db.execute('INSERT INTO mail(bot,seq,source,event_id,text,attempt,audience,mode) VALUES(?,?,?,?,?,1,?,?)',
+                   (bot, seq, source, event_id, text, audience, mode))
         return seq
 
     def accept(self, route, event_id, text, *, source='im', target=None, expected_bot=None, registration_id=None):
@@ -638,31 +644,37 @@ class Control:
             self._bound_owner(db, bot, route, registration_id)
             return {'bot': bot, 'seq': self._accept(db, bot, 'worker', item, message, OWNER)}
 
-    def schedule(self, bot, event_id, due, text):
+    def schedule(self, bot, event_id, due, text, *, mode='normal'):
+        if mode not in TURN_MODES:
+            raise ValueError(f'bad turn mode: {mode}')
         with self.transaction() as db:
             if not db.execute('SELECT 1 FROM bots WHERE bot=? AND NOT deleting', (bot,)).fetchone() or not event_id or not text.strip():
                 raise ValueError('bad alarm')
             if db.execute("SELECT 1 FROM mail WHERE bot=? AND source='alarm' AND event_id=?", (bot, event_id)).fetchone():
                 raise ValueError('alarm already fired')
-            db.execute('INSERT INTO alarms VALUES(?,?,?,?)', (bot, event_id, due, text))
+            db.execute('INSERT INTO alarms(bot,event_id,due,text,mode) VALUES(?,?,?,?,?)', (bot, event_id, due, text, mode))
             db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
 
     @staticmethod
     def _crons(db, bot):
-        return db.execute('''SELECT name,expression,text,due,rule FROM crons JOIN alarms
+        return db.execute('''SELECT name,expression,text,due,rule,crons.mode FROM crons JOIN alarms
                              ON alarms.bot=crons.bot AND alarms.event_id=crons.rule
                              WHERE crons.bot=? ORDER BY name''', (bot,)).fetchall()
 
     @staticmethod
     def _describe_cron(row):
-        return {'name': row['name'], 'expression': row['expression'], 'text': row['text'], 'next': cron.timestamp(row['due'])}
+        mode = row['mode'] or 'normal'
+        return {'name': row['name'], 'expression': row['expression'], 'text': row['text'],
+                'next': cron.timestamp(row['due']), **({'mode': mode} if mode != 'normal' else {})}
 
-    def add_cron(self, bot, name, expression, text):
+    def add_cron(self, bot, name, expression, text, *, mode='normal'):
         """Send the text at every match of a UTC cron expression.
 
         The next occurrence is a row in `alarms` under a random rule ID, so everything that looks at alarms sees it.
         Repeating the same command changes nothing.
         """
+        if mode not in TURN_MODES:
+            raise ValueError(f'bad turn mode: {mode}')
         if not isinstance(name, str) or not re.fullmatch('[a-z][a-z0-9-]{0,39}', name):
             raise ValueError('bad cron name')
         if not isinstance(text, str) or not text.strip():
@@ -674,16 +686,18 @@ class Control:
                 raise ValueError('unknown bot')
             rows = {row['name']: row for row in self._crons(db, bot)}
             if known := rows.get(name):
-                if (known['expression'], known['text']) != (schedule.expression, text):
+                if (known['expression'], known['text'], known['mode'] or 'normal') != (schedule.expression, text, mode):
                     raise ValueError('cron name in use: cancel it first')
                 return self._describe_cron(known)
             if len(rows) >= MAX_CRONS:
                 raise ValueError(f'a Bot has at most {MAX_CRONS} crons')
             rule = secrets.token_hex(16)
-            db.execute('INSERT OR REPLACE INTO crons VALUES(?,?,?,?)', (bot, name, schedule.expression, rule))
-            db.execute('INSERT INTO alarms VALUES(?,?,?,?)', (bot, rule, due, text))
+            db.execute('INSERT OR REPLACE INTO crons(bot,name,expression,rule,mode) VALUES(?,?,?,?,?)',
+                       (bot, name, schedule.expression, rule, mode))
+            db.execute('INSERT INTO alarms(bot,event_id,due,text,mode) VALUES(?,?,?,?,?)', (bot, rule, due, text, mode))
             db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
-        return {'name': name, 'expression': schedule.expression, 'text': text, 'next': cron.timestamp(due)}
+        return {'name': name, 'expression': schedule.expression, 'text': text, 'next': cron.timestamp(due),
+                **({'mode': mode} if mode != 'normal' else {})}
 
     def crons(self, bot):
         with self.lock:
@@ -758,7 +772,7 @@ class Control:
                 raise ValueError(f'a Bot has at most {MAX_WAITS} waits')
             rule = secrets.token_hex(16)
             db.execute('INSERT INTO waits VALUES(?,?,?,?,?)', (bot, name, hook, seconds, rule))
-            db.execute('INSERT INTO alarms VALUES(?,?,?,?)', (bot, rule, time.time() + seconds, text))
+            db.execute("INSERT INTO alarms(bot,event_id,due,text,mode) VALUES(?,?,?,?,'normal')", (bot, rule, time.time() + seconds, text))
             db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
             return self._describe_wait(next(row for row in self._waits(db, bot) if row['name'] == name))
 
@@ -791,12 +805,13 @@ class Control:
                     self._end_wait(db, bot, alarm['wait'], event_id, alarm['text'])
                     continue
                 if alarm['expression'] is None:
-                    self._accept(db, bot, 'alarm', event_id, alarm['text'], OWNER)
+                    self._accept(db, bot, 'alarm', event_id, alarm['text'], OWNER, mode=alarm['mode'] or 'normal')
                     db.execute('DELETE FROM alarms WHERE bot=? AND event_id=?', (bot, event_id))
                 else:
                     if not db.execute('''SELECT 1 FROM bots JOIN mail USING(bot) WHERE bot=? AND seq>ack
                                          AND source='cron' AND event_id GLOB ?''', (bot, event_id + ':*')).fetchone():
-                        self._accept(db, bot, 'cron', f'{event_id}:{int(alarm["due"])}', alarm['text'], OWNER)
+                        self._accept(db, bot, 'cron', f'{event_id}:{int(alarm["due"])}', alarm['text'], OWNER,
+                                     mode=alarm['mode'] or 'normal')
                     db.execute('UPDATE alarms SET due=? WHERE bot=? AND event_id=?',
                                (cron.parse(alarm['expression']).following(now), bot, event_id))
                 db.execute('UPDATE bots SET alarm_rev=alarm_rev+1 WHERE bot=?', (bot,))
@@ -950,14 +965,142 @@ class Control:
         except sqlite3.Error:
             return Delivery('unknown')
 
-    def grant(self, bot, name, url, token_file=None):
+    def grant(self, bot, name, url, token_file=None, *, policy='auto'):
         """Pre-authorize writes of a Bot to one target. The token stays in its file."""
         if not re.fullmatch('[a-z][a-z0-9-]{0,39}', name):
             raise ValueError('bad grant name')
+        if policy not in GRANT_POLICIES:
+            raise ValueError('policy must be auto, ask or deny')
         with self.transaction() as db:
             if not db.execute('SELECT 1 FROM bots WHERE bot=? AND NOT deleting', (bot,)).fetchone():
                 raise ValueError('unknown bot')
-            db.execute('INSERT OR REPLACE INTO grants VALUES(?,?,?,?)', (bot, name, url, token_file))
+            db.execute('INSERT OR REPLACE INTO grants(bot,name,url,token_file,policy) VALUES(?,?,?,?,?)',
+                       (bot, name, url, token_file, policy))
+
+    def grants(self, bot):
+        """List grants of a Bot without exposing token file paths."""
+        with self.lock:
+            return [{'name': row['name'], 'url': row['url'], 'has_token': bool(row['token_file']),
+                     'policy': row['policy'] or 'auto'}
+                    for row in self.db.execute('SELECT name,url,token_file,policy FROM grants WHERE bot=? ORDER BY name', (bot,))]
+
+    def add_connector(self, bot, name, base_url, token_file=None, *, read_prefixes, write_prefixes, policy='ask'):
+        """Configure an L7 connector for a Bot. The token stays in its file."""
+        if not isinstance(name, str) or not re.fullmatch('[a-z][a-z0-9-]{0,39}', name):
+            raise ValueError('bad connector name')
+        if policy not in GRANT_POLICIES:
+            raise ValueError('policy must be auto, ask or deny')
+        if isinstance(read_prefixes, (str, bytes)) or isinstance(write_prefixes, (str, bytes)):
+            raise TypeError('prefixes must be a sequence of strings')
+        reads = list(read_prefixes)
+        writes = list(write_prefixes)
+        if not all(isinstance(p, str) and p.startswith('/') for p in (*reads, *writes)):
+            raise ValueError('prefixes must start with /')
+        with self.transaction() as db:
+            if not db.execute('SELECT 1 FROM bots WHERE bot=? AND NOT deleting', (bot,)).fetchone():
+                raise ValueError('unknown bot')
+            db.execute('''INSERT OR REPLACE INTO connectors(bot,name,base_url,token_file,read_prefixes,write_prefixes,policy)
+                          VALUES(?,?,?,?,?,?,?)''',
+                       (bot, name, base_url, token_file, json.dumps(reads), json.dumps(writes), policy))
+
+    def connectors(self, bot):
+        """List connectors of a Bot without exposing token file paths."""
+        with self.lock:
+            return [{'name': row['name'], 'base_url': row['base_url'], 'has_token': bool(row['token_file']),
+                     'read_prefixes': json.loads(row['read_prefixes']), 'write_prefixes': json.loads(row['write_prefixes']),
+                     'policy': row['policy'] or 'ask'}
+                    for row in self.db.execute(
+                        'SELECT name,base_url,token_file,read_prefixes,write_prefixes,policy FROM connectors WHERE bot=? ORDER BY name',
+                        (bot,))]
+
+    def remove_connector(self, bot, name):
+        """Remove a configured connector from a Bot."""
+        with self.transaction() as db:
+            if db.execute('DELETE FROM connectors WHERE bot=? AND name=?', (bot, name)).rowcount != 1:
+                raise ValueError('unknown connector')
+
+    def prepare_connector_read(self, bot, boot, connector):
+        """Verify boot, active owner turn, and connector policy before an L7 read."""
+        with self.transaction() as db:
+            admitted = db.execute('SELECT registration_id FROM bots WHERE bot=? AND boot=?', (bot, boot)).fetchone()
+            if not admitted:
+                return False, 'not the current boot'
+            turn = db.execute('''SELECT imported,audience,mode FROM bots JOIN mail ON mail.bot=bots.bot AND seq=imported
+                                 WHERE bots.bot=? AND NOT deleting AND imported=ack+1''', (bot,)).fetchone()
+            if not turn:
+                return False, 'no turn in progress'
+            if turn['audience'] != OWNER:
+                return False, 'an external conversation has no connector access'
+            row = db.execute('''SELECT name,base_url,token_file,read_prefixes,write_prefixes,policy
+                                FROM connectors WHERE bot=? AND name=?''', (bot, connector)).fetchone()
+            if not row:
+                return False, 'unknown connector'
+            policy = row['policy'] or 'ask'
+            if policy == 'deny':
+                return False, 'blocked by connector policy: deny'
+            return True, {
+                'name': row['name'],
+                'base_url': row['base_url'],
+                'token_file': row['token_file'],
+                'read_prefixes': json.loads(row['read_prefixes']),
+                'write_prefixes': json.loads(row['write_prefixes']),
+                'policy': policy,
+            }
+
+    def prepare_connector_write(self, bot, boot, connector, method, norm_path, content):
+        """Verify, deduplicate, policy-gate, and fence a connector write in one transaction."""
+        resource = f'connector:{connector}:{method}:{norm_path}'
+        with self.transaction() as db:
+            admitted = db.execute('SELECT registration_id FROM bots WHERE bot=? AND boot=?', (bot, boot)).fetchone()
+            if not admitted:
+                return 'rejected', {'detail': 'not the current boot'}
+            turn = db.execute('''SELECT imported,audience,mode FROM bots JOIN mail ON mail.bot=bots.bot AND seq=imported
+                                 WHERE bots.bot=? AND NOT deleting AND imported=ack+1''', (bot,)).fetchone()
+            if not turn:
+                return 'rejected', {'detail': 'no turn in progress'}
+            if turn['audience'] != OWNER:
+                return 'rejected', {'detail': 'an external conversation has no connector access'}
+            row = db.execute('''SELECT base_url,token_file,write_prefixes,policy
+                                FROM connectors WHERE bot=? AND name=?''', (bot, connector)).fetchone()
+            if not row:
+                return 'rejected', {'detail': 'unknown connector'}
+            if not path_allowed(norm_path, json.loads(row['write_prefixes'])):
+                return 'rejected', {'detail': 'method or path not allowed for connector'}
+            intent = hashlib.sha256('\0'.join((admitted['registration_id'], str(turn['imported']), resource, content)).encode()).hexdigest()[:16]
+            known = db.execute("SELECT intent,state,detail FROM intents WHERE bot=? AND intent=? AND state!='rejected'",
+                               (bot, intent)).fetchone()
+            if known:
+                return known['state'], {'intent': known['intent'], 'detail': known['detail']}
+            now = time.time()
+            policy = row['policy'] or 'ask'
+            if policy == 'deny':
+                detail = 'blocked by connector policy: deny'
+                db.execute('''INSERT OR REPLACE INTO intents(bot,intent,seq,resource,content,state,detail,created_at,decided_at,decided_by)
+                              VALUES(?,?,?,?,?,'rejected',?,?,?,?)''',
+                           (bot, intent, turn['imported'], resource, content, detail, now, now, 'policy:deny'))
+                return 'rejected', {'intent': intent, 'detail': detail}
+            held = db.execute("SELECT intent FROM intents WHERE bot=? AND resource=? AND state IN ('sending','unknown')",
+                              (bot, resource)).fetchone()
+            if held:
+                return 'fenced', {'intent': intent, 'detail': f'write {held["intent"]} to this resource has no known outcome'}
+            turn_mode = turn['mode'] or 'normal'
+            if turn_mode == 'read_only':
+                detail = 'awaiting operator approval (read-only proactive turn)'
+                db.execute('''INSERT OR REPLACE INTO intents(bot,intent,seq,resource,content,state,detail,created_at,decided_at,decided_by)
+                              VALUES(?,?,?,?,?,'pending_approval',?,?,NULL,?)''',
+                           (bot, intent, turn['imported'], resource, content, detail, now, 'policy:read_only'))
+                return 'pending_approval', {'intent': intent, 'detail': detail}
+            if policy == 'ask':
+                detail = 'awaiting operator approval'
+                db.execute('''INSERT OR REPLACE INTO intents(bot,intent,seq,resource,content,state,detail,created_at,decided_at,decided_by)
+                              VALUES(?,?,?,?,?,'pending_approval',?,?,NULL,?)''',
+                           (bot, intent, turn['imported'], resource, content, detail, now, 'policy:ask'))
+                return 'pending_approval', {'intent': intent, 'detail': detail}
+            db.execute('''INSERT OR REPLACE INTO intents(bot,intent,seq,resource,content,state,detail,created_at,decided_at,decided_by)
+                          VALUES(?,?,?,?,?,'sending',NULL,?,NULL,NULL)''',
+                       (bot, intent, turn['imported'], resource, content, now))
+            return 'send', {'kind': 'connector', 'intent': intent, 'resource': resource, 'content': content,
+                            'base_url': row['base_url'], 'token_file': row['token_file']}
 
     def prepare(self, bot, boot, resource, content):
         """Everything that must hold before an external write, in one transaction.
@@ -976,13 +1119,13 @@ class Control:
             admitted = db.execute('SELECT registration_id FROM bots WHERE bot=? AND boot=?', (bot, boot)).fetchone()
             if not admitted:
                 return 'rejected', {'detail': 'not the current boot'}
-            turn = db.execute('''SELECT imported,audience FROM bots JOIN mail ON mail.bot=bots.bot AND seq=imported
+            turn = db.execute('''SELECT imported,audience,mode FROM bots JOIN mail ON mail.bot=bots.bot AND seq=imported
                                  WHERE bots.bot=? AND NOT deleting AND imported=ack+1''', (bot,)).fetchone()
             if not turn:
                 return 'rejected', {'detail': 'no turn in progress'}
             if turn['audience'] != OWNER:
                 return 'rejected', {'detail': 'an external conversation has no grant'}
-            grant = db.execute('SELECT url,token_file FROM grants WHERE bot=? AND name=?',
+            grant = db.execute('SELECT url,token_file,policy FROM grants WHERE bot=? AND name=?',
                                (bot, resource.partition('/')[0])).fetchone()
             if not grant:
                 return 'rejected', {'detail': 'no grant for this resource'}
@@ -993,21 +1136,47 @@ class Control:
                                (bot, intent, legacy)).fetchone()
             if known:
                 return known['state'], {'intent': known['intent'], 'detail': known['detail']}
+            now = time.time()
+            policy = grant['policy'] or 'auto'
+            if policy == 'deny':
+                detail = 'blocked by grant policy: deny'
+                db.execute('''INSERT OR REPLACE INTO intents(bot,intent,seq,resource,content,state,detail,created_at,decided_at,decided_by)
+                              VALUES(?,?,?,?,?,'rejected',?,?,?,?)''',
+                           (bot, intent, turn['imported'], resource, content, detail, now, now, 'policy:deny'))
+                return 'rejected', {'intent': intent, 'detail': detail}
             held = db.execute("SELECT intent FROM intents WHERE bot=? AND resource=? AND state IN ('sending','unknown')",
                               (bot, resource)).fetchone()
             if held:
                 return 'fenced', {'intent': intent, 'detail': f'write {held["intent"]} to this resource has no known outcome'}
-            db.execute("INSERT OR REPLACE INTO intents VALUES(?,?,?,?,?,'sending',NULL)",
-                       (bot, intent, turn['imported'], resource, content))
-            return 'send', {'intent': intent, **grant}
+            turn_mode = turn['mode'] or 'normal'
+            if turn_mode == 'read_only':
+                detail = 'awaiting operator approval (read-only proactive turn)'
+                db.execute('''INSERT OR REPLACE INTO intents(bot,intent,seq,resource,content,state,detail,created_at,decided_at,decided_by)
+                              VALUES(?,?,?,?,?,'pending_approval',?,?,NULL,?)''',
+                           (bot, intent, turn['imported'], resource, content, detail, now, 'policy:read_only'))
+                return 'pending_approval', {'intent': intent, 'detail': detail}
+            if policy == 'ask':
+                detail = 'awaiting operator approval'
+                db.execute('''INSERT OR REPLACE INTO intents(bot,intent,seq,resource,content,state,detail,created_at,decided_at,decided_by)
+                              VALUES(?,?,?,?,?,'pending_approval',?,?,NULL,?)''',
+                           (bot, intent, turn['imported'], resource, content, detail, now, 'policy:ask'))
+                return 'pending_approval', {'intent': intent, 'detail': detail}
+            db.execute('''INSERT OR REPLACE INTO intents(bot,intent,seq,resource,content,state,detail,created_at,decided_at,decided_by)
+                          VALUES(?,?,?,?,?,'sending',NULL,?,NULL,NULL)''',
+                       (bot, intent, turn['imported'], resource, content, now))
+            return 'send', {'intent': intent, 'url': grant['url'], 'token_file': grant['token_file']}
 
-    def settle(self, bot, intent, state, detail, held='sending'):
+    def settle(self, bot, intent, state, detail, held='sending', *, decided_by=None):
         """Record the outcome of a request, or with held='unknown' the decision of an operator."""
         if state not in ('accepted', 'rejected', 'unknown'):
             raise ValueError('expected accepted, rejected or unknown')
         with self.transaction() as db:
-            done = db.execute('UPDATE intents SET state=?,detail=? WHERE bot=? AND intent=? AND state=?',
-                              (state, detail, bot, intent, held))
+            if decided_by is not None or held == 'unknown':
+                done = db.execute('UPDATE intents SET state=?,detail=?,decided_at=?,decided_by=? WHERE bot=? AND intent=? AND state=?',
+                                  (state, detail, time.time(), decided_by or 'operator', bot, intent, held))
+            else:
+                done = db.execute('UPDATE intents SET state=?,detail=?,decided_at=? WHERE bot=? AND intent=? AND state=?',
+                                  (state, detail, time.time(), bot, intent, held))
             if done.rowcount != 1:
                 raise ValueError(f'no {held} write with this ID')
 
@@ -1015,3 +1184,75 @@ class Control:
         with self.lock:
             return [dict(row) for row in self.db.execute(
                 'SELECT intent,seq,resource,state,detail FROM intents WHERE bot=? ORDER BY seq,rowid', (bot,))]
+
+    def approvals(self, bot):
+        """Pending out-of-band write approvals for a Bot (includes content, never credentials)."""
+        with self.lock:
+            return [dict(row) for row in self.db.execute(
+                '''SELECT intent,seq,resource,content,state,detail,created_at,decided_at,decided_by
+                   FROM intents WHERE bot=? AND state='pending_approval' ORDER BY seq,rowid''', (bot,))]
+
+    def audit_intents(self, bot):
+        """Full audit log of external write intents for a Bot."""
+        with self.lock:
+            return [dict(row) for row in self.db.execute(
+                '''SELECT intent,seq,resource,content,state,detail,created_at,decided_at,decided_by
+                   FROM intents WHERE bot=? ORDER BY seq,rowid''', (bot,))]
+
+    def claim_approval(self, bot, intent, *, decided_by='operator'):
+        """Atomically transition a pending_approval intent to sending after re-checking grant/connector and fence."""
+        with self.transaction() as db:
+            if not db.execute('SELECT 1 FROM bots WHERE bot=? AND NOT deleting', (bot,)).fetchone():
+                raise ValueError('unknown bot')
+            row = db.execute("SELECT intent,resource,content FROM intents WHERE bot=? AND intent=? AND state='pending_approval'",
+                             (bot, intent)).fetchone()
+            if not row:
+                raise ValueError('no pending approval with this ID')
+            is_connector = row['resource'].startswith('connector:')
+            if is_connector:
+                parts = row['resource'].split(':', 3)
+                if len(parts) != 4:
+                    raise ValueError('bad connector resource')
+                _, connector_name, method, norm_path = parts
+                if method not in WRITE_METHODS:
+                    raise ValueError('method not allowed for connector')
+                connector = db.execute('SELECT base_url,token_file,write_prefixes,policy FROM connectors WHERE bot=? AND name=?',
+                                       (bot, connector_name)).fetchone()
+                if not connector:
+                    raise ValueError('unknown connector')
+                if (connector['policy'] or 'ask') == 'deny':
+                    raise ValueError('connector policy is deny')
+                if not path_allowed(norm_path, json.loads(connector['write_prefixes'])):
+                    raise ValueError('method or path not allowed for connector')
+            else:
+                grant = db.execute('SELECT url,token_file,policy FROM grants WHERE bot=? AND name=?',
+                                   (bot, row['resource'].partition('/')[0])).fetchone()
+                if not grant:
+                    raise ValueError('no grant for this resource')
+                if (grant['policy'] or 'auto') == 'deny':
+                    raise ValueError('grant policy is deny')
+            held = db.execute("SELECT intent FROM intents WHERE bot=? AND resource=? AND state IN ('sending','unknown')",
+                              (bot, row['resource'])).fetchone()
+            if held:
+                raise ValueError(f'write {held["intent"]} to this resource has no known outcome')
+            done = db.execute('''UPDATE intents SET state='sending',detail='approved; sending',decided_at=?,decided_by=?
+                                 WHERE bot=? AND intent=? AND state='pending_approval' ''',
+                              (time.time(), decided_by, bot, intent))
+            if done.rowcount != 1:
+                raise ValueError('no pending approval with this ID')
+            if is_connector:
+                return {'kind': 'connector', 'intent': row['intent'], 'resource': row['resource'], 'content': row['content'],
+                        'base_url': connector['base_url'], 'token_file': connector['token_file']}
+            return {'intent': row['intent'], 'resource': row['resource'], 'content': row['content'],
+                    'url': grant['url'], 'token_file': grant['token_file']}
+
+    def reject_approval(self, bot, intent, *, reason='rejected by operator', decided_by='operator'):
+        """Reject a pending_approval intent out-of-band without sending anything."""
+        detail = reason.strip() if isinstance(reason, str) and reason.strip() else 'rejected by operator'
+        with self.transaction() as db:
+            done = db.execute('''UPDATE intents SET state='rejected',detail=?,decided_at=?,decided_by=?
+                                 WHERE bot=? AND intent=? AND state='pending_approval' ''',
+                              (detail, time.time(), decided_by, bot, intent))
+            if done.rowcount != 1:
+                raise ValueError('no pending approval with this ID')
+            return {'bot': bot, 'intent': intent, 'state': 'rejected', 'detail': detail, 'decided_by': decided_by}

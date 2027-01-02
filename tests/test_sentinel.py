@@ -398,7 +398,10 @@ def test_a_late_answer_for_a_deleted_bot_does_not_settle_its_replacement(broker,
 @pytest.mark.parametrize('state', ['accepted', 'unknown', 'sending', 'rejected'])
 def test_a_replayed_turn_finds_a_write_stored_before_ids_named_the_registration(broker, target, state):
     legacy = hashlib.sha256(b'heron\x001\x00tracker/issue-7\x00done').hexdigest()[:16]
-    broker.store.db.execute("INSERT INTO intents VALUES('heron',?,1,'tracker/issue-7','done',?,'before')", (legacy, state))
+    broker.store.db.execute(
+        "INSERT INTO intents(bot,intent,seq,resource,content,state,detail) VALUES('heron',?,1,'tracker/issue-7','done',?,'before')",
+        (legacy, state),
+    )
     answer = propose(broker, 'heron', 'tracker/issue-7', 'done')
     if state == 'rejected':
         assert answer['status'] == 'accepted' and answer['intent'] != legacy

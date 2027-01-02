@@ -548,7 +548,7 @@ def test_a_local_backend_offers_no_cloud_retry(service, monkeypatch):
 def test_options_and_profile_changes(service):
     policy = {'avatar': 'panda', 'model': 'fixture', 'skills': ['translate'], 'tools': ['memory_search']}
     assert service.execute('options') == {'model': None, 'tools': ['read_file', 'write_file', 'memory_add',
-                                                                  'memory_search', 'external_write']}
+                                                                  'memory_search', 'external_write', 'connector_call']}
     for unsupported in ({**policy, 'model': 'host'}, {**policy, 'tools': ['bash']}, None):
         with pytest.raises(ValueError):
             service.execute('register', 'new', 'other', 'New', '', unsupported)

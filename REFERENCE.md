@@ -110,7 +110,7 @@ The host removes the key from its own environment at the first start of a unit. 
 
 ### Recurring messages
 
-`bot cron <bot> <name> '<expression>' <text>` queues the text at every match of the expression, with source `cron`, and wakes a stopped unit like an alarm. Only the operator CLI can add, list or cancel a rule; the desk and the IM bridge cannot. A rule grants nothing: its message waits for the same owner check, order and grants as any other. The reply stays in the host.
+`bot cron <bot> <name> '<expression>' <text> [--read-only]` queues the text at every match of the expression, with source `cron`, and wakes a stopped unit like an alarm. Only the operator CLI can add, list or cancel a rule; the desk and the IM bridge cannot. A rule grants nothing: its message waits for the same owner check, order and grants as any other. The reply stays in the host. With `--read-only` (also supported on `bot alarm <bot> <event_id> <seconds> <text> --read-only`), the host forces `mode='read_only'` for that proactive turn: any external write proposed during the turn is held out-of-band as `pending_approval` with zero outbound HTTP, even if its grant uses policy `auto`.
 
 An expression has five fields, always in UTC:
 
@@ -377,11 +377,19 @@ A unit holds no credential of an external system. It proposes a write with the `
 
 ```sh
 bot grant heron tracker https://tracker.example/hook /path/to/token-file   # the token file is optional
+bot grant heron tracker https://tracker.example/hook --policy ask          # auto (default), ask, or deny
+bot grants heron                                                           # lists grants without token file paths
 bot send chat-1 msg-9 'post tracker/issue-7 shipped'   # post is a command of the fixture model only
-bot intents heron        # every write with its state
+bot intents heron                                                          # every write with its state
+bot approvals heron                                                        # pending_approval writes with content
+bot approve-intent heron <intent>                                          # approve & dispatch off the command lock
+bot reject-intent heron <intent> --reason 'not needed'                     # reject without sending
+bot audit-intents heron                                                    # full audit trail with actor & timestamps
 ```
 
-A grant pre-authorizes one Bot for one target. The resource of a write is `<grant>/<key>`, and the key separates what can conflict, for example one issue. The target gets a POST with `intent`, `resource` and `content` as JSON, `Authorization: Bearer <token>` and the intent as `Idempotency-Key`. The URL must use https, except on loopback.
+A grant pre-authorizes one Bot for one target with a policy of `auto` (default, existing behavior), `ask` (every write is held out-of-band in `pending_approval` until approved by the operator or verified owner), or `deny` (immediately recorded as `rejected` with zero outbound HTTP). The resource of a write is `<grant>/<key>`, and the key separates what can conflict, for example one issue. The target gets a POST with `intent`, `resource` and `content` as JSON, `Authorization: Bearer <token>` and the intent as `Idempotency-Key`. The URL must use https, except on loopback.
+
+On a turn marked `--read-only` (from `cron --read-only` or `alarm --read-only`), the host overrides even `auto` grants and holds every proposed write as `pending_approval` (`decided_by='policy:read_only'`). The Sentinel unit listener exposes only `POST /v1/writes`; approvals and rejections are accepted only out-of-band through the operator CLI (`host.py` / `botctl approvals|approve|reject`) or the authenticated Desk routes (`/approvals`, `/approve`, `/reject`, `/audit`). An approved intent is claimed atomically (`pending_approval -> sending`) inside the command lock, then dispatched asynchronously in a Sentinel daemon thread so a slow target cannot stall other host commands.
 
 Before a request leaves, one `control.db` transaction checks that the request comes from the unit that is admitted now, that the Bot is not being deleted and is in a turn of its [owner](#owner-and-external-conversations), that a grant covers the resource, and that no earlier write to the resource is unsettled. The same transaction marks the write `sending`.
 
@@ -396,6 +404,7 @@ The host admits a unit at every start and stores a random boot ID for the Bot in
 | The target answered 2xx | `accepted` | The unit gets the `id` of the response, nothing else from its body. |
 | No connection, or the target answered 4xx | `rejected` | Nothing was written. The Bot may propose it again. |
 | Timeout, broken connection, 3xx, 5xx, or the host stopped during the request | `unknown` | The resource is fenced: every write to it is refused. Other resources, other Bots and chat go on. |
+| Grant policy is `ask`, or proactive turn is `read_only` | `pending_approval` | Nothing was sent. Held out-of-band until approved (`approve-intent` / `/approve`) or rejected (`reject-intent` / `/reject`). |
 
 A turn that is replayed after a crash proposes the same write again. It gets the recorded state and no second request. An `unknown` write stays so across restarts until the operator has looked at the target:
 
@@ -405,7 +414,29 @@ bot intent heron <intent> accepted      # it arrived
 bot intent heron <intent> rejected      # it did not arrive; the Bot may propose it again
 ```
 
-Limits: a grant covers every write to its target, so there is no per-write approval and no rate limit. The host does not block the network of a unit; the boundary is that the unit has no credential. The same text for the same resource twice in one turn is one write. A target that sends its response very slowly holds that resource for as long. `delete` removes the grants and the stored writes of a Bot; it does not undo what a target already received. A write belongs to the turn that is open when the host handles it, because the request names no Run. On the first attempt of a turn, a Run that proposes a write before the host has recorded its import gets `no turn in progress`. On a replayed turn the turn is already open, so such a write is sent before the import of the new Run is recorded. A Run that a client started on a native route of the Gateway writes under the open turn. There is no single-use ticket per write.
+Limits: `auto` grants cover every write to their target without per-write approval or rate limit (use `--policy ask` or `--read-only` proactive turns for per-write approval). The host does not block the network of a unit; the boundary is that the unit has no credential. The same text for the same resource twice in one turn is one write. A target that sends its response very slowly holds that resource for as long. `delete` removes the grants and the stored writes of a Bot; it does not undo what a target already received. A write belongs to the turn that is open when the host handles it, because the request names no Run. On the first attempt of a turn, a Run that proposes a write before the host has recorded its import gets `no turn in progress`. On a replayed turn the turn is already open, so such a write is sent before the import of the new Run is recorded. A Run that a client started on a native route of the Gateway writes under the open turn. There is no single-use ticket per write.
+
+### Host-brokered L7 connectors
+
+For SaaS APIs that need both reads and writes without placing credentials inside a unit, configure a named L7 connector (`bot_host/units/connector_proxy.py`). The unit calls `connector_call` over the per-boot `CONNECTOR_URL` / `CONNECTOR_KEY` loopback listener (`POST /v1/connectors/call`); it never sees `token_file` or the Bearer token, and cannot approve its own held writes.
+
+```sh
+bot connector heron github https://api.github.com /path/to/github-token --preset github --policy ask
+bot connector heron custom https://api.example.com /path/to/token --read-prefix /v1/items --write-prefix /v1/items --policy auto
+bot connectors heron                                                       # lists connectors without token file paths
+bot remove-connector heron github
+```
+
+- **Presets.** `github` (read `/repos/`, `/search/`, `/user`; write `/repos/`), `feishu` (read `/open-apis/im/v1/`, `/open-apis/docx/v1/`, `/open-apis/calendar/v4/`, `/open-apis/bitable/v1/`; write `/open-apis/im/v1/messages`, `/open-apis/docx/v1/`, `/open-apis/calendar/v4/`), and `webhook` (default when neither `--preset` nor explicit prefixes are given; read/write `/`). Default policy is `ask`.
+- **L7 boundary.** Subpaths reject traversal (`..`), multi-pass percent-encoding (`%2e%2e`, `%252e%252e`), encoded slashes/backslashes (`%2f`, `%5c`), empty segments (`//`), authority/query/fragment delimiters (`@`, `:`, `?`, `#`), and control characters. Prefix matching is segment-boundary only (`/repos/acme/app` does not match `/repos/acme/app-evil`). HTTPS is required except on loopback, and redirects (`3xx`) are never followed.
+- **Reads vs writes.** `GET` and `HEAD` reads are allowed during `--read-only` proactive turns (`policy != 'deny'`), capped at 256 KiB with raw token scrubbing on `2xx`; non-`2xx` upstream bodies are suppressed. `POST`, `PUT`, `PATCH`, and `DELETE` route through Sentinel's `intents` ledger as `connector:<name>:<METHOD>:<path>`, enforcing `read_only` / `ask` `pending_approval` holds, `deny` audit rows, per-resource fences, and asynchronous `Idempotency-Key` dispatch via `approve-intent` / Desk `/approve`. External (`ext-*`) conversations have no connector access, and Kubernetes units do not expose `connector_call`.
+
+### Desk Approvals & Activity Inbox
+
+The standalone console (`bot_host/desk/desk.html`) includes a header view switcher (**对话** / **待审批 (N)** / **审计动态**):
+
+- **待审批** polls `POST /approvals` with signature-gated DOM updates and per-intent draft preservation so typing a rejection reason is never interrupted. Cards render both `connector:<name>:<METHOD>:<path>` and `<grant>/<key>` intents with policy trigger tags, formatted JSON payloads, and **批准执行** (`/approve`) / **拒绝** (`/reject`) controls.
+- **审计动态** fetches `POST /audit` and joins `/history` `seq → source` labels (`cron`, `alarm`, `web`, `im`) alongside state badges, `decided_by` actors, details, and timestamps. All dynamic content is inserted via `textContent` with no HTML injection sinks, preserving the single `<a>` link and existing chat selectors.
 
 ## Ownership and recovery
 
