@@ -4,19 +4,91 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bot 工作台 · DeerFlow</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f6f6f1;color:#203532;font:15px/1.55 system-ui,sans-serif}
-body,form,header{display:flex}aside{padding:26px 18px;width:285px;border-right:1px solid #dfe4de}
-main{flex:1;min-width:0;background:white;height:100dvh;display:flex;flex-direction:column}
-header{align-items:center;justify-content:space-between;border-bottom:1px solid #edf0ee;padding:20px 5%}
-h1,h2{font-size:19px;margin:0}a{color:#216756;text-decoration:none}form{gap:6px}#create{margin:24px 0 16px}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:#f6f6f1;color:#203532;font:15px/1.55 system-ui,-apple-system,sans-serif}
+body,form,header{display:flex}
+aside{padding:26px 18px;width:285px;border-right:1px solid #dfe4de;flex-shrink:0}
+main{flex:1;min-width:0;background:#fff;height:100dvh;display:flex;flex-direction:column}
+header{align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;border-bottom:1px solid #edf0ee;padding:18px 5%}
+.head-title{min-width:0;flex:1 1 180px}
+.head-actions{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+h1,h2{font-size:19px;margin:0;overflow-wrap:anywhere}
+a{color:#216756;text-decoration:none;white-space:nowrap;font-size:14px}
+a:hover{text-decoration:underline}
+form{gap:6px}
+#create{margin:24px 0 16px}
 input,button{font:inherit;padding:10px 13px;border:1px solid #d2ddd8;border-radius:10px;min-width:0}
-input{flex:1}button{cursor:pointer;background:#18604e;color:white;border:0;white-space:nowrap}button:disabled{opacity:.45}
+input{flex:1;background:#fff;color:#203532}
+input:focus,button:focus-visible{outline:2px solid #18604e;outline-offset:1px}
+button{cursor:pointer;background:#18604e;color:#fff;border:0;white-space:nowrap}
+button:hover:not(:disabled){background:#134c3e}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.secondary{background:#fff;color:#203532;border:1px solid #c9d5d0}
+button.secondary:hover:not(:disabled){background:#f2f5f3}
 nav button{display:block;text-align:left;width:100%;background:none;color:inherit;overflow:hidden;text-overflow:ellipsis}
-nav button[aria-pressed=true],nav button:hover{background:#dcebe2}small,#phase{color:#647874}
-#messages,#send,#notice{width:min(90%,760px);margin:0 auto}#messages{flex:1;overflow:auto;padding:28px 0}
+nav button[aria-pressed=true],nav button:hover{background:#dcebe2}
+small,#phase{color:#647874}
+#views{display:flex;align-items:center;gap:4px;padding:3px;background:#f2f4ef;border:1px solid #e2e7e1;border-radius:12px}
+#views button{padding:6px 12px;border-radius:9px;background:transparent;color:#3d5450;font-size:14px;font-weight:500}
+#views button:hover:not(:disabled){background:#e6ece7}
+#views button[aria-pressed=true]{background:#fff;color:#18604e;box-shadow:0 1px 2px rgba(32,53,50,.08)}
+#tab-approvals.has-pending{color:#8a4f00;font-weight:600}
+#tab-approvals.has-pending[aria-pressed=false]{background:#fdf3dc}
+#tab-approvals.has-pending[aria-pressed=true]{background:#fff8e8;color:#7a4500;box-shadow:0 1px 2px rgba(138,79,0,.14)}
+#messages,#send,#notice,#approvals,#audit{width:min(90%,780px);margin:0 auto}
+#messages,#approvals,#audit{flex:1;overflow:auto;padding:24px 0}
 p{white-space:pre-wrap;overflow-wrap:anywhere;width:fit-content;max-width:85%;padding:12px 17px;background:#f4f5f2;border-radius:16px}
-.user{background:#e1f2eb;margin-left:auto}#notice{color:#a03926}#send{padding:16px 0 30px}
-@media(max-width:660px){body{flex-direction:column;height:100dvh}aside{width:auto;padding:12px}#create{margin:8px 0}nav{display:flex;overflow:auto}nav button{width:auto;flex:none}main{min-height:0}}
+.user{background:#e1f2eb;margin-left:auto}
+#notice{color:#a03926;font-size:14px;padding:4px 0}
+#notice:empty{display:none}
+#send{padding:16px 0 30px}
+.panel-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:14px}
+.panel-title{font-size:15px;font-weight:600;color:#203532}
+.panel-sub{font-size:13px;color:#647874}
+.empty{padding:36px 20px;text-align:center;color:#647874;background:#f8f9f6;border:1px dashed #d7dfd9;border-radius:14px;font-size:14px}
+.card-list{display:flex;flex-direction:column;gap:14px}
+.card{border:1px solid #dfe5e0;border-radius:14px;background:#fbfcfa;padding:16px 18px;display:flex;flex-direction:column;gap:10px}
+.card-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.resource{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;font-size:14px}
+.res-scope{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;background:#e8eeea;color:#203532;font-size:12px;font-weight:600}
+.res-path{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:#203532;overflow-wrap:anywhere}
+.method{display:inline-flex;align-items:center;padding:2px 7px;border-radius:6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;font-weight:700;letter-spacing:.02em;border:1px solid transparent}
+.method-GET{background:#e1f2eb;color:#18604e;border-color:#c2e2d5}
+.method-POST{background:#e3eff2;color:#1a5260;border-color:#c3dce2}
+.method-PUT,.method-PATCH{background:#fdf3dc;color:#8a5a00;border-color:#f0d8a8}
+.method-DELETE{background:#fbeee9;color:#9e3523;border-color:#efc9be}
+.meta{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;font-size:12.5px;color:#647874}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:500;border:1px solid transparent;white-space:nowrap}
+.tag-readonly{background:#fbeee9;color:#9e3523;border-color:#efc9be}
+.tag-ask{background:#fdf3dc;color:#8a5a00;border-color:#f0d8a8}
+.tag-neutral{background:#eef2f1;color:#435854;border-color:#d5dedb}
+.state-pending_approval{background:#fdf3dc;color:#8a5a00;border-color:#f0d8a8}
+.state-sending{background:#eef2f1;color:#435854;border-color:#d5dedb}
+.state-accepted{background:#e1f2eb;color:#18604e;border-color:#c2e2d5}
+.state-rejected{background:#fbeee9;color:#9e3523;border-color:#efc9be}
+.state-unknown{background:#f3eef8;color:#5f3f7a;border-color:#dfd2eb}
+.payload{margin:0;padding:12px 14px;background:#f3f5f1;border:1px solid #e3e8e2;border-radius:10px;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#203532;overflow:auto;max-height:260px;white-space:pre-wrap;overflow-wrap:anywhere}
+.controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:2px}
+.controls input{flex:1 1 200px;padding:8px 12px;font-size:14px}
+.controls button{padding:8px 14px;font-size:14px}
+.detail{font-size:13px;color:#3d5450;background:#f4f6f3;border-radius:8px;padding:7px 10px;overflow-wrap:anywhere}
+details summary{cursor:pointer;font-size:12.5px;color:#216756;user-select:none;width:fit-content}
+details[open] summary{margin-bottom:6px}
+@media(max-width:660px){
+  body{flex-direction:column;height:100dvh}
+  aside{width:auto;padding:12px;border-right:0;border-bottom:1px solid #dfe4de}
+  #create{margin:8px 0}
+  nav{display:flex;overflow:auto;gap:4px}
+  nav button{width:auto;flex:none}
+  main{min-height:0}
+  header{padding:12px 5%;gap:10px}
+  .head-actions{width:100%;justify-content:space-between}
+  #views{flex:1;justify-content:space-between}
+  #views button{flex:1;text-align:center;padding:6px 8px;font-size:13px}
+  .controls button{flex:1}
+}
 </style>
 <aside>
 <h1>DeerFlow · Bots</h1>
@@ -25,44 +97,330 @@ p{white-space:pre-wrap;overflow-wrap:anywhere;width:fit-content;max-width:85%;pa
 <nav aria-label="我的 Bot"></nav>
 </aside>
 <main>
-<header><div><h2>创建第一个 Bot</h2><small id="phase"></small></div><a href="http://localhost:2026/workspace/chats/new" target="_blank" rel="noopener noreferrer">传统 Thread ↗</a></header>
+<header>
+  <div class="head-title"><h2>创建第一个 Bot</h2><small id="phase"></small></div>
+  <div class="head-actions">
+    <div id="views" role="group" aria-label="视图切换">
+      <button type="button" id="tab-chat" aria-pressed="true">对话</button>
+      <button type="button" id="tab-approvals" aria-pressed="false">待审批</button>
+      <button type="button" id="tab-audit" aria-pressed="false">审计动态</button>
+    </div>
+    <a href="http://localhost:2026/workspace/chats/new" target="_blank" rel="noopener noreferrer">传统 Thread ↗</a>
+  </div>
+</header>
 <section id="messages" aria-live="polite"></section>
+<section id="approvals" hidden aria-label="待审批列表"></section>
+<section id="audit" hidden aria-label="审计动态列表"></section>
 <div id="notice" role="alert"></div>
 <form id="send"><input aria-label="消息" maxlength="1500" required placeholder="发送消息，试试 remember cedar 或 recall" disabled><button disabled>发送</button></form>
 </main>
 <script>
 const find = selector => document.querySelector(selector);
-const messages = find('#messages'), notice = find('#notice'), composer = find('#send');
-let route = sessionStorage.getItem('route'), revision = 0, sending = false;
-let previous = '', menu = '';
+const messages = find('#messages'), approvals = find('#approvals'), audit = find('#audit');
+const notice = find('#notice'), composer = find('#send');
+const tabChat = find('#tab-chat'), tabApprovals = find('#tab-approvals'), tabAudit = find('#tab-audit');
+let route = sessionStorage.getItem('route'), activeBot = '', view = 'chat';
+let revision = 0, sending = false;
+let previous = '', menu = '', approvalsSig = '', auditSig = '', sourcesSig = '';
+let pendingCount = 0;
 const drafts = new Map();
+const reasonDrafts = new Map();
+const acting = new Set();
+let sources = new Map();
+
+const SOURCE_LABELS = {cron:'定时巡检', alarm:'定时提醒', web:'Web', im:'IM'};
+const STATE_LABELS = {
+  pending_approval:'待审批',
+  sending:'执行中',
+  accepted:'已执行',
+  rejected:'已拒绝',
+  unknown:'结果未知',
+};
+const POLICY_LABELS = {
+  'policy:read_only':['唯读巡检拦截', 'tag-readonly'],
+  'policy:ask':['策略要求审批', 'tag-ask'],
+  'policy:deny':['策略拒绝', 'tag-readonly'],
+};
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
 async function api(path, data = {}) {
   const response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
-  if (!response.ok) throw new Error(response.status === 409 ? '名称重复或会话已失效，请检查后重试。' : '请求失败，请检查 Bot Host 和输入内容。');
+  if (!response.ok) {
+    if (response.status === 409) {
+      throw new Error(path === '/approve' || path === '/reject'
+        ? '操作未生效：该请求可能已处理、资源被围栏锁定，或会话已失效。'
+        : '名称重复或会话已失效，请检查后重试。');
+    }
+    throw new Error('请求失败，请检查 Bot Host 和输入内容。');
+  }
   return response.json();
 }
-function select(next) {
-  if (route !== next) {
+
+function setView(nextView, shouldRefresh = true) {
+  view = nextView;
+  tabChat.setAttribute('aria-pressed', String(view === 'chat'));
+  tabApprovals.setAttribute('aria-pressed', String(view === 'approvals'));
+  tabAudit.setAttribute('aria-pressed', String(view === 'audit'));
+  messages.hidden = view !== 'chat';
+  composer.hidden = view !== 'chat';
+  approvals.hidden = view !== 'approvals';
+  audit.hidden = view !== 'audit';
+  if (shouldRefresh) {
+    notice.textContent = '';
+    refresh();
+  }
+}
+
+function updateApprovalBadge(count) {
+  pendingCount = count;
+  tabApprovals.textContent = count > 0 ? `待审批 (${count})` : '待审批';
+  tabApprovals.classList.toggle('has-pending', count > 0);
+}
+
+function select(next, botName = '') {
+  if (route !== next || activeBot !== botName) {
     route = next;
+    activeBot = botName;
     sessionStorage.setItem('route', route);
     composer.elements[0].value = drafts.get(route)?.text || '';
     messages.replaceChildren();
+    approvals.replaceChildren();
+    audit.replaceChildren();
     previous = '';
+    approvalsSig = '';
+    auditSig = '';
+    sourcesSig = '';
+    sources = new Map();
+    updateApprovalBadge(0);
   }
 }
+
 function bubble(text, style) {
-  const item = document.createElement('p');
-  item.textContent = text;
-  item.className = style;
+  const item = el('p', style, text);
   messages.append(item);
 }
+
+function parseResource(resource) {
+  const raw = String(resource || '');
+  const connector = raw.match(/^connector:([^:]+):([A-Za-z]+):(.*)$/);
+  if (connector) {
+    return {kind:'connector', connector:connector[1], method:connector[2].toUpperCase(), path:connector[3] || '/'};
+  }
+  const slash = raw.indexOf('/');
+  if (slash > 0) {
+    return {kind:'grant', grant:raw.slice(0, slash), key:raw.slice(slash + 1)};
+  }
+  return {kind:'raw', raw};
+}
+
+function renderResource(resource) {
+  const parsed = parseResource(resource);
+  const wrap = el('div', 'resource');
+  if (parsed.kind === 'connector') {
+    wrap.append(el('span', 'res-scope', parsed.connector));
+    const methodBadge = el('span', `method method-${parsed.method}`, parsed.method);
+    wrap.append(methodBadge);
+    wrap.append(el('span', 'res-path', parsed.path));
+  } else if (parsed.kind === 'grant') {
+    wrap.append(el('span', 'res-scope', parsed.grant));
+    wrap.append(el('span', 'res-path', parsed.key));
+  } else {
+    wrap.append(el('span', 'res-path', parsed.raw));
+  }
+  return wrap;
+}
+
+function formatPayload(content) {
+  const raw = content === null || content === undefined ? '' : String(content);
+  if (!raw) return '';
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === 'object') {
+      return JSON.stringify(parsed, null, 2);
+    }
+  } catch {}
+  return raw;
+}
+
+function formatTime(epochSeconds) {
+  if (typeof epochSeconds !== 'number' || !Number.isFinite(epochSeconds)) return '';
+  const date = new Date(epochSeconds * 1000);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = n => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function renderEmpty(container, text) {
+  container.replaceChildren(el('div', 'empty', text));
+}
+
+function renderPanelHead(title, sub) {
+  const head = el('div', 'panel-head');
+  head.append(el('div', 'panel-title', title));
+  if (sub) head.append(el('div', 'panel-sub', sub));
+  return head;
+}
+
+async function decide(bot, intent, action, approveBtn, rejectBtn, reasonInput) {
+  const key = `${bot}:${intent}`;
+  if (acting.has(key)) return;
+  acting.add(key);
+  approveBtn.disabled = true;
+  rejectBtn.disabled = true;
+  notice.textContent = '';
+  try {
+    const body = {bot, intent};
+    if (action === 'reject') {
+      const reason = reasonInput.value.trim();
+      if (reason) body.reason = reason;
+    }
+    await api(action === 'approve' ? '/approve' : '/reject', body);
+    reasonDrafts.delete(key);
+    approvalsSig = '';
+    auditSig = '';
+    await refresh();
+  } catch (error) {
+    notice.textContent = error.message;
+    approveBtn.disabled = false;
+    rejectBtn.disabled = false;
+    approvalsSig = '';
+  } finally {
+    acting.delete(key);
+  }
+}
+
+function renderApprovals(bot, items) {
+  const sig = JSON.stringify([bot, items, [...acting].filter(key => key.startsWith(`${bot}:`))]);
+  if (sig === approvalsSig) return;
+  approvalsSig = sig;
+  if (!items.length) {
+    renderEmpty(approvals, '当前没有待审批的外部写入。');
+    return;
+  }
+  const list = el('div', 'card-list');
+  for (const item of items) {
+    const key = `${bot}:${item.intent}`;
+    const card = el('article', 'card');
+    card.dataset.intent = item.intent;
+
+    const top = el('div', 'card-top');
+    top.append(renderResource(item.resource));
+    const policyInfo = POLICY_LABELS[item.decided_by];
+    const policyLabel = policyInfo ? policyInfo[0] : (item.decided_by || '待审批');
+    const policyClass = policyInfo ? policyInfo[1] : 'tag-neutral';
+    const tag = el('span', `badge ${policyClass}`, policyLabel);
+    if (item.decided_by) tag.title = item.decided_by;
+    top.append(tag);
+    card.append(top);
+
+    const meta = el('div', 'meta');
+    meta.append(el('span', 'mono', `#${item.seq}`));
+    const shortId = el('span', 'mono', String(item.intent).slice(0, 12));
+    shortId.title = item.intent;
+    meta.append(shortId);
+    const created = formatTime(item.created_at);
+    if (created) meta.append(el('span', '', created));
+    card.append(meta);
+
+    if (item.content !== null && item.content !== undefined && String(item.content) !== '') {
+      card.append(el('pre', 'payload', formatPayload(item.content)));
+    }
+
+    const controls = el('div', 'controls');
+    const reasonInput = el('input');
+    reasonInput.type = 'text';
+    reasonInput.placeholder = '拒绝原因（可选）';
+    reasonInput.setAttribute('aria-label', '拒绝原因');
+    reasonInput.value = reasonDrafts.get(key) || '';
+    reasonInput.oninput = () => reasonDrafts.set(key, reasonInput.value);
+
+    const approveBtn = el('button', '', '批准执行');
+    approveBtn.type = 'button';
+    const rejectBtn = el('button', 'secondary', '拒绝');
+    rejectBtn.type = 'button';
+    const busy = acting.has(key);
+    approveBtn.disabled = busy;
+    rejectBtn.disabled = busy;
+
+    approveBtn.onclick = () => decide(bot, item.intent, 'approve', approveBtn, rejectBtn, reasonInput);
+    rejectBtn.onclick = () => decide(bot, item.intent, 'reject', approveBtn, rejectBtn, reasonInput);
+
+    controls.append(reasonInput, approveBtn, rejectBtn);
+    card.append(controls);
+    list.append(card);
+  }
+  approvals.replaceChildren(renderPanelHead('待审批队列', `${items.length} 项等待确认`), list);
+}
+
+function renderAudit(bot, items) {
+  const sig = JSON.stringify([bot, items, sourcesSig]);
+  if (sig === auditSig) return;
+  auditSig = sig;
+  if (!items.length) {
+    renderEmpty(audit, '暂无外部写入记录。');
+    return;
+  }
+  const list = el('div', 'card-list');
+  const ordered = [...items].reverse();
+  for (const item of ordered) {
+    const card = el('article', 'card');
+    card.dataset.intent = item.intent;
+    card.dataset.state = item.state;
+
+    const top = el('div', 'card-top');
+    top.append(renderResource(item.resource));
+    const stateText = STATE_LABELS[item.state] ? `${STATE_LABELS[item.state]} · ${item.state}` : String(item.state);
+    const stateClass = STATE_LABELS[item.state] ? `state-${item.state}` : 'tag-neutral';
+    top.append(el('span', `badge ${stateClass}`, stateText));
+    card.append(top);
+
+    const meta = el('div', 'meta');
+    const source = sources.get(item.seq);
+    if (source) {
+      meta.append(el('span', 'badge tag-neutral', SOURCE_LABELS[source] || source));
+    }
+    meta.append(el('span', 'mono', `#${item.seq}`));
+    const shortId = el('span', 'mono', String(item.intent).slice(0, 12));
+    shortId.title = item.intent;
+    meta.append(shortId);
+    if (item.decided_by) {
+      meta.append(el('span', 'mono', item.decided_by));
+    }
+    const created = formatTime(item.created_at);
+    if (created) meta.append(el('span', '', `创建 ${created}`));
+    const decided = formatTime(item.decided_at);
+    if (decided) meta.append(el('span', '', `决策 ${decided}`));
+    card.append(meta);
+
+    if (item.detail) {
+      card.append(el('div', 'detail', item.detail));
+    }
+
+    if (item.content !== null && item.content !== undefined && String(item.content) !== '') {
+      const details = document.createElement('details');
+      details.append(el('summary', '', '查看载荷'));
+      details.append(el('pre', 'payload', formatPayload(item.content)));
+      card.append(details);
+    }
+
+    list.append(card);
+  }
+  audit.replaceChildren(renderPanelHead('审计动态', `共 ${items.length} 条记录`), list);
+}
+
 async function refresh(next) {
   const token = ++revision;
   try {
     const bots = await api('/bots');
     if (token !== revision) return;
     const active = bots.find(bot => bot.route === (next || route)) || bots[0];
-    select(active?.route || '');
+    select(active?.route || '', active?.bot || '');
     find('h2').textContent = active?.bot || '创建第一个 Bot';
     find('#phase').textContent = active?.phase || '在左侧输入名称，创建独立对话。';
     for (const field of composer.elements) field.disabled = !active || sending;
@@ -70,25 +428,60 @@ async function refresh(next) {
     if (signature !== menu) {
       menu = signature;
       find('nav').replaceChildren(...bots.map(bot => {
-        const button = document.createElement('button');
-        button.textContent = bot.bot;
-        button.setAttribute('aria-pressed', bot.route === route);
+        const button = el('button', '', bot.bot);
+        button.type = 'button';
+        button.setAttribute('aria-pressed', String(bot.route === route));
         button.onclick = () => refresh(bot.route);
         return button;
       }));
     }
-    if (!active) return;
-    const rows = await api('/history', {route});
-    if (token !== revision || JSON.stringify(rows) === previous) return;
-    previous = JSON.stringify(rows);
-    messages.replaceChildren();
-    for (const row of rows) {
-      bubble(row.text, 'user');
-      bubble(row.reply ?? '等待回复…', 'reply');
+    if (!active) {
+      renderEmpty(approvals, '当前没有待审批的外部写入。');
+      renderEmpty(audit, '暂无外部写入记录。');
+      return;
     }
-    messages.scrollTop = messages.scrollHeight;
+
+    const currentRoute = route;
+    const currentBot = active.bot;
+    const [rows, pending] = await Promise.all([
+      api('/history', {route:currentRoute}),
+      api('/approvals', {bot:currentBot}),
+    ]);
+    if (token !== revision) return;
+
+    const nextSources = new Map();
+    for (const row of rows) {
+      if (row.seq !== undefined && row.source) nextSources.set(row.seq, row.source);
+    }
+    sources = nextSources;
+    sourcesSig = JSON.stringify([...sources.entries()]);
+
+    updateApprovalBadge(pending.length);
+    renderApprovals(currentBot, pending);
+
+    const rowsSig = JSON.stringify(rows);
+    if (rowsSig !== previous) {
+      previous = rowsSig;
+      messages.replaceChildren();
+      for (const row of rows) {
+        bubble(row.text, 'user');
+        bubble(row.reply ?? '等待回复…', 'reply');
+      }
+      messages.scrollTop = messages.scrollHeight;
+    }
+
+    if (view === 'audit') {
+      const log = await api('/audit', {bot:currentBot});
+      if (token !== revision) return;
+      renderAudit(currentBot, log);
+    }
   } catch (error) { notice.textContent = error.message; }
 }
+
+tabChat.onclick = () => setView('chat');
+tabApprovals.onclick = () => setView('approvals');
+tabAudit.onclick = () => setView('audit');
+
 find('#create').onsubmit = async event => {
   event.preventDefault();
   const form = event.target;
@@ -96,6 +489,7 @@ find('#create').onsubmit = async event => {
   try {
     const created = await api('/create', {name:form.elements[0].value});
     form.reset();
+    setView('chat', false);
     await refresh(created.route);
   } catch (error) { notice.textContent = error.message; }
 };
