@@ -14,7 +14,7 @@ from bot_host.edge.server import request_host
 from bot_host.ledger.control import CLIENT_ID
 from bot_host.ledger.policy import validate_policy
 
-ROUTES = ('/bots', '/options', '/create', '/update', '/delete', '/history', '/send', '/handoff', '/retry', '/stream', '/items', '/item', '/files', '/file')
+ROUTES = ('/bots', '/options', '/create', '/update', '/delete', '/history', '/send', '/handoff', '/retry', '/stream', '/items', '/item', '/files', '/file', '/approvals', '/approve', '/reject', '/audit')
 REFUSALS = {'denied': 403, 'stale': 412, 'full': 422, 'unavailable': 503, 'unknown': 504}
 FILE_FAILURES = {'invalid': 400, 'missing': 404, 'unknown_bot': 409, 'large': 413, 'unsupported': 501, 'unavailable': 503}
 
@@ -273,6 +273,20 @@ class Desk(BaseHTTPRequestHandler):
                     if data.keys() != set(fields):
                         return self.send_error(400)
                     command = [self.path[1:], *(data[name] for name in fields)]
+                case '/approvals' | '/audit':
+                    if data.keys() != {'bot'} or not data['bot']:
+                        return self.send_error(400)
+                    command = ['approvals' if self.path == '/approvals' else 'audit-intents', data['bot']]
+                case '/approve':
+                    if data.keys() != {'bot', 'intent'} or not data['bot'] or not data['intent']:
+                        return self.send_error(400)
+                    command = ['approve-intent', data['bot'], data['intent']]
+                case '/reject':
+                    if data.keys() not in ({'bot', 'intent'}, {'bot', 'intent', 'reason'}) or not data['bot'] or not data['intent']:
+                        return self.send_error(400)
+                    command = ['reject-intent', data['bot'], data['intent']]
+                    if 'reason' in data:
+                        command.extend(['--reason', data['reason']])
                 case '/handoff':
                     command = ['handoff', data['route'], data['id'], data['text'], data['bot'], data['display_name']]
                 case '/send':

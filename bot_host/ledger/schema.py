@@ -122,3 +122,15 @@ def migrate(db, transaction, owned):
         db.execute('UPDATE bots SET registration_id=? WHERE bot=?', (secrets.token_hex(32), row['bot']))
     if not any(row['name'] == 'alarm_rev' for row in db.execute('PRAGMA table_info(bots)')):
         db.execute('ALTER TABLE bots ADD COLUMN alarm_rev INTEGER NOT NULL DEFAULT 0')
+    if not any(row['name'] == 'policy' for row in db.execute('PRAGMA table_info(grants)')):
+        db.execute("ALTER TABLE grants ADD COLUMN policy TEXT NOT NULL DEFAULT 'auto'")
+    intent_cols = {row['name'] for row in db.execute('PRAGMA table_info(intents)')}
+    for column, ddl in (('created_at', 'REAL'), ('decided_at', 'REAL'), ('decided_by', 'TEXT')):
+        if column not in intent_cols:
+            db.execute(f'ALTER TABLE intents ADD COLUMN {column} {ddl}')
+    if not any(row['name'] == 'mode' for row in db.execute('PRAGMA table_info(crons)')):
+        db.execute("ALTER TABLE crons ADD COLUMN mode TEXT NOT NULL DEFAULT 'normal'")
+    if not any(row['name'] == 'mode' for row in db.execute('PRAGMA table_info(alarms)')):
+        db.execute("ALTER TABLE alarms ADD COLUMN mode TEXT NOT NULL DEFAULT 'normal'")
+    if not any(row['name'] == 'mode' for row in db.execute('PRAGMA table_info(mail)')):
+        db.execute("ALTER TABLE mail ADD COLUMN mode TEXT NOT NULL DEFAULT 'normal'")

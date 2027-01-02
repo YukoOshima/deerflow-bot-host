@@ -47,6 +47,44 @@ VISIT_WAIT = 180
 VISIT_ANSWER = 60
 
 
+def _parse_grant_args(rest):
+    """Parse optional token_file and --policy auto|ask|deny from grant arguments."""
+    token_file = None
+    policy = None
+    index = 0
+    while index < len(rest):
+        arg = rest[index]
+        if arg == '--policy':
+            if policy is not None or index + 1 >= len(rest):
+                raise ValueError('expected a single --policy auto|ask|deny')
+            policy = rest[index + 1]
+            index += 2
+        elif isinstance(arg, str) and not arg.startswith('--') and token_file is None:
+            token_file = arg
+            index += 1
+        else:
+            raise ValueError('unexpected grant argument')
+    return token_file, 'auto' if policy is None else policy
+
+
+def _parse_mode_flag(rest):
+    """Parse optional --read-only flag for alarms and crons."""
+    if not rest:
+        return 'normal'
+    if rest == ('--read-only',):
+        return 'read_only'
+    raise ValueError('expected optional --read-only')
+
+
+def _parse_reason_flag(rest, default):
+    """Parse optional --reason <text> flag for reject-intent."""
+    if not rest:
+        return default
+    if len(rest) == 2 and rest[0] == '--reason' and isinstance(rest[1], str):
+        return rest[1]
+    raise ValueError('expected optional --reason <text>')
+
+
 class Resolved(dict):
     """A policy that the catalog confirmed without the command lock, for the registration that had the name before."""
     registration_id = None
@@ -375,13 +413,27 @@ class Host:
             case ['create', client_id, name, instructions, *policy]:
                 return self.create(account, client_id, name, instructions, *policy)
             case (['update' | 'delete' | 'retry' | 'stream', str() as bot, str(), *_] | ['history', str(), str() as bot]
-                  | ['web', str(), str(), str(), str() as bot] | ['handoff', str(), str(), str(), str() as bot, str()]):
+                  | ['web', str(), str(), str(), str() as bot] | ['handoff', str(), str(), str(), str() as bot, str()]
+                  | ['approvals' | 'audit-intents', str() as bot]
+                  | ['approve-intent', str() as bot, str()]
+                  | ['reject-intent', str() as bot, str(), *_]):
                 if self.store.account(bot) != account:
                     raise ValueError('unknown bot')
             case ['history' | 'web', *_] if account is None:
                 pass
             case _:
                 raise ValueError('not a desk command')
+        if command[0] == 'approve-intent':
+            if len(command) != 3 or not command[2]:
+                raise ValueError('expected approve-intent <bot> <intent>')
+            actor = f'owner:{account}' if account is not None else 'owner'
+            return self.sentinel.approve(command[1], command[2], decided_by=actor)
+        if command[0] == 'reject-intent':
+            if len(command) < 3 or not command[2]:
+                raise ValueError('expected reject-intent <bot> <intent> [--reason <text>]')
+            actor = f'owner:{account}' if account is not None else 'owner'
+            reason = _parse_reason_flag(tuple(command[3:]), f'rejected by {actor}')
+            return self.store.reject_approval(command[1], command[2], reason=reason, decided_by=actor)
         if command[0] == 'update':
             if len(command) != 7 or not isinstance(command[6], str):
                 raise ValueError('a desk update must name the profile version that it edits')
@@ -669,11 +721,13 @@ class Host:
                 return self.store.add_external(bot, route)
             case 'externals', (str() as bot,):
                 return self.store.externals(bot)
-            case 'alarm', (bot, event_id, seconds, text):
-                self.store.schedule(bot, event_id, time.time()+int(seconds), text)
-                return {'scheduled': event_id}
-            case 'cron', (str() as bot, str() as name, str() as expression, str() as text):
-                return self.store.add_cron(bot, name, expression, text)
+            case 'alarm', (bot, event_id, seconds, text, *rest):
+                mode = _parse_mode_flag(tuple(rest))
+                self.store.schedule(bot, event_id, time.time()+int(seconds), text, mode=mode)
+                return {'scheduled': event_id, 'mode': mode} if mode == 'read_only' else {'scheduled': event_id}
+            case 'cron', (str() as bot, str() as name, str() as expression, str() as text, *rest):
+                mode = _parse_mode_flag(tuple(rest))
+                return self.store.add_cron(bot, name, expression, text, mode=mode)
             case 'crons', (str() as bot,):
                 return self.store.crons(bot)
             case 'cancel-cron', (str() as bot, str() as name):
@@ -721,13 +775,26 @@ class Host:
                 return self.store.personas(bot)
             case 'receipt', (bot, seq):
                 return self.store.receipt(bot, int(seq))
-            case 'grant', (bot, name, url, *token_file) if len(token_file) < 2:
-                self.store.grant(bot, name, *sentinel.target(url, *token_file))
-                return {'bot': bot, 'grant': name}
+            case 'grant', (str() as bot, str() as name, str() as url, *rest):
+                token_file, policy = _parse_grant_args(tuple(rest))
+                target_url, target_token = sentinel.target(url, token_file)
+                self.store.grant(bot, name, target_url, target_token, policy=policy)
+                return {'bot': bot, 'grant': name, **({'policy': policy} if policy != 'auto' else {})}
+            case 'grants', (str() as bot,):
+                return self.store.grants(bot)
             case 'intents', (bot,):
                 return self.store.intents(bot)
+            case 'approvals', (str() as bot,):
+                return self.store.approvals(bot)
+            case 'audit-intents', (str() as bot,):
+                return self.store.audit_intents(bot)
+            case 'approve-intent', (str() as bot, str() as intent):
+                return self.sentinel.approve(bot, intent, decided_by='operator')
+            case 'reject-intent', (str() as bot, str() as intent, *rest):
+                reason = _parse_reason_flag(tuple(rest), 'rejected by operator')
+                return self.store.reject_approval(bot, intent, reason=reason, decided_by='operator')
             case 'intent', (bot, intent, 'accepted' | 'rejected' as decision):
-                self.store.settle(bot, intent, decision, 'settled by the operator', held='unknown')
+                self.store.settle(bot, intent, decision, 'settled by the operator', held='unknown', decided_by='operator')
                 return {'bot': bot, 'intent': intent, 'state': decision}
             case 'retired-snapshots', ():
                 return self.sweeper.report()
@@ -745,7 +812,7 @@ class Host:
                         for row in rows if (pump := self.pumps.get(row['bot']))]
             case _:
                 raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, rescue-sync, discard-sync, personas, send, web, external, externals, alarm, cron, crons, cancel-cron, wait, waits, cancel-wait, items, item, history, '
-                                 'receipt, im-binding, im-registrations, im-send, im-receipt, grant, intents, intent, retired-snapshots, forget-snapshots, status or delete; see REFERENCE, OWNER and SNAPSHOTS')
+                                 'receipt, im-binding, im-registrations, im-send, im-receipt, grant, grants, intents, intent, approvals, audit-intents, approve-intent, reject-intent, retired-snapshots, forget-snapshots, status or delete; see REFERENCE, OWNER and SNAPSHOTS')
 
 
 def parse_args(argv=None):
@@ -756,6 +823,9 @@ def parse_args(argv=None):
     parser.add_argument('--owner-gateway', help='classic Gateway origin; serve verifies the owner of every Bot there')
     parser.add_argument('--self-enroll', action='store_true', help='serve lets every account of that Gateway enroll itself on the Bots page')
     parser.add_argument('--confirm', action='store_true', help='confirm discarding unsynced remote files for discard-sync')
+    parser.add_argument('--policy', choices=('auto', 'ask', 'deny'), help='Sentinel approval policy for grant')
+    parser.add_argument('--read-only', action='store_true', help='enforce read-only proactive mode for cron or alarm')
+    parser.add_argument('--reason', help='reason for rejecting a pending write intent')
     parser.add_argument('command', nargs='+')
     return parser.parse_args(argv)
 
@@ -778,7 +848,15 @@ def main():
             Path(path).unlink(missing_ok=True)
             host.close()
     else:
-        command = [*args.command, '--confirm'] if args.confirm else args.command
+        command = list(args.command)
+        if args.confirm:
+            command.append('--confirm')
+        if args.policy is not None:
+            command.extend(['--policy', args.policy])
+        if args.read_only:
+            command.append('--read-only')
+        if args.reason is not None:
+            command.extend(['--reason', args.reason])
         response = request_host(path, command)
         print(json.dumps(response, ensure_ascii=False))
         if isinstance(response, dict) and 'error' in response:

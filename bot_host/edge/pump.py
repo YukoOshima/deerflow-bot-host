@@ -333,6 +333,8 @@ class Pump(threading.Thread):
                'event': {key: event[key] for key in ('thread', 'bot', 'seq', 'source', 'text', 'run_id', 'attempt')}}
         if event['audience'] != OWNER:
             job['event']['external'] = True
+        elif event.get('mode') == 'read_only':
+            job['event']['mode'] = 'read_only'
         if event['run_id'] and event['run_id'] == self.timed_run:
             job['deadline'] = self.deadline
         with subprocess.Popen(process.command('bot_host.edge.consumer'), stdin=subprocess.PIPE,

@@ -522,6 +522,15 @@ def command_line():
     discarding = commands.add_parser('discard-sync', help='start discarding unsynced veFaaS sandbox files and stop a blocked Bot in its worker')
     discarding.add_argument('bot')
     discarding.add_argument('--confirm', action='store_true', required=True, help='confirm irreversible discard of unsynced files')
+    approvals_cmd = commands.add_parser('approvals', help='list pending out-of-band external write approvals for a Bot')
+    approvals_cmd.add_argument('bot')
+    approve_cmd = commands.add_parser('approve', help='approve and asynchronously dispatch a pending external write intent')
+    approve_cmd.add_argument('bot')
+    approve_cmd.add_argument('intent')
+    reject_cmd = commands.add_parser('reject', help='reject a pending external write intent without sending it')
+    reject_cmd.add_argument('bot')
+    reject_cmd.add_argument('intent')
+    reject_cmd.add_argument('--reason', help='optional rejection reason recorded in the audit log')
     saving = commands.add_parser('backup', help='archive the state of a stopped instance')
     saving.add_argument('target', type=Path)
     defining = commands.add_parser('service', help='print a service definition')
@@ -552,6 +561,24 @@ def main():
                 command = (['rescue-sync', arguments.bot] if arguments.command == 'rescue-sync'
                            else ['discard-sync', arguments.bot, '--confirm'])
                 answer = request(instance, command, timeout=120)
+                print(json.dumps(answer, indent=1))
+                if isinstance(answer, dict) and 'error' in answer:
+                    sys.exit(1)
+            case 'approvals':
+                answer = request(instance, ['approvals', arguments.bot], timeout=30)
+                print(json.dumps(answer, indent=1))
+                if isinstance(answer, dict) and 'error' in answer:
+                    sys.exit(1)
+            case 'approve':
+                answer = request(instance, ['approve-intent', arguments.bot, arguments.intent], timeout=30)
+                print(json.dumps(answer, indent=1))
+                if isinstance(answer, dict) and 'error' in answer:
+                    sys.exit(1)
+            case 'reject':
+                command = ['reject-intent', arguments.bot, arguments.intent]
+                if arguments.reason is not None:
+                    command.extend(['--reason', arguments.reason])
+                answer = request(instance, command, timeout=30)
                 print(json.dumps(answer, indent=1))
                 if isinstance(answer, dict) and 'error' in answer:
                     sys.exit(1)

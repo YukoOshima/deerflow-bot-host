@@ -1794,7 +1794,7 @@ def test_a_snapshot_is_refused_before_any_pod_is_requested(cluster, slept, case,
     statement = {
         'never booted': 'DELETE FROM generations', 'no volume': 'UPDATE cloud_units SET volume=NULL',
         'waiting mail': 'UPDATE bots SET tail=tail+1', 'failed boot': 'UPDATE generations SET issued=issued+1',
-        'deleting': 'UPDATE bots SET deleting=1', 'due alarm': "INSERT INTO alarms VALUES('heron','one',1,'wake')",
+        'deleting': 'UPDATE bots SET deleting=1', 'due alarm': "INSERT INTO alarms(bot,event_id,due,text) VALUES('heron','one',1,'wake')",
         'other volume': "UPDATE cloud_units SET volume='pv-other'", 'stale boot': "UPDATE bots SET boot='stale'",
     }.get(case)
     if statement:
@@ -1841,7 +1841,7 @@ def test_operator_commands_leave_the_recovery_of_the_ledger_to_the_host(cluster,
     store.close()
     api.close()
     edit(state, "UPDATE bots SET boot='boot-' || bot",
-         "INSERT INTO intents SELECT bot,'one',1,'tracker/issue-7','text','sending',NULL FROM bots")
+         "INSERT INTO intents(bot,intent,seq,resource,content,state,detail) SELECT bot,'one',1,'tracker/issue-7','text','sending',NULL FROM bots")
     crashed = host_state(state)
     assert crashed == ([('crane', 'boot-crane'), ('heron', 'boot-heron')], [('crane', 'sending', None), ('heron', 'sending', None)])
     record = state / 'units/heron.boot'
@@ -2094,7 +2094,7 @@ def test_an_alarm_that_comes_due_meanwhile_leaves_the_snapshot_unrecorded(cluste
 
     def late(*arguments):
         check(*arguments)
-        edit(state, "INSERT INTO alarms VALUES('heron','one',1,'wake')")
+        edit(state, "INSERT INTO alarms(bot,event_id,due,text) VALUES('heron','one',1,'wake')")
 
     monkeypatch.setattr(cloud_snapshot, 'check_archive', late)
     result = take(state, unit)
@@ -2352,7 +2352,7 @@ def test_a_preflight_verifies_the_snapshot_of_a_lost_volume_and_changes_nothing(
     store.close()
     api.close()
     edit(state, "UPDATE bots SET boot='boot-crane' WHERE bot='crane'",
-         "INSERT INTO intents VALUES('crane','one',1,'tracker/issue-7','text','sending',NULL)",
+         "INSERT INTO intents(bot,intent,seq,resource,content,state,detail) VALUES('crane','one',1,'tracker/issue-7','text','sending',NULL)",
          'ALTER TABLE bots DROP COLUMN alarm_rev')
     before = footprint(cluster, state)
     handlers = Mock()
