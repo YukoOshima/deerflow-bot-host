@@ -524,6 +524,8 @@ def command_line():
     discarding.add_argument('--confirm', action='store_true', required=True, help='confirm irreversible discard of unsynced files')
     approvals_cmd = commands.add_parser('approvals', help='list pending out-of-band external write approvals for a Bot')
     approvals_cmd.add_argument('bot')
+    connectors_cmd = commands.add_parser('connectors', help='list configured L7 connectors for a Bot without token file paths')
+    connectors_cmd.add_argument('bot')
     approve_cmd = commands.add_parser('approve', help='approve and asynchronously dispatch a pending external write intent')
     approve_cmd.add_argument('bot')
     approve_cmd.add_argument('intent')
@@ -566,6 +568,11 @@ def main():
                     sys.exit(1)
             case 'approvals':
                 answer = request(instance, ['approvals', arguments.bot], timeout=30)
+                print(json.dumps(answer, indent=1))
+                if isinstance(answer, dict) and 'error' in answer:
+                    sys.exit(1)
+            case 'connectors':
+                answer = request(instance, ['connectors', arguments.bot], timeout=30)
                 print(json.dumps(answer, indent=1))
                 if isinstance(answer, dict) and 'error' in answer:
                     sys.exit(1)

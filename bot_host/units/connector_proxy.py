@@ -192,7 +192,7 @@ def send_connector_write(row):
 
     if response.is_success:
         try:
-            provider_id = _scrub(str(response.json()['id'])[:200], token)
+            provider_id = _scrub(str(response.json()['id']), token)[:200]
         except (ValueError, KeyError, TypeError):
             provider_id = f'HTTP {response.status_code}'
         return 'accepted', provider_id
@@ -321,19 +321,29 @@ class ConnectorProxy:
                     return {'status': 'rejected', 'detail': f'HTTP {response.status_code}'}
                 if method == 'HEAD':
                     return {'status': 'ok', 'http_status': response.status_code, 'body': ''}
+                token_pad = min(len(token.encode('utf-8')), 4096) if token else 0
+                read_limit = MAX_RESPONSE_BYTES + token_pad
                 buf = bytearray()
+                truncated = False
                 for chunk in response.iter_bytes():
                     if not chunk:
                         continue
-                    remaining = MAX_RESPONSE_BYTES - len(buf)
+                    remaining = read_limit - len(buf)
                     if remaining <= 0:
+                        truncated = True
                         break
-                    buf.extend(chunk[:remaining])
+                    if len(chunk) > remaining:
+                        buf.extend(chunk[:remaining])
+                        truncated = True
+                        break
+                    buf.extend(chunk)
                 status_code = response.status_code
         except httpx.HTTPError as error:
             return {'status': 'rejected', 'detail': f'not sent: {type(error).__name__}'}
 
         scrubbed = _scrub(bytes(buf).decode('utf-8', errors='replace'), token)
+        if truncated:
+            return {'status': 'ok', 'http_status': status_code, 'body': scrubbed[:MAX_RESPONSE_BYTES]}
         try:
             parsed = json.loads(scrubbed)
             return {'status': 'ok', 'http_status': status_code, 'body': parsed}
