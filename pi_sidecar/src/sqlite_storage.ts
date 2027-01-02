@@ -939,6 +939,59 @@ export class MemoryProxyClient {
 		return Array.isArray(data.results) ? data.results : [];
 	}
 
+	async recallContext(params: {
+		query: string;
+		threadId: string;
+		agentName?: string | null;
+		maxTokens?: number;
+		timeoutMs?: number;
+		signal?: AbortSignal;
+	}): Promise<string> {
+		const timeoutSignal = AbortSignal.timeout(params.timeoutMs ?? 3000);
+		const signal = params.signal ? AbortSignal.any([timeoutSignal, params.signal]) : timeoutSignal;
+		try {
+			const res = await fetch(this.endpointRecall, {
+				method: "POST",
+				headers: this.headers(),
+				body: JSON.stringify({
+					unit_scope: this.unitScope,
+					query: params.query,
+					thread_id: params.threadId,
+					agent_name: params.agentName ?? null,
+					max_tokens: params.maxTokens ?? 2000,
+				}),
+				signal,
+			});
+			if (!res.ok) {
+				return "";
+			}
+			const payload = (await res.json()) as {
+				rendered?: unknown;
+				entries?: unknown;
+			};
+			if (!payload || typeof payload !== "object") {
+				return "";
+			}
+			const rendered = typeof payload.rendered === "string" ? payload.rendered.trim() : "";
+			if (rendered) {
+				return rendered;
+			}
+			if (Array.isArray(payload.entries)) {
+				return payload.entries
+					.map((entry) =>
+						entry && typeof entry === "object" && typeof (entry as Record<string, unknown>).text === "string"
+							? String((entry as Record<string, unknown>).text).trim()
+							: "",
+					)
+					.filter(Boolean)
+					.join("\n");
+			}
+			return "";
+		} catch {
+			return "";
+		}
+	}
+
 	async submitBatch(row: OutboxRow, timeoutMs = 5000): Promise<{ status: string; receipt_id: string }> {
 		const res = await fetch(this.endpointBatch, {
 			method: "POST",

@@ -94,8 +94,29 @@ export const EXTERNAL_AGENT = "external";
 export const EXTERNAL_FAILURE = "Sorry, I could not answer this message.";
 export const WORKSPACE_VIRTUAL_ROOT = "/mnt/user-data";
 export const DEFAULT_NOTE_VIRTUAL_PATH = "/mnt/user-data/workspace/note.txt";
+export const OV_RECALL_TIMEOUT_MS = 3000;
+export const OV_RECALL_MAX_TOKENS = 2000;
+const MAX_RECALLED_RUNS = 64;
 const ALLOWED_USER_DATA_SUBDIRS = new Set(["workspace", "uploads", "outputs"]);
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * Extract the owner's latest prompt text for OpenViking recall, matching
+ * `_extract_owner_prompt_query()` in `unit/bot.py`.
+ */
+export function extractOwnerPromptQuery(rawText: string): string {
+	if (!rawText) return "";
+	let raw = rawText;
+	const prefixMatch = /(?:IM|Web): /.exec(raw);
+	if (prefixMatch) {
+		raw = raw.slice(prefixMatch.index + prefixMatch[0].length);
+	}
+	const endIdx = raw.indexOf("--- END USER INPUT ---");
+	if (endIdx >= 0) {
+		raw = raw.slice(0, endIdx);
+	}
+	return raw.trim();
+}
 
 export interface BotPolicy {
 	readonly model?: string;
@@ -1340,6 +1361,8 @@ export class PiBotUnitHarness {
 	readonly outboxFlusher: OutboxFlusher | null;
 
 	private readonly conversationToThread = new Map<number, { threadId: string; audience: "owner" | "external" }>();
+	private readonly activeOwnerRuns = new Map<string, { runId: string; userText: string }>();
+	private readonly recalledRuns = new Map<string, string>();
 	private readonly activeRunPromises = new Set<Promise<void>>();
 	private drainState: "active" | "draining" | "drained" = "active";
 	private closed = false;
@@ -1361,6 +1384,8 @@ export class PiBotUnitHarness {
 		memoryClient: MemoryProxyClient | null;
 		outboxFlusher: OutboxFlusher | null;
 		conversationToThread: Map<number, { threadId: string; audience: "owner" | "external" }>;
+		activeOwnerRuns: Map<string, { runId: string; userText: string }>;
+		recalledRuns: Map<string, string>;
 		log: (line: string) => void;
 	}) {
 		this.unitRoot = params.unitRoot;
@@ -1378,6 +1403,8 @@ export class PiBotUnitHarness {
 		this.memoryClient = params.memoryClient;
 		this.outboxFlusher = params.outboxFlusher;
 		this.conversationToThread = params.conversationToThread;
+		this.activeOwnerRuns = params.activeOwnerRuns;
+		this.recalledRuns = params.recalledRuns;
 		this.log = params.log;
 	}
 
@@ -1406,6 +1433,9 @@ export class PiBotUnitHarness {
 				: null;
 
 		const conversationToThread = new Map<number, { threadId: string; audience: "owner" | "external" }>();
+		const activeOwnerRuns = new Map<string, { runId: string; userText: string }>();
+		const recalledRuns = new Map<string, string>();
+		let unitRef: PiBotUnitHarness | null = null;
 		// Rehydrate existing thread -> conversation bindings from SQLite across reboots BEFORE `Harness.open`.
 		const existingThreadRows = options.bundle.rawDb
 			.prepare("SELECT thread_id, conversation_id, audience FROM bot_unit_threads")
@@ -1416,6 +1446,51 @@ export class PiBotUnitHarness {
 				audience: row.audience,
 			});
 		}
+
+		const recallOwnerContext = async (
+			convId: ConversationId,
+			abortSignal?: AbortSignal,
+		): Promise<string | undefined> => {
+			if (memoryClient === null || unitRef?.isDraining) {
+				return undefined;
+			}
+			const info = conversationToThread.get(Number(convId));
+			if (
+				!info ||
+				info.audience !== "owner" ||
+				!info.threadId.startsWith("bot-") ||
+				isExternalThread(info.threadId)
+			) {
+				return undefined;
+			}
+			const activeRun = activeOwnerRuns.get(info.threadId);
+			if (activeRun && recalledRuns.has(activeRun.runId)) {
+				const cached = recalledRuns.get(activeRun.runId) ?? "";
+				return cached || undefined;
+			}
+			const query = extractOwnerPromptQuery(activeRun?.userText ?? "");
+			if (!query) {
+				return undefined;
+			}
+			const recalled = await memoryClient.recallContext({
+				query,
+				threadId: info.threadId,
+				agentName: null,
+				maxTokens: OV_RECALL_MAX_TOKENS,
+				timeoutMs: OV_RECALL_TIMEOUT_MS,
+				signal: abortSignal,
+			});
+			if (activeRun && !abortSignal?.aborted) {
+				if (recalledRuns.size >= MAX_RECALLED_RUNS) {
+					const oldestKey = recalledRuns.keys().next().value;
+					if (oldestKey !== undefined) {
+						recalledRuns.delete(oldestKey);
+					}
+				}
+				recalledRuns.set(activeRun.runId, recalled);
+			}
+			return recalled || undefined;
+		};
 
 		const ownerTools = createOwnerTools({
 			unitRoot: options.unitRoot,
@@ -1438,7 +1513,12 @@ export class PiBotUnitHarness {
 
 		const ownerExtension = defineExtension({
 			name: "bot-owner",
-			sections: [section("persona", () => ownerPersona)],
+			sections: [
+				section("persona", () => ownerPersona),
+				section("openviking_memory", async (input, context) =>
+					recallOwnerContext(input.conversationId, context.abortSignal),
+				),
+			],
 			tools: ownerTools.allTools,
 		});
 
@@ -1528,8 +1608,11 @@ export class PiBotUnitHarness {
 			memoryClient,
 			outboxFlusher,
 			conversationToThread,
+			activeOwnerRuns,
+			recalledRuns,
 			log,
 		});
+		unitRef = unit;
 
 		const resumeInflight =
 			options.resumeInflightOnStartup !== false && options.abortOrphansOnStartup !== true;
@@ -1571,6 +1654,9 @@ export class PiBotUnitHarness {
 			}
 			const conv = await this.getOrCreateConversation(run.thread_id, audience);
 			const userText = run.user_text ?? "";
+			if (audience === "owner") {
+				this.activeOwnerRuns.set(run.thread_id, { runId: run.run_id, userText });
+			}
 			const submissionPromise = conv.submit(
 				{
 					type: "input",
@@ -1725,6 +1811,9 @@ export class PiBotUnitHarness {
 
 		this.log(`Run ${run.run_id}: streaming with modes ['messages-tuple', 'values']`);
 
+		if (audience === "owner") {
+			this.activeOwnerRuns.set(threadId, { runId: run.run_id, userText: prefixedText });
+		}
 		let submissionPromise: ReturnType<Conversation["submit"]>;
 		try {
 			submissionPromise = conv.submit(
@@ -1737,6 +1826,7 @@ export class PiBotUnitHarness {
 				BACKGROUND_CONTEXT,
 			);
 		} catch (err) {
+			this.clearActiveOwnerRun(threadId, run.run_id);
 			await this.bundle.control.completeRunError(
 				run.run_id,
 				err instanceof Error ? err.message : String(err),
@@ -1769,6 +1859,14 @@ export class PiBotUnitHarness {
 		}
 
 		return toRunSummary(run);
+	}
+
+	private clearActiveOwnerRun(threadId: string, runId: string): void {
+		this.recalledRuns.delete(runId);
+		const active = this.activeOwnerRuns.get(threadId);
+		if (active?.runId === runId) {
+			this.activeOwnerRuns.delete(threadId);
+		}
 	}
 
 	private async driveSubmissionToCompletion(params: {
@@ -1886,6 +1984,8 @@ export class PiBotUnitHarness {
 				params.runId,
 				err instanceof Error ? err.message : String(err),
 			);
+		} finally {
+			this.clearActiveOwnerRun(params.threadId, params.runId);
 		}
 	}
 

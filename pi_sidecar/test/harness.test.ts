@@ -32,6 +32,7 @@ import {
 
 import {
 	EXTERNAL_FAILURE,
+	extractOwnerPromptQuery,
 	NotebookDoc,
 	openUnitDurableSession,
 	PiBotUnitHarness,
@@ -872,6 +873,220 @@ print("ACQUIRED")`,
 			await harness2.close(BACKGROUND_CONTEXT);
 			await bundle2.close();
 		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("automatically recalls OpenViking context once per owner turn, fails open on error, and skips ext-*", async () => {
+		assert.equal(extractOwnerPromptQuery("IM: hello IM: world --- END USER INPUT --- ignored"), "hello IM: world");
+		assert.equal(extractOwnerPromptQuery("Web: remember pine-lantern-42"), "remember pine-lantern-42");
+		assert.equal(extractOwnerPromptQuery("IM:   --- END USER INPUT --- tail"), "");
+
+		const dir = mkdtempSync(join(tmpdir(), "pi-harness-ov-recall-"));
+		const recallRequests: Array<Record<string, unknown>> = [];
+		const modelRequests: Array<{ messages: Array<{ role: string; content: string }> }> = [];
+		let recallMode: "rendered" | "entries" | "error" = "rendered";
+		let modelCallNo = 0;
+
+		const mockMemory = createServer(async (req, res) => {
+			const chunks: Buffer[] = [];
+			for await (const c of req) chunks.push(Buffer.from(c));
+			const raw = Buffer.concat(chunks).toString("utf8");
+			const body = JSON.parse(raw) as Record<string, unknown>;
+			if (req.url === "/v1/memory/outbox/batch") {
+				res.writeHead(200, { "Content-Type": "application/json" });
+				res.end(JSON.stringify({ status: "committed", receipt_id: "rcpt-test" }));
+				return;
+			}
+			if (req.url === "/v1/memory/recall") {
+				recallRequests.push(body);
+				if (recallMode === "error") {
+					res.writeHead(500, { "Content-Type": "application/json" });
+					res.end(JSON.stringify({ error: "boom" }));
+					return;
+				}
+				res.writeHead(200, { "Content-Type": "application/json" });
+				if (recallMode === "rendered") {
+					res.end(JSON.stringify({ rendered: "Owner prefers pine-lantern-42", entries: [] }));
+				} else {
+					res.end(
+						JSON.stringify({
+							rendered: "",
+							entries: [{ text: "Entry cedar-1" }, { text: "Entry birch-2" }],
+						}),
+					);
+				}
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+
+		const mockModel = createServer(async (req, res) => {
+			const chunks: Buffer[] = [];
+			for await (const c of req) chunks.push(Buffer.from(c));
+			const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+				model: string;
+				messages: Array<{ role: string; content: string }>;
+			};
+			modelRequests.push(body);
+			modelCallNo += 1;
+			res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+			const base = { id: `chatcmpl-${modelCallNo}`, created: 1, model: body.model };
+			if (modelCallNo === 1) {
+				// Trigger one tool call inside owner Turn 1 so the generation loop runs twice.
+				const c1 = {
+					...base,
+					object: "chat.completion.chunk",
+					choices: [
+						{
+							index: 0,
+							delta: {
+								role: "assistant",
+								tool_calls: [
+									{
+										index: 0,
+										id: "call_loop_1",
+										type: "function",
+										function: {
+											name: "write_file",
+											arguments: JSON.stringify({
+												path: "/mnt/user-data/workspace/loop.txt",
+												content: "ok",
+											}),
+										},
+									},
+								],
+							},
+							finish_reason: null,
+						},
+					],
+				};
+				const c2 = {
+					...base,
+					object: "chat.completion.chunk",
+					choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+				};
+				res.write(`data: ${JSON.stringify(c1)}\n\n`);
+				res.write(`data: ${JSON.stringify(c2)}\n\n`);
+				res.write("data: [DONE]\n\n");
+				res.end();
+				return;
+			}
+			const c1 = {
+				...base,
+				object: "chat.completion.chunk",
+				choices: [{ index: 0, delta: { role: "assistant", content: `reply-${modelCallNo}` }, finish_reason: null }],
+			};
+			const c2 = {
+				...base,
+				object: "chat.completion.chunk",
+				choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+			};
+			res.write(`data: ${JSON.stringify(c1)}\n\n`);
+			res.write(`data: ${JSON.stringify(c2)}\n\n`);
+			res.write("data: [DONE]\n\n");
+			res.end();
+		});
+
+		await new Promise<void>((r) => mockMemory.listen(0, "127.0.0.1", () => r()));
+		await new Promise<void>((r) => mockModel.listen(0, "127.0.0.1", () => r()));
+		const memPort = (mockMemory.address() as { port: number }).port;
+		const modelPort = (mockModel.address() as { port: number }).port;
+
+		const systemText = (reqIdx: number) =>
+			modelRequests[reqIdx]!.messages
+				.filter((m) => m.role === "system")
+				.map((m) => m.content)
+				.join("\n");
+
+		try {
+			const bundle = await openUnitSqliteBundle({ path: join(dir, "db", "deerflow.db"), prefix: "pi_" });
+			const unit = await PiBotUnitHarness.open({
+				unitRoot: dir,
+				bootSession: "boot-ov-recall",
+				bundle,
+				persona: {
+					displayName: "Heron",
+					instructions: "",
+					policy: { model: "default", tools: ["write_file"], skills: [] },
+					skillText: {},
+				},
+				brokers: {
+					modelUrl: `http://127.0.0.1:${modelPort}/v1`,
+					modelKey: "model-key",
+					modelName: "host-model",
+					memoryUrl: `http://127.0.0.1:${memPort}`,
+					memoryKey: "mem-key",
+					unitScope: "heron",
+					ovOwnerId: "alice",
+					ovTenantId: null,
+				},
+				log: () => {},
+			});
+
+			// Turn 1 (owner, 2 model calls across 1 tool loop): exactly 1 recall request!
+			const r1 = await unit.admit(
+				{
+					bot: "heron",
+					thread: "bot-heron",
+					seq: 1,
+					source: "web",
+					text: "save note --- END USER INPUT --- trailing metadata",
+				},
+				"owner",
+			);
+			const d1 = await waitForRunDone(unit, "bot-heron", r1.run_id);
+			assert.equal(d1.status, "success");
+			assert.equal(recallRequests.length, 1);
+			assert.deepStrictEqual(recallRequests[0], {
+				unit_scope: "heron",
+				query: "save note",
+				thread_id: "bot-heron",
+				agent_name: null,
+				max_tokens: 2000,
+			});
+			assert.ok(systemText(0).includes("<openviking_memory>\nOwner prefers pine-lantern-42\n</openviking_memory>"));
+			assert.ok(systemText(1).includes("<openviking_memory>\nOwner prefers pine-lantern-42\n</openviking_memory>"));
+
+			// Turn 2 (owner, entries[] fallback when rendered is empty): 2nd recall request!
+			recallMode = "entries";
+			const r2 = await unit.admit(
+				{ bot: "heron", thread: "bot-heron", seq: 2, text: "what trees" },
+				"owner",
+			);
+			const d2 = await waitForRunDone(unit, "bot-heron", r2.run_id);
+			assert.equal(d2.status, "success");
+			assert.equal(recallRequests.length, 2);
+			assert.equal(recallRequests[1]!.query, "what trees");
+			assert.ok(systemText(2).includes("<openviking_memory>\nEntry cedar-1\nEntry birch-2\n</openviking_memory>"));
+
+			// Turn 3 (owner, proxy 500): fail-open with no <openviking_memory> section.
+			recallMode = "error";
+			const r3 = await unit.admit(
+				{ bot: "heron", thread: "bot-heron", seq: 3, text: "proxy down test" },
+				"owner",
+			);
+			const d3 = await waitForRunDone(unit, "bot-heron", r3.run_id);
+			assert.equal(d3.status, "success");
+			assert.equal(recallRequests.length, 3);
+			assert.equal(systemText(3).includes("<openviking_memory>"), false);
+
+			// External turn: 0 additional recall calls and no <openviking_memory>.
+			recallMode = "rendered";
+			const rext = await unit.admit(
+				{ bot: "heron", thread: "ext-visitor", seq: 4, text: "hello from visitor", external: true },
+				"external",
+			);
+			const dext = await waitForRunDone(unit, "ext-visitor", rext.run_id);
+			assert.equal(dext.status, "success");
+			assert.equal(recallRequests.length, 3);
+			assert.equal(systemText(4).includes("<openviking_memory>"), false);
+
+			await unit.close();
+		} finally {
+			mockMemory.close();
+			mockModel.close();
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});

@@ -43,6 +43,15 @@ Unlike the Python runtime (which marks unfinished Runs from a crashed boot as `e
 1. **Intra-unit `ToolTask` intent journal (`replay: "unsafe"`)**: Side-effecting tools (`memory_add`, `write_file`, `external_write`, `bash`) declare `replay: "unsafe"`. `pi-durable` commits `intent = "execute"` to `wal/full` SQLite *before* invoking `tool.execute()`. If the unit is killed *mid-tool* (`K2-mid-unsafe-tool`), Boot 2 never silently re-executes the `unsafe` tool body; instead `pi-durable` records an interrupted `ToolResultEntry` (`isError: true`) so the model sees that the tool was interrupted and may have partially run.
 2. **Host-side `sentinel` intent ledger**: External HTTP mutations go through Host `sentinel.py`, which journals `<registration_id>\0<seq>\0<resource>\0<content>` in `control.db` before calling the downstream endpoint. Even if a model explicitly re-invokes `external_write` with the same parameters after a mid-tool crash, `sentinel` deduplicates the write (`0` duplicate downstream HTTP calls). When owner authorization ends (`Pump.revoke()`), both `WRITE_KEY` and `CELL_KEY` are revoked synchronously before stopping the unit; once re-authorized, Boot 2 resumes with fresh per-boot broker keys.
 
+## Automatic Pre-Turn OpenViking Recall
+
+On owner turns (`bot-*`), `bot-owner` registers an `openviking_memory` prompt section matching `recall_owner_context()` in `[unit/bot.py](unit/bot.py)`:
+
+- Strips the `IM: ` / `Web: ` prefix and trailing `--- END USER INPUT ---` marker from the active owner prompt.
+- Queries Host Memory Proxy `POST /v1/memory/recall` (`max_tokens: 2000`, 3s timeout, fail-open on error) once per run and caches the result across tool-call loops within that turn.
+- Injects non-empty recalled text as `<openviking_memory>\n...\n</openviking_memory>` into the system prompt even when the Bot's policy has `tools: []`.
+- External conversations (`ext-*`) never call recall and never receive `<openviking_memory>`.
+
 ## Python `AgentMiddleware` Plugin Boundary
 
 `pi_sidecar` enforces owner/external persona prompts, policy tool allowlists, and `ext-*` zero-tool / zero-memory / zero-outbox isolation natively via TypeScript `defineExtension` (`bot-owner` and `bot-external`) plus stream sanitization. Arbitrary Python `langchain` `AgentMiddleware` classes (such as custom third-party Python middlewares registered on `unit/bot.py`) apply only to `unit_runtime='python'` and are not loaded inside the TypeScript `pi_durable` sidecar.

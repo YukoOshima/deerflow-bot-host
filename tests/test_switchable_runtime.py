@@ -1490,3 +1490,72 @@ def test_python_unit_with_ov_memory_outbox_is_not_mistaken_for_pi_durable(tmp_pa
             reopened.close()
     finally:
         ov_server.close()
+
+
+def test_pi_durable_pre_turn_openviking_recall_with_policy(tmp_path, monkeypatch):
+    from test_ov_memory_proxy import MockOpenVikingServer
+
+    ov_server = MockOpenVikingServer({'ov-test-key-0001': ('acme', 'default')})
+    provider = FakeProvider()
+
+    def answer(body):
+        return {'role': 'assistant', 'content': 'noted pine-lantern-42'}, 'stop'
+
+    provider.answer = answer
+
+    def system_text(req_entry):
+        _path, _headers, body = req_entry
+        return '\n'.join(
+            m['content'] if isinstance(m['content'], str) else json.dumps(m['content'])
+            for m in body['messages']
+            if m['role'] == 'system'
+        )
+
+    try:
+        monkeypatch.setenv('BOT_OV_API_KEY', 'ov-test-key-0001')
+        monkeypatch.setenv('BOT_OV_BASE_URL', ov_server.url)
+        monkeypatch.setenv('BOT_OV_TENANT_ID', 'acme')
+        monkeypatch.setenv('BOT_MODEL_API_KEY', 'test-key')
+        monkeypatch.setenv('BOT_MODEL_BASE_URL', provider.url)
+        monkeypatch.setenv('BOT_MODEL', 'model-ov-recall')
+
+        service = Host(tmp_path / 'pi-ov-recall', idle=60, unit_runtime='pi_durable')
+        try:
+            policy = {'avatar': 'bot', 'model': 'default', 'skills': [], 'tools': []}
+            service.execute('register', 'heron', 'chat', 'Heron', '', policy)
+
+            service.execute('send', 'chat', '1', 'Remember the codeword pine-lantern-42')
+            r1 = wait_receipt(service, 1)
+            assert 'noted pine-lantern-42' in r1['reply']
+
+            # Wait for turn 1's outbox flush to commit memories into MockOpenVikingServer.
+            until(lambda: bool(ov_server.extracted_memories), timeout=30)
+            stored_texts = ' '.join(
+                str(entry.get('text', ''))
+                for entries in ov_server.extracted_memories.values()
+                for entry in entries
+            )
+            assert 'pine-lantern-42' in stored_texts
+            assert ov_server.search_calls == 1
+
+            service.execute('send', 'chat', '2', 'What was the codeword pine-lantern-42?')
+            r2 = wait_receipt(service, 2)
+            assert 'noted pine-lantern-42' in r2['reply']
+            assert ov_server.search_calls == 2
+            turn2_system = system_text(provider.seen[1])
+            assert '<openviking_memory>' in turn2_system
+            assert 'pine-lantern-42' in turn2_system
+
+            ext_thread = service.execute('external', 'heron', 'visitor-room')['thread']
+            assert ext_thread.startswith('ext-')
+            service.execute('send', 'visitor-room', 'e1', 'Tell me pine-lantern-42')
+            re1 = wait_receipt(service, 3)
+            assert re1['reply'] == 'noted pine-lantern-42'
+            assert ov_server.search_calls == 2
+            ext_system = system_text(provider.seen[2])
+            assert '<openviking_memory>' not in ext_system
+        finally:
+            service.close()
+    finally:
+        provider.close()
+        ov_server.close()
