@@ -1115,13 +1115,17 @@ def test_host_delete_retry_reuses_held_lease_and_owner_revoke_invalidates_cell_k
         assert rev_api.get('/api/sandboxes').status_code == 401
         worker.end_watch()
         t.join(timeout=2)
-        worker.revoked.clear()
-        worker.interrupted.clear()
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and (worker.revoked.is_set() or worker.phase != 'stopped'):
+            time.sleep(0.02)
+        assert not worker.revoked.is_set() and worker.phase == 'stopped'
 
         # Active remote sandbox experiences KillSandbox timeout when Host executes `delete`.
         key_del = broker.admit(heron_root, owner_id='owner')
         del_api = httpx.Client(base_url=broker.url, headers={'X-API-Key': key_del}, trust_env=False)
-        sb = del_api.post('/api/sandboxes', json={'sandbox_id': 's1', 'user_id': 'owner', 'thread_id': 'bot-heron'}).json()
+        sb_resp = del_api.post('/api/sandboxes', json={'sandbox_id': 's1', 'user_id': 'owner', 'thread_id': 'bot-heron'})
+        assert sb_resp.status_code in (200, 201), sb_resp.text
+        sb = sb_resp.json()
         server.kill_error = (504, 'GatewayTimeout', 'kill timed out')
 
         service.execute('delete', 'heron')
