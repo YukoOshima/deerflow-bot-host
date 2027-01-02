@@ -7,11 +7,13 @@ import re
 import secrets
 import signal
 import socket
+import sqlite3
+import stat
 import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Protocol
 
@@ -35,10 +37,12 @@ from bot_host.units.root_files import (
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / 'unit'
+PI_SIDECAR = ROOT / 'pi_sidecar'
 SOURCE = ROOT / os.environ.get('DEERFLOW_RUNTIME', '.runtime') / 'backend'
 HOST_FILES = ('.login', '.log', '.lock')
 LEVEL = re.compile('[a-z0-9/-]{1,32}', re.ASCII)
 MAX_ITEMS_ANSWER = 256 * 1024
+PI_DURABLE_TABLES = frozenset({'bot_unit_auth', 'bot_unit_runs', 'bot_unit_threads'})
 
 
 class BotSandboxRuntime(Protocol):
@@ -76,12 +80,14 @@ def free_port():
 
 
 class ProcessRuntime:
+    runtime_kind = 'python'
     host_address = '127.0.0.1'
     sentinel = None  # set by the host: the broker for external writes
     memory_proxy = None  # set by the host: the broker for OpenViking long-term memory
     owner_account = None
     last_erasure_receipt = None
     needs_drain = False
+    has_cells = False
 
     def __init__(self, root: Path):
         self.root = root.resolve()
@@ -156,12 +162,56 @@ class ProcessRuntime:
         if not self._booted_before():
             (self.root / 'db').mkdir(parents=True, exist_ok=True)
 
+    def _read_unit_runtime(self):
+        marker = self.root / '.unit-runtime'
+        try:
+            fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise RuntimeError(f'{marker} is not a regular file')
+            return os.read(fd, 64).decode('ascii').strip() or None
+        finally:
+            os.close(fd)
+
+    def _infer_unit_runtime(self):
+        if (self.root / 'db/pi_durable.db').exists():
+            return 'pi_durable'
+        db_path = self.root / 'db/deerflow.db'
+        if db_path.is_file():
+            try:
+                with closing(sqlite3.connect(f'{db_path.as_uri()}?mode=ro', uri=True)) as conn:
+                    tables = {
+                        row[0]
+                        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                    }
+            except sqlite3.Error:
+                return 'python'
+            if any(name.startswith('pi_') for name in tables) or tables & PI_DURABLE_TABLES:
+                return 'pi_durable'
+            return 'python'
+        if (self.root / 'db/checkpoints.db').exists() or (self.root / 'home').exists():
+            return 'python'
+        return None
+
+    def _check_runtime(self, write=False):
+        existing = self._read_unit_runtime() or self._infer_unit_runtime()
+        if existing is not None and existing != self.runtime_kind:
+            raise RuntimeError(
+                f'unit {self.root.name} belongs to {existing} runtime; '
+                f'refusing to start with {self.runtime_kind}'
+            )
+        if write and self._read_unit_runtime() is None:
+            place(self.root / '.unit-runtime', self.runtime_kind)
+
     def attach_volume(self):
         self._hold()
         try:
             with exclusive(self.root / '.writer'):
                 pass
-        except OSError:
+            self._check_runtime(write=False)
+        except Exception:
             self.lease.close()
             self.lease = None
             raise
@@ -208,6 +258,7 @@ class ProcessRuntime:
     def resume(self):
         if self.child or not self.lease:
             raise RuntimeError('resume requires an attached stopped unit')
+        self._check_runtime(write=True)
         self.sqlite = self.ended = None  # what an earlier boot reported says nothing about this one
         port = free_port()
         env = {'PATH': os.environ['PATH'], 'BOOT_PERMIT': secrets.token_hex(), 'BOT_SESSION': secrets.token_hex(),
@@ -557,10 +608,14 @@ class DockerRuntime(ProcessRuntime):
 
 class CellRuntime(DockerRuntime):
     """A Docker unit whose native tools run in per-thread AIO sandbox containers outside it."""
+    has_cells = True
 
     @property
     def broker(self):
         return cells.shared()
+
+    def revoke_access(self):
+        self.broker.revoke_key(self.root)
 
     def _brokered(self, env):
         env.update(CELL_KEY=self.broker.admit(self.root), CELL_URL=self.broker.url)
@@ -708,6 +763,74 @@ class VeFaaSCellRuntime(ProcessRuntime):
 
     def residue(self):
         return super().residue() + self.broker.residue(self.root)
+
+
+class PiDurableRuntime(ProcessRuntime):
+    """A single-PID Node/TypeScript pi-durable Bot Unit sidecar speaking the exact Bot Unit wire contract."""
+    runtime_kind = 'pi_durable'
+    needs_drain = True
+
+    def _check_policy(self):
+        model = self.policy['model'] if self.policy is not None else 'default'
+        if model.startswith('deerflow:'):
+            raise RuntimeError('pi_durable runtime does not support deerflow: model policies')
+        if self.policy is not None and self.policy.get('mcp'):
+            raise RuntimeError('pi_durable runtime does not support MCP tool policies')
+
+    def _brokered(self, env):
+        self._check_policy()
+        super()._brokered(env)
+        if 'MODEL_URL' not in env:
+            if os.environ.get('BOT_PI_ALLOW_OFFLINE_FIXTURE') != '1':
+                raise RuntimeError(
+                    'pi_durable runtime requires a configured host model proxy '
+                    '(set BOT_PI_ALLOW_OFFLINE_FIXTURE=1 for tests)'
+                )
+            env['BOT_PI_ALLOW_OFFLINE_FIXTURE'] = '1'
+        return ()
+
+    def resume(self):
+        self._check_policy()
+        super().resume()
+
+    def _launch(self, env, port, log):
+        if not (PI_SIDECAR / 'node_modules').is_dir():
+            raise RuntimeError(
+                'pi_sidecar/node_modules is missing; reinstall with deploy/release.py install --pi-durable '
+                'or run npm --prefix pi_sidecar ci --ignore-scripts'
+            )
+        if node := os.environ.get('BOT_NODE_EXECUTABLE'):
+            env['BOT_NODE_EXECUTABLE'] = node
+        return subprocess.Popen([sys.executable, PI_SIDECAR / 'launch.py', '127.0.0.1', str(port)],
+                                env=env, cwd=self.root, stdout=log, stderr=log, start_new_session=True)
+
+
+class PiDurableCellRuntime(PiDurableRuntime):
+    """A pi-durable Bot Unit sidecar whose bash tool runs in host-brokered S5 execution cells."""
+    has_cells = True
+
+    @property
+    def broker(self):
+        return cells.shared()
+
+    def revoke_access(self):
+        self.broker.revoke_key(self.root)
+
+    def _brokered(self, env):
+        super()._brokered(env)
+        env.update(CELL_KEY=self.broker.admit(self.root),
+                   CELL_URL=f'http://{self.host_address}:{self.broker.server.server_port}')
+        return ()
+
+    def pause(self):
+        try:
+            super().pause()
+        finally:
+            self.broker.revoke(self.root)
+
+    def _evict(self):
+        super()._evict()
+        cells.close_unit(self.root)
 
 
 NATIVE_MODEL_CONFIG = (('    use: bot:OfflineModel', '    use: native_model:NativeModel'),)

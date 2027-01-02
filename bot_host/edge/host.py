@@ -37,11 +37,17 @@ from bot_host.units.catalog import Catalog, needs_catalog
 from bot_host.units.runtime import (
     CellRuntime,
     DockerRuntime,
+    PiDurableCellRuntime,
+    PiDurableRuntime,
     ProcessRuntime,
     VeFaaSCellRuntime,
 )
 
 BACKENDS = {'process': ProcessRuntime, 'docker': DockerRuntime, 'cells': CellRuntime, 'vefaas_cells': VeFaaSCellRuntime}
+UNIT_RUNTIMES = {
+    'python': BACKENDS,
+    'pi_durable': {'process': PiDurableRuntime, 'cells': PiDurableCellRuntime},
+}
 REVISION = re.compile('[0-9]{1,18}')
 VISIT_WAIT = 180
 VISIT_ANSWER = 60
@@ -53,14 +59,23 @@ class Resolved(dict):
 
 
 class Host:
-    def __init__(self, root, backend='process', idle=10, pump=Pump, owner_gateway=None, self_enroll=False):
+    def __init__(self, root, backend='process', idle=10, pump=Pump, owner_gateway=None, self_enroll=False,
+                 unit_runtime=None):
         gateway = owner.Gateway(owner_gateway) if owner_gateway is not None else None
         if gateway and os.environ.get('BOT_DEERFLOW_ROOT'):
             raise ValueError('BOT_DEERFLOW_ROOT is a single-user catalog; owner mode cannot offer it')
         if self_enroll and not gateway:
             raise ValueError('--self-enroll needs --owner-gateway')
+        self.unit_runtime = os.environ.get('BOT_UNIT_RUNTIME', 'python') if unit_runtime is None else unit_runtime
+        if self.unit_runtime not in UNIT_RUNTIMES:
+            raise ValueError(f'BOT_UNIT_RUNTIME must be one of {", ".join(UNIT_RUNTIMES)}')
+        runtimes = UNIT_RUNTIMES[self.unit_runtime]
+        if isinstance(backend, str) and backend != 'kubernetes' and backend not in runtimes:
+            raise ValueError(f'backend {backend!r} is unavailable for unit_runtime {self.unit_runtime!r}')
+        if backend == 'kubernetes' and self.unit_runtime != 'python':
+            raise ValueError(f'backend {backend!r} is unavailable for unit_runtime {self.unit_runtime!r}')
         # A name, or for a drill a runtime class. It is set before the first tick, which starts the units of a restart.
-        self.root, self.backend, self.idle, self.pump = root, BACKENDS.get(backend, backend), idle, pump
+        self.root, self.backend, self.idle, self.pump = root, runtimes.get(backend, backend), idle, pump
         turn_timeout()
         self.shutdown_grace = int(os.environ.get('BOT_SHUTDOWN_GRACE', '15'))
         if not 0 <= self.shutdown_grace <= 300:
@@ -81,7 +96,7 @@ class Host:
             publisher = CloudIdleSnapshots
             if target:
                 target = self.cloud.bucket, self.cloud.endpoint
-        elif issubclass(self.backend, CellRuntime):
+        elif getattr(self.backend, 'has_cells', False):
             cells.shared()
         elif issubclass(self.backend, VeFaaSCellRuntime):
             from bot_host.units import vefaas_cells
@@ -211,7 +226,7 @@ class Host:
 
     def available_tools(self):
         tools = list(TOOLS)
-        if self.cloud or not issubclass(self.backend, (CellRuntime, VeFaaSCellRuntime)):
+        if self.cloud or not (getattr(self.backend, 'has_cells', False) or issubclass(self.backend, VeFaaSCellRuntime)):
             tools.remove('bash')
         if self.cloud:
             tools.remove('external_write')
@@ -752,6 +767,8 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', type=Path, default=Path('.state'))
     parser.add_argument('--backend', choices=[*BACKENDS, 'kubernetes'], default='process')
+    parser.add_argument('--unit-runtime', choices=tuple(UNIT_RUNTIMES), default=None,
+                        help='unit runtime implementation (default: BOT_UNIT_RUNTIME or python)')
     parser.add_argument('--idle', type=float, default=10)
     parser.add_argument('--owner-gateway', help='classic Gateway origin; serve verifies the owner of every Bot there')
     parser.add_argument('--self-enroll', action='store_true', help='serve lets every account of that Gateway enroll itself on the Bots page')
@@ -765,7 +782,8 @@ def main():
     args = parse_args()
     path = str(args.root / 'control.sock')
     if args.command == ['serve']:
-        host = Host(args.root, args.backend, args.idle, owner_gateway=args.owner_gateway, self_enroll=args.self_enroll)
+        host = Host(args.root, args.backend, args.idle, owner_gateway=args.owner_gateway,
+                    self_enroll=args.self_enroll, unit_runtime=args.unit_runtime)
         try:
             Path(path).unlink(missing_ok=True)
             with Server(path, Handler) as server:

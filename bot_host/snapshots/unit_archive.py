@@ -28,7 +28,7 @@ DURABLE = re.compile(
     rf'home/\.user-thread-directories-v1|{USER}/(memory\.json|USER\.md|agents/[A-Za-z0-9_-]+/(facts|\.metadata)/.+)|{THREAD}/user-data/.+',
     re.DOTALL)
 SKIPPED = re.compile(
-    r'lost\+found|\.writer|\.generation(-[0-9a-f]{32})?|\.permit|unit\.yaml|db/deerflow\.db-shm'
+    r'lost\+found|\.writer|\.generation(-[0-9a-f]{32})?|\.permit|\.unit-runtime|unit\.yaml|db/deerflow\.db-shm'
     r'|home/(\.jwt_secret|\.credentials_key|\.retrieval|skills_view|\.skills_view\.projection\.lock|\.\.user-thread-directories-v1\.lock)'
     rf'|{USER}/(\.memory\.lock|skills_view|\.skills_view\.projection\.lock|(agents/[A-Za-z0-9_-]+/(facts|\.metadata)/(.+/)?)?\.[^/]+\.[0-9a-f]{{32}}\.tmp)'
     rf'|{USER}/agents/external/(config\.yaml|SOUL\.md|tmp[^/]+\.tmp)'  # unit/bot.py writes this definition again before each Run

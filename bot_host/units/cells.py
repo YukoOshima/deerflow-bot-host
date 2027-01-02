@@ -229,14 +229,18 @@ class Broker:
             self.units[key] = Unit(root)
         return key
 
-    def revoke(self, root):
-        """End the key first, so that a late request cannot start a cell after the cleanup."""
+    def revoke_key(self, root):
+        """End the key immediately so no new or waiting request can use this boot's cell key."""
         with self.lock:
             ended = [unit for unit in self.units.values() if unit.root == root]
             self.units = {key: unit for key, unit in self.units.items() if unit.root != root}
         for unit in ended:
             with unit.lock:
                 unit.live = False
+
+    def revoke(self, root):
+        """End the key first, so that a late request cannot start a cell after the cleanup."""
+        self.revoke_key(root)
         close_unit(root)
 
     def close(self):
