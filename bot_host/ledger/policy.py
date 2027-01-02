@@ -2,7 +2,7 @@
 import base64
 import re
 
-TOOLS = ('read_file', 'write_file', 'memory_add', 'memory_search', 'external_write', 'bash')
+TOOLS = ('read_file', 'write_file', 'memory_add', 'memory_search', 'external_write', 'connector_call', 'bash')
 
 
 def valid_avatar(avatar):
