@@ -701,6 +701,8 @@ def test_message_delivered_while_draining_queues_and_runs_once_after_wake(tmp_pa
         worker.hold = True
         worker.draining.clear()
         worker.release.set()
+        until(lambda: unit.boots == 2, timeout=60)
+        worker.release.clear()  # hold the second drain too
 
         r2 = wait_receipt(service, 2)
         assert r2['reply'] == 'Heron: queued during drain'
