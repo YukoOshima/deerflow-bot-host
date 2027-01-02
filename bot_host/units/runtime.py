@@ -78,6 +78,7 @@ def free_port():
 class ProcessRuntime:
     host_address = '127.0.0.1'
     sentinel = None  # set by the host: the broker for external writes
+    connector_proxy = None  # set by the host: the broker for L7 connectors
     memory_proxy = None  # set by the host: the broker for OpenViking long-term memory
     owner_account = None
     last_erasure_receipt = None
@@ -183,6 +184,9 @@ class ProcessRuntime:
             raise RuntimeError('host model is unavailable')
         if self.sentinel and (self.policy is None or 'external_write' in self.policy['tools']):
             env.update(WRITE_KEY=self.sentinel.admit(self.root), WRITE_URL=f'http://{self.host_address}:{self.sentinel.port}/v1/writes')
+        if self.connector_proxy and (self.policy is None or 'connector_call' in self.policy['tools']):
+            env.update(CONNECTOR_KEY=self.connector_proxy.admit(self.root),
+                       CONNECTOR_URL=f'http://{self.host_address}:{self.connector_proxy.port}/v1/connectors/call')
         if mem_proxy := (self.memory_proxy or ov_memory_proxy.shared()):
             owner_id = self.owner_account or mem_proxy.default_owner_user_id
             try:
@@ -387,6 +391,8 @@ class ProcessRuntime:
             self.catalog.mcp.revoke(self.root)
         if self.sentinel:
             self.sentinel.revoke(self.root)  # first: this boot proposes no more writes, whatever the stop does
+        if self.connector_proxy:
+            self.connector_proxy.revoke(self.root)
         try:
             if self.child:
                 try:
@@ -620,6 +626,8 @@ class VeFaaSCellRuntime(ProcessRuntime):
                     checked(response)
                     if self.sentinel:
                         self.sentinel.revoke(self.root)
+                    if self.connector_proxy:
+                        self.connector_proxy.revoke(self.root)
                     response = self.client.post(
                         '/api/lifecycle/wait-drained',
                         headers=self.control,
@@ -628,8 +636,11 @@ class VeFaaSCellRuntime(ProcessRuntime):
                     if response.status_code not in (200, 503, 504):
                         checked(response)
                     outcome = response.json()['outcome']
-                elif self.sentinel:
-                    self.sentinel.revoke(self.root)
+                elif self.sentinel or self.connector_proxy:
+                    if self.sentinel:
+                        self.sentinel.revoke(self.root)
+                    if self.connector_proxy:
+                        self.connector_proxy.revoke(self.root)
                 self.broker.revoke_and_drain(self.root)
                 if mem_proxy and getattr(self, 'headers', None):
                     outbox_outcome = self._drain_outbox(max(0.0, deadline - time.monotonic()))
@@ -664,6 +675,8 @@ class VeFaaSCellRuntime(ProcessRuntime):
         """Verifiably tear down remote veFaaS sandboxes/snapshots/storage and OV memory before deleting local root or releasing .lock."""
         if self.sentinel:
             self.sentinel.revoke(self.root)
+        if self.connector_proxy:
+            self.connector_proxy.revoke(self.root)
         self.broker.revoke_key(self.root, close_sockets=True)
         if mem_proxy := (self.memory_proxy or ov_memory_proxy.shared()):
             mem_proxy.revoke(self.root)

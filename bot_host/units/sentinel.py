@@ -146,7 +146,11 @@ class Sentinel:
     def dispatch_approved(self, bot, claimed):
         """Execute an approved outbound write off the Host command lock and settle its outcome."""
         try:
-            verdict, detail = self.transport(claimed, claimed['resource'], claimed['content'])
+            if claimed.get('kind') == 'connector':
+                from bot_host.units.connector_proxy import send_connector_write
+                verdict, detail = send_connector_write(claimed)
+            else:
+                verdict, detail = self.transport(claimed, claimed['resource'], claimed['content'])
             self.store.settle(bot, claimed['intent'], verdict, detail, held='sending',
                               decided_by=claimed.get('decided_by'))
         except Exception as error:  # noqa: BLE001 - a row left in `sending` keeps the resource fenced
@@ -175,6 +179,10 @@ class Sentinel:
     def unit(self, key):
         with self.lock:
             return next((unit for known, unit in self.units.items() if secrets.compare_digest(known.encode(), key.encode())), None)
+
+    def current_boot(self, root):
+        with self.lock:
+            return next((unit.boot for unit in self.units.values() if unit.root == root), None)
 
     def admit(self, root):
         """A key for the unit that starts now. It stands for the boot ID that control.db holds for the Bot."""

@@ -32,7 +32,13 @@ from bot_host.ledger.control import (
 from bot_host.ledger.policy import TOOLS, validate_policy
 from bot_host.ledger.schema import OWNER
 from bot_host.snapshots import idle_snapshot, retired
-from bot_host.units import cells, model_proxy, ov_memory_proxy, sentinel
+from bot_host.units import (
+    cells,
+    connector_proxy,
+    model_proxy,
+    ov_memory_proxy,
+    sentinel,
+)
 from bot_host.units.catalog import Catalog, needs_catalog
 from bot_host.units.runtime import (
     CellRuntime,
@@ -83,6 +89,57 @@ def _parse_reason_flag(rest, default):
     if len(rest) == 2 and rest[0] == '--reason' and isinstance(rest[1], str):
         return rest[1]
     raise ValueError('expected optional --reason <text>')
+
+
+def _parse_connector_args(rest):
+    """Parse optional token_file, --preset, --read-prefix, --write-prefix, and --policy for connector."""
+    token_file = None
+    preset = None
+    read_prefixes = []
+    write_prefixes = []
+    policy = None
+    index = 0
+    while index < len(rest):
+        arg = rest[index]
+        if arg == '--preset':
+            if preset is not None or index + 1 >= len(rest):
+                raise ValueError('expected a single --preset github|feishu|webhook')
+            preset = rest[index + 1]
+            index += 2
+        elif arg == '--read-prefix':
+            if index + 1 >= len(rest):
+                raise ValueError('expected prefix after --read-prefix')
+            read_prefixes.append(rest[index + 1])
+            index += 2
+        elif arg == '--write-prefix':
+            if index + 1 >= len(rest):
+                raise ValueError('expected prefix after --write-prefix')
+            write_prefixes.append(rest[index + 1])
+            index += 2
+        elif arg == '--policy':
+            if policy is not None or index + 1 >= len(rest):
+                raise ValueError('expected a single --policy auto|ask|deny')
+            policy = rest[index + 1]
+            index += 2
+        elif isinstance(arg, str) and not arg.startswith('--') and token_file is None:
+            token_file = arg
+            index += 1
+        else:
+            raise ValueError('unexpected connector argument')
+    if preset is None and not read_prefixes and not write_prefixes:
+        preset = 'webhook'
+    if preset is not None:
+        if preset not in connector_proxy.PRESETS:
+            raise ValueError(f'unknown preset: {preset}')
+        defaults = connector_proxy.PRESETS[preset]
+        if not read_prefixes:
+            read_prefixes = list(defaults['read'])
+        if not write_prefixes:
+            write_prefixes = list(defaults['write'])
+    for prefix in (*read_prefixes, *write_prefixes):
+        if prefix != '/':
+            connector_proxy.normalize_subpath(prefix)
+    return token_file, read_prefixes, write_prefixes, 'ask' if policy is None else policy
 
 
 class Resolved(dict):
@@ -143,6 +200,7 @@ class Host:
                 self.cloud.close()
             raise
         self.sentinel = sentinel.Sentinel(self.store)
+        self.connector_proxy = connector_proxy.ConnectorProxy(self.store, self.sentinel)
         self.owners = owner.Owners(gateway, self.store, root, self_enroll) if gateway else None
         self.snapshots = publisher(self.store, target, publishers) if target else None
         self.sweeper = retired.RetiredSweeper(self.store)
@@ -175,6 +233,7 @@ class Host:
             unit = self.cloud.runtime(root, self.store) if self.cloud else self.backend(root)
             unit.registration_id = registration_id
             unit.sentinel = self.sentinel
+            unit.connector_proxy = self.connector_proxy
             unit.memory_proxy = self.memory_proxy
             unit.owner_account = row.get('account')
             unit.display_name = row['display_name']
@@ -239,6 +298,7 @@ class Host:
             worker.join()
         self.sweeper.join(1)
         self.sentinel.close()
+        self.connector_proxy.close()
         if self.memory_proxy:
             self.memory_proxy.close()
         if self.catalog:
@@ -253,6 +313,7 @@ class Host:
             tools.remove('bash')
         if self.cloud:
             tools.remove('external_write')
+            tools.remove('connector_call')
         return tools
 
     def options(self):
@@ -751,6 +812,8 @@ class Host:
                     self.catalog.mcp.revoke(worker.runtime.root)
                 if self.sentinel and worker:
                     self.sentinel.revoke(worker.runtime.root)
+                if self.connector_proxy and worker:
+                    self.connector_proxy.revoke(worker.runtime.root)
                 if worker and (revoke_access := getattr(worker.runtime, 'revoke_access', None)):
                     revoke_access()
                 if self.memory_proxy and worker:
@@ -782,6 +845,20 @@ class Host:
                 return {'bot': bot, 'grant': name, **({'policy': policy} if policy != 'auto' else {})}
             case 'grants', (str() as bot,):
                 return self.store.grants(bot)
+            case 'connector', (str() as bot, str() as name, str() as base_url, *rest):
+                token_file, read_prefixes, write_prefixes, policy = _parse_connector_args(tuple(rest))
+                target_url, target_token = connector_proxy.validate_target(base_url, token_file)
+                self.store.add_connector(
+                    bot, name, target_url, target_token,
+                    read_prefixes=read_prefixes, write_prefixes=write_prefixes, policy=policy,
+                )
+                return {'bot': bot, 'connector': name, 'policy': policy,
+                        'read_prefixes': read_prefixes, 'write_prefixes': write_prefixes}
+            case 'connectors', (str() as bot,):
+                return self.store.connectors(bot)
+            case 'remove-connector', (str() as bot, str() as name):
+                self.store.remove_connector(bot, name)
+                return {'bot': bot, 'removed': name}
             case 'intents', (bot,):
                 return self.store.intents(bot)
             case 'approvals', (str() as bot,):
@@ -812,7 +889,7 @@ class Host:
                         for row in rows if (pump := self.pumps.get(row['bot']))]
             case _:
                 raise ValueError('expected options, register, register-for, enroll-owner, update, retry, cloud-retry, confirm-stop, rescue-sync, discard-sync, personas, send, web, external, externals, alarm, cron, crons, cancel-cron, wait, waits, cancel-wait, items, item, history, '
-                                 'receipt, im-binding, im-registrations, im-send, im-receipt, grant, grants, intents, intent, approvals, audit-intents, approve-intent, reject-intent, retired-snapshots, forget-snapshots, status or delete; see REFERENCE, OWNER and SNAPSHOTS')
+                                 'receipt, im-binding, im-registrations, im-send, im-receipt, grant, grants, connector, connectors, remove-connector, intents, intent, approvals, audit-intents, approve-intent, reject-intent, retired-snapshots, forget-snapshots, status or delete; see REFERENCE, OWNER and SNAPSHOTS')
 
 
 def parse_args(argv=None):
@@ -823,7 +900,10 @@ def parse_args(argv=None):
     parser.add_argument('--owner-gateway', help='classic Gateway origin; serve verifies the owner of every Bot there')
     parser.add_argument('--self-enroll', action='store_true', help='serve lets every account of that Gateway enroll itself on the Bots page')
     parser.add_argument('--confirm', action='store_true', help='confirm discarding unsynced remote files for discard-sync')
-    parser.add_argument('--policy', choices=('auto', 'ask', 'deny'), help='Sentinel approval policy for grant')
+    parser.add_argument('--policy', choices=('auto', 'ask', 'deny'), help='Sentinel approval policy for grant or connector')
+    parser.add_argument('--preset', choices=tuple(connector_proxy.PRESETS), help='connector prefix preset')
+    parser.add_argument('--read-prefix', action='append', default=[], help='allowed read path prefix for connector')
+    parser.add_argument('--write-prefix', action='append', default=[], help='allowed write path prefix for connector')
     parser.add_argument('--read-only', action='store_true', help='enforce read-only proactive mode for cron or alarm')
     parser.add_argument('--reason', help='reason for rejecting a pending write intent')
     parser.add_argument('command', nargs='+')
@@ -853,6 +933,12 @@ def main():
             command.append('--confirm')
         if args.policy is not None:
             command.extend(['--policy', args.policy])
+        if args.preset is not None:
+            command.extend(['--preset', args.preset])
+        for prefix in args.read_prefix:
+            command.extend(['--read-prefix', prefix])
+        for prefix in args.write_prefix:
+            command.extend(['--write-prefix', prefix])
         if args.read_only:
             command.append('--read-only')
         if args.reason is not None:

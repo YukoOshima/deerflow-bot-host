@@ -221,6 +221,8 @@ class Pump(threading.Thread):
             print(f'{self.bot}: owner authorization ended: {reason}', flush=True)
             if getattr(self.runtime, 'sentinel', None):
                 self.runtime.sentinel.revoke(self.runtime.root)
+            if getattr(self.runtime, 'connector_proxy', None):
+                self.runtime.connector_proxy.revoke(self.runtime.root)
             if revoke_access := getattr(self.runtime, 'revoke_access', None):
                 revoke_access()
             if mem_proxy := (getattr(self.runtime, 'memory_proxy', None) or ov_memory_proxy.shared()):
@@ -452,6 +454,8 @@ class Pump(threading.Thread):
         try:
             if getattr(self.runtime, 'sentinel', None):
                 self.runtime.sentinel.revoke(self.runtime.root)
+            if getattr(self.runtime, 'connector_proxy', None):
+                self.runtime.connector_proxy.revoke(self.runtime.root)
             if revoke_access := getattr(self.runtime, 'revoke_access', None):
                 revoke_access()
             if mem_proxy := (getattr(self.runtime, 'memory_proxy', None) or ov_memory_proxy.shared()):

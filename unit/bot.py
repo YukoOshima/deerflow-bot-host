@@ -408,6 +408,40 @@ def external_write_tool(resource: str, content: str) -> str:
         return json.dumps({'status': 'unknown', 'detail': f'the host did not answer: {type(error).__name__}'})
 
 
+@tool('connector_call')
+def connector_call_tool(connector: str, method: str, path: str, body: str = '', query: str = '') -> str:
+    """Call an owner-configured L7 connector through the host broker.
+
+    The host injects credentials, checks path prefixes, and routes writes through Sentinel.
+    Statuses: `ok` (read succeeded), `accepted` (write succeeded), `pending_approval` (write held awaiting
+    owner or operator approval; tell the owner and do not repeat it), `rejected` (blocked or failed without
+    writing), `unknown` or `fenced` (write outcome is not known; tell the owner and do not repeat it).
+    """
+    url = os.environ.get('CONNECTOR_URL')
+    if not url:
+        return json.dumps({'status': 'rejected', 'detail': 'this host brokers no connectors'})
+    payload = {'connector': connector, 'method': method, 'path': path}
+    if query:
+        try:
+            parsed_query = json.loads(query) if isinstance(query, str) else query
+        except ValueError:
+            return json.dumps({'status': 'rejected', 'detail': 'query must be a JSON object'})
+        if not isinstance(parsed_query, dict):
+            return json.dumps({'status': 'rejected', 'detail': 'query must be a JSON object'})
+        payload['query'] = parsed_query
+    if body:
+        try:
+            payload['body'] = json.loads(body) if isinstance(body, str) else body
+        except ValueError:
+            payload['body'] = body
+    try:
+        response = httpx.post(url, json=payload, timeout=40, trust_env=False,
+                              headers={'Authorization': 'Bearer ' + os.environ['CONNECTOR_KEY']})
+        return json.dumps(response.json())
+    except (httpx.HTTPError, ValueError) as error:
+        return json.dumps({'status': 'unknown', 'detail': f'the host did not answer: {type(error).__name__}'})
+
+
 def selected_tools():
     if not MCP:
         return []
@@ -539,6 +573,14 @@ class OfflineModel(BaseChatModel):
         elif command.startswith('post '):
             resource, _, content = command.removeprefix('post ').partition(' ')
             actions = [('external_write', {'resource': resource, 'content': content})]
+        elif command.startswith('connect '):
+            parts = command.removeprefix('connect ').split(None, 3)
+            if len(parts) >= 3:
+                conn_name, method, path = parts[:3]
+                args = {'connector': conn_name, 'method': method, 'path': path}
+                if len(parts) == 4:
+                    args['body'] = parts[3]
+                actions = [('connector_call', args)]
         elif command == 'recall':
             actions = [('memory_search', {'query': 'Notebook preference'}), ('read_file', {'path': NOTE})]
         disabled = []

@@ -134,3 +134,7 @@ def migrate(db, transaction, owned):
         db.execute("ALTER TABLE alarms ADD COLUMN mode TEXT NOT NULL DEFAULT 'normal'")
     if not any(row['name'] == 'mode' for row in db.execute('PRAGMA table_info(mail)')):
         db.execute("ALTER TABLE mail ADD COLUMN mode TEXT NOT NULL DEFAULT 'normal'")
+    db.execute('''CREATE TABLE IF NOT EXISTS connectors(
+        bot TEXT, name TEXT, base_url TEXT NOT NULL, token_file TEXT,
+        read_prefixes TEXT NOT NULL, write_prefixes TEXT NOT NULL,
+        policy TEXT NOT NULL DEFAULT 'ask', PRIMARY KEY(bot, name))''')

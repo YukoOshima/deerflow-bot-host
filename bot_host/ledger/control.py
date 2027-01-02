@@ -13,6 +13,7 @@ from typing import Literal
 from bot_host.ledger import cron, schema
 from bot_host.ledger.policy import validate_policy
 from bot_host.ledger.schema import OWNER, VOLUME_IDENTITY
+from bot_host.units.connector_proxy import WRITE_METHODS, path_allowed
 from bot_host.units.root_files import exclusive
 
 MAX_ATTEMPTS = 3
@@ -468,6 +469,7 @@ class Control:
             db.execute('DELETE FROM crons WHERE bot=?', (bot,))
             db.execute('DELETE FROM waits WHERE bot=?', (bot,))
             db.execute('DELETE FROM grants WHERE bot=?', (bot,))
+            db.execute('DELETE FROM connectors WHERE bot=?', (bot,))
             db.execute('DELETE FROM externals WHERE bot=?', (bot,))
             db.execute('DELETE FROM profiles WHERE bot=?', (bot,))
             db.execute('DELETE FROM personas WHERE bot=?', (bot,))
@@ -485,7 +487,7 @@ class Control:
             if not db.execute('SELECT 1 FROM bots WHERE bot=? AND deleting', (bot,)).fetchone():
                 raise ValueError('not deleting')
             self._refuse_restoration(db, bot)
-            for table in ('mail', 'orphans', 'alarms', 'crons', 'waits', 'intents', 'grants', 'generations', 'externals'):
+            for table in ('mail', 'orphans', 'alarms', 'crons', 'waits', 'intents', 'grants', 'connectors', 'generations', 'externals'):
                 db.execute(f'DELETE FROM {table} WHERE bot=?', (bot,))
         with self.lock:
             if not self._truncate_wal():
@@ -982,6 +984,124 @@ class Control:
                      'policy': row['policy'] or 'auto'}
                     for row in self.db.execute('SELECT name,url,token_file,policy FROM grants WHERE bot=? ORDER BY name', (bot,))]
 
+    def add_connector(self, bot, name, base_url, token_file=None, *, read_prefixes, write_prefixes, policy='ask'):
+        """Configure an L7 connector for a Bot. The token stays in its file."""
+        if not isinstance(name, str) or not re.fullmatch('[a-z][a-z0-9-]{0,39}', name):
+            raise ValueError('bad connector name')
+        if policy not in GRANT_POLICIES:
+            raise ValueError('policy must be auto, ask or deny')
+        if isinstance(read_prefixes, (str, bytes)) or isinstance(write_prefixes, (str, bytes)):
+            raise TypeError('prefixes must be a sequence of strings')
+        reads = list(read_prefixes)
+        writes = list(write_prefixes)
+        if not all(isinstance(p, str) and p.startswith('/') for p in (*reads, *writes)):
+            raise ValueError('prefixes must start with /')
+        with self.transaction() as db:
+            if not db.execute('SELECT 1 FROM bots WHERE bot=? AND NOT deleting', (bot,)).fetchone():
+                raise ValueError('unknown bot')
+            db.execute('''INSERT OR REPLACE INTO connectors(bot,name,base_url,token_file,read_prefixes,write_prefixes,policy)
+                          VALUES(?,?,?,?,?,?,?)''',
+                       (bot, name, base_url, token_file, json.dumps(reads), json.dumps(writes), policy))
+
+    def connectors(self, bot):
+        """List connectors of a Bot without exposing token file paths."""
+        with self.lock:
+            return [{'name': row['name'], 'base_url': row['base_url'], 'has_token': bool(row['token_file']),
+                     'read_prefixes': json.loads(row['read_prefixes']), 'write_prefixes': json.loads(row['write_prefixes']),
+                     'policy': row['policy'] or 'ask'}
+                    for row in self.db.execute(
+                        'SELECT name,base_url,token_file,read_prefixes,write_prefixes,policy FROM connectors WHERE bot=? ORDER BY name',
+                        (bot,))]
+
+    def remove_connector(self, bot, name):
+        """Remove a configured connector from a Bot."""
+        with self.transaction() as db:
+            if db.execute('DELETE FROM connectors WHERE bot=? AND name=?', (bot, name)).rowcount != 1:
+                raise ValueError('unknown connector')
+
+    def prepare_connector_read(self, bot, boot, connector):
+        """Verify boot, active owner turn, and connector policy before an L7 read."""
+        with self.transaction() as db:
+            admitted = db.execute('SELECT registration_id FROM bots WHERE bot=? AND boot=?', (bot, boot)).fetchone()
+            if not admitted:
+                return False, 'not the current boot'
+            turn = db.execute('''SELECT imported,audience,mode FROM bots JOIN mail ON mail.bot=bots.bot AND seq=imported
+                                 WHERE bots.bot=? AND NOT deleting AND imported=ack+1''', (bot,)).fetchone()
+            if not turn:
+                return False, 'no turn in progress'
+            if turn['audience'] != OWNER:
+                return False, 'an external conversation has no connector access'
+            row = db.execute('''SELECT name,base_url,token_file,read_prefixes,write_prefixes,policy
+                                FROM connectors WHERE bot=? AND name=?''', (bot, connector)).fetchone()
+            if not row:
+                return False, 'unknown connector'
+            policy = row['policy'] or 'ask'
+            if policy == 'deny':
+                return False, 'blocked by connector policy: deny'
+            return True, {
+                'name': row['name'],
+                'base_url': row['base_url'],
+                'token_file': row['token_file'],
+                'read_prefixes': json.loads(row['read_prefixes']),
+                'write_prefixes': json.loads(row['write_prefixes']),
+                'policy': policy,
+            }
+
+    def prepare_connector_write(self, bot, boot, connector, method, norm_path, content):
+        """Verify, deduplicate, policy-gate, and fence a connector write in one transaction."""
+        resource = f'connector:{connector}:{method}:{norm_path}'
+        with self.transaction() as db:
+            admitted = db.execute('SELECT registration_id FROM bots WHERE bot=? AND boot=?', (bot, boot)).fetchone()
+            if not admitted:
+                return 'rejected', {'detail': 'not the current boot'}
+            turn = db.execute('''SELECT imported,audience,mode FROM bots JOIN mail ON mail.bot=bots.bot AND seq=imported
+                                 WHERE bots.bot=? AND NOT deleting AND imported=ack+1''', (bot,)).fetchone()
+            if not turn:
+                return 'rejected', {'detail': 'no turn in progress'}
+            if turn['audience'] != OWNER:
+                return 'rejected', {'detail': 'an external conversation has no connector access'}
+            row = db.execute('''SELECT base_url,token_file,write_prefixes,policy
+                                FROM connectors WHERE bot=? AND name=?''', (bot, connector)).fetchone()
+            if not row:
+                return 'rejected', {'detail': 'unknown connector'}
+            if not path_allowed(norm_path, json.loads(row['write_prefixes'])):
+                return 'rejected', {'detail': 'method or path not allowed for connector'}
+            intent = hashlib.sha256('\0'.join((admitted['registration_id'], str(turn['imported']), resource, content)).encode()).hexdigest()[:16]
+            known = db.execute("SELECT intent,state,detail FROM intents WHERE bot=? AND intent=? AND state!='rejected'",
+                               (bot, intent)).fetchone()
+            if known:
+                return known['state'], {'intent': known['intent'], 'detail': known['detail']}
+            now = time.time()
+            policy = row['policy'] or 'ask'
+            if policy == 'deny':
+                detail = 'blocked by connector policy: deny'
+                db.execute('''INSERT OR REPLACE INTO intents(bot,intent,seq,resource,content,state,detail,created_at,decided_at,decided_by)
+                              VALUES(?,?,?,?,?,'rejected',?,?,?,?)''',
+                           (bot, intent, turn['imported'], resource, content, detail, now, now, 'policy:deny'))
+                return 'rejected', {'intent': intent, 'detail': detail}
+            held = db.execute("SELECT intent FROM intents WHERE bot=? AND resource=? AND state IN ('sending','unknown')",
+                              (bot, resource)).fetchone()
+            if held:
+                return 'fenced', {'intent': intent, 'detail': f'write {held["intent"]} to this resource has no known outcome'}
+            turn_mode = turn['mode'] or 'normal'
+            if turn_mode == 'read_only':
+                detail = 'awaiting operator approval (read-only proactive turn)'
+                db.execute('''INSERT OR REPLACE INTO intents(bot,intent,seq,resource,content,state,detail,created_at,decided_at,decided_by)
+                              VALUES(?,?,?,?,?,'pending_approval',?,?,NULL,?)''',
+                           (bot, intent, turn['imported'], resource, content, detail, now, 'policy:read_only'))
+                return 'pending_approval', {'intent': intent, 'detail': detail}
+            if policy == 'ask':
+                detail = 'awaiting operator approval'
+                db.execute('''INSERT OR REPLACE INTO intents(bot,intent,seq,resource,content,state,detail,created_at,decided_at,decided_by)
+                              VALUES(?,?,?,?,?,'pending_approval',?,?,NULL,?)''',
+                           (bot, intent, turn['imported'], resource, content, detail, now, 'policy:ask'))
+                return 'pending_approval', {'intent': intent, 'detail': detail}
+            db.execute('''INSERT OR REPLACE INTO intents(bot,intent,seq,resource,content,state,detail,created_at,decided_at,decided_by)
+                          VALUES(?,?,?,?,?,'sending',NULL,?,NULL,NULL)''',
+                       (bot, intent, turn['imported'], resource, content, now))
+            return 'send', {'kind': 'connector', 'intent': intent, 'resource': resource, 'content': content,
+                            'base_url': row['base_url'], 'token_file': row['token_file']}
+
     def prepare(self, bot, boot, resource, content):
         """Everything that must hold before an external write, in one transaction.
 
@@ -1080,7 +1200,7 @@ class Control:
                    FROM intents WHERE bot=? ORDER BY seq,rowid''', (bot,))]
 
     def claim_approval(self, bot, intent, *, decided_by='operator'):
-        """Atomically transition a pending_approval intent to sending after re-checking grant and fence."""
+        """Atomically transition a pending_approval intent to sending after re-checking grant/connector and fence."""
         with self.transaction() as db:
             if not db.execute('SELECT 1 FROM bots WHERE bot=? AND NOT deleting', (bot,)).fetchone():
                 raise ValueError('unknown bot')
@@ -1088,12 +1208,29 @@ class Control:
                              (bot, intent)).fetchone()
             if not row:
                 raise ValueError('no pending approval with this ID')
-            grant = db.execute('SELECT url,token_file,policy FROM grants WHERE bot=? AND name=?',
-                               (bot, row['resource'].partition('/')[0])).fetchone()
-            if not grant:
-                raise ValueError('no grant for this resource')
-            if (grant['policy'] or 'auto') == 'deny':
-                raise ValueError('grant policy is deny')
+            is_connector = row['resource'].startswith('connector:')
+            if is_connector:
+                parts = row['resource'].split(':', 3)
+                if len(parts) != 4:
+                    raise ValueError('bad connector resource')
+                _, connector_name, method, norm_path = parts
+                if method not in WRITE_METHODS:
+                    raise ValueError('method not allowed for connector')
+                connector = db.execute('SELECT base_url,token_file,write_prefixes,policy FROM connectors WHERE bot=? AND name=?',
+                                       (bot, connector_name)).fetchone()
+                if not connector:
+                    raise ValueError('unknown connector')
+                if (connector['policy'] or 'ask') == 'deny':
+                    raise ValueError('connector policy is deny')
+                if not path_allowed(norm_path, json.loads(connector['write_prefixes'])):
+                    raise ValueError('method or path not allowed for connector')
+            else:
+                grant = db.execute('SELECT url,token_file,policy FROM grants WHERE bot=? AND name=?',
+                                   (bot, row['resource'].partition('/')[0])).fetchone()
+                if not grant:
+                    raise ValueError('no grant for this resource')
+                if (grant['policy'] or 'auto') == 'deny':
+                    raise ValueError('grant policy is deny')
             held = db.execute("SELECT intent FROM intents WHERE bot=? AND resource=? AND state IN ('sending','unknown')",
                               (bot, row['resource'])).fetchone()
             if held:
@@ -1103,6 +1240,9 @@ class Control:
                               (time.time(), decided_by, bot, intent))
             if done.rowcount != 1:
                 raise ValueError('no pending approval with this ID')
+            if is_connector:
+                return {'kind': 'connector', 'intent': row['intent'], 'resource': row['resource'], 'content': row['content'],
+                        'base_url': connector['base_url'], 'token_file': connector['token_file']}
             return {'intent': row['intent'], 'resource': row['resource'], 'content': row['content'],
                     'url': grant['url'], 'token_file': grant['token_file']}
 
